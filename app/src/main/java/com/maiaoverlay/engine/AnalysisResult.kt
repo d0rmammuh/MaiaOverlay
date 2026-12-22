@@ -1,0 +1,38 @@
+package com.maiaoverlay.engine
+
+import com.maiaoverlay.chess.Move
+
+enum class EngineSource {
+    MAIA_ELO_1,
+    MAIA_ELO_2,
+    STOCKFISH
+}
+
+data class EngineMoveRecommendation(
+    val source: EngineSource,
+    val move: Move,
+    val tagText: String,
+    val probability: Float? = null,
+    val centipawns: Int? = null,
+    val mateIn: Int? = null,
+    val elo: Int? = null
+)
+
+data class AnalysisResult(
+    val fen: String = "",
+    val maia1: EngineMoveRecommendation? = null,
+    val maia2: EngineMoveRecommendation? = null,
+    val stockfish: EngineMoveRecommendation? = null,
+    val isAnalyzing: Boolean = false,
+    val timestampMs: Long = System.currentTimeMillis()
+) {
+    fun activeRecommendations(
+        showMaia1: Boolean,
+        showMaia2: Boolean,
+        showStockfish: Boolean
+    ): List<EngineMoveRecommendation> = buildList(3) {
+        if (showMaia1 && maia1 != null) add(maia1)
+        if (showMaia2 && maia2 != null) add(maia2)
+        if (showStockfish && stockfish != null) add(stockfish)
+    }
+}

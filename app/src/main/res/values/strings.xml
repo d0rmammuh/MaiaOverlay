@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">MaiaOverlay</string>
+    <string name="notification_channel_name">Chess Overlay Analyzer</string>
+    <string name="notification_channel_description">Keeps real-time chessboard capture and engine analysis active.</string>
+    <string name="notification_title">MaiaOverlay Active</string>
+    <string name="notification_text">Analyzing chessboard in real time</string>
+    <string name="notification_paused">Overlay paused — tap bubble to resume</string>
+</resources>

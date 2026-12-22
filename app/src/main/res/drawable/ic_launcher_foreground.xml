@@ -1,0 +1,18 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Green arrow (Maia ELO 1) -->
+    <path
+        android:fillColor="#22C55E"
+        android:pathData="M34,72 L52,42 L45,42 L60,26 L63,47 L57,44 L40,75 Z" />
+    <!-- Orange arrow (Maia ELO 2) -->
+    <path
+        android:fillColor="#F97316"
+        android:pathData="M48,76 L72,54 L67,49 L84,44 L78,61 L74,57 L52,80 Z" />
+    <!-- Blue arrow (Stockfish) -->
+    <path
+        android:fillColor="#3B82F6"
+        android:pathData="M30,52 L56,52 L56,45 L72,56 L56,67 L56,60 L30,60 Z" />
+</vector>
