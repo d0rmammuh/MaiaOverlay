@@ -108,6 +108,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
     private val isCleaningUp = AtomicBoolean(false)
     private var blunderAlertActive = false
     private var midGameScrollHintShown = false
+    @Volatile private var myTurnOnly = false
 
     override fun onCreate() {
         super.onCreate()
@@ -491,6 +492,24 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
                     handleBoardTrackerUpdate(update)
                 }
 
+                is BoardSightDecision.CorrectedTurnAndMove -> {
+                    lastBoardSightScore = decision.matchScore
+                    val correctedBase = boardTracker.getCurrentBoard().withSideToMove(decision.flippedSide)
+                    val afterMove = correctedBase.applyMove(decision.move)
+                    val hist = boardTracker.getRecentHistory(15) + afterMove
+                    val synced = boardTracker.syncToExactBoard(afterMove, hist)
+                    lastMovedByColor = synced.board.sideToMove.opposite()
+                    pendingBlunderCheck = true
+                    gameReview.recordMove(decision.move.toUci())
+                    controlBubble.updateState(
+                        prefs = currentPrefs,
+                        paused = isPaused.get(),
+                        turn = synced.board.sideToMove,
+                        opening = formatPanelBadge()
+                    )
+                    engineCoordinator.analyzePosition(synced.board, synced.history, currentPrefs)
+                }
+
                 is BoardSightDecision.ResetToStart -> {
                     lastBoardSightScore = decision.matchScore
                     val reset = boardTracker.reset()
@@ -767,8 +786,10 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
         val op = OpeningBook.lookup(gameReview.getUciMoves())
         val a11yActive = lastA11ySyncMs > 0L && (SystemClock.elapsedRealtime() - lastA11ySyncMs) < 8000L
         val score = lastBoardSightScore
+        val appLabel = ChessMoveAccessibilityService.activeAppLabel.value
+        val hintTurn = ChessMoveAccessibilityService.latestTurnHint.value?.let { if (it == com.maiaoverlay.chess.Color.WHITE) "W" else "B" } ?: ""
         val status = when {
-            a11yActive && lastA11ySan.isNotEmpty() -> "A11y ✓ $lastA11ySan"
+            a11yActive && lastA11ySan.isNotEmpty() -> "$appLabel ✓ $lastA11ySan${if (hintTurn.isNotEmpty()) " ($hintTurn)" else ""}"
             score >= 62 -> "BoardSight $score/64 ✓"
             moveListOcrSync.needsScrollToMoveOne -> "Sync $score/64 • Scroll 1."
             else -> "Sync $score/64 • Recovering..."
@@ -778,7 +799,10 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
 
     private fun renderArrowOverlay() {
         val prefs = currentPrefs
-        val hanging = if (prefs.showHangingPieces && !isPaused.get()) {
+        val playerColor = if (prefs.isBoardFlipped) com.maiaoverlay.chess.Color.BLACK else com.maiaoverlay.chess.Color.WHITE
+        val allowArrowsByTurn = !myTurnOnly || boardTracker.getCurrentBoard().sideToMove == playerColor
+        val visible = !isPaused.get() && allowArrowsByTurn
+        val hanging = if (prefs.showHangingPieces && visible) {
             TacticalScanner.findHangingOpponentSquares(boardTracker.getCurrentBoard())
         } else {
             emptySet()
@@ -787,13 +811,13 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
             boardRect = prefs.boardRect(),
             isFlipped = prefs.isBoardFlipped,
             arrowOpacity = prefs.arrowOpacity,
-            showMaia1 = prefs.showMaia1 && !isPaused.get(),
-            showMaia2 = prefs.showMaia2 && !isPaused.get(),
-            showStockfish = prefs.showStockfish && !isPaused.get(),
-            showEvalTags = prefs.showEvalTags,
+            showMaia1 = prefs.showMaia1 && visible,
+            showMaia2 = prefs.showMaia2 && visible,
+            showStockfish = prefs.showStockfish && visible,
+            showEvalTags = prefs.showEvalTags && visible,
             showEvalBar = prefs.showEvalBar && !isPaused.get(),
-            showThreatArrow = prefs.showThreatArrow && !isPaused.get(),
-            showHangingPieces = prefs.showHangingPieces && !isPaused.get(),
+            showThreatArrow = prefs.showThreatArrow && visible,
+            showHangingPieces = prefs.showHangingPieces && visible,
             stealthDotMode = prefs.stealthDotMode,
             hangingSquares = hanging,
             analysisResult = engineCoordinator.analysisResult.value
@@ -824,6 +848,12 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
     }
 
     // --- FloatingBubbleCallbacks ---
+
+    override fun onToggleMyTurnOnly() {
+        myTurnOnly = !myTurnOnly
+        renderArrowOverlay()
+        showToast(if (myTurnOnly) "My Turn Only: ON" else "My Turn Only: OFF")
+    }
 
     override fun onTogglePause() {
         val nextPaused = !isPaused.get()

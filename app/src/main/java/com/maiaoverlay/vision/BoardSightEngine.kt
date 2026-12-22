@@ -35,6 +35,7 @@ sealed class BoardSightDecision {
     data class ResetToStart(val matchScore: Int, val scan: BoardSightScan) : BoardSightDecision()
     data class RewindToHistory(val targetBoard: ChessBoard, val historyIndex: Int, val matchScore: Int, val scan: BoardSightScan) : BoardSightDecision()
     data class DetectedMoves(val moves: List<Move>, val matchScore: Int, val scan: BoardSightScan) : BoardSightDecision()
+    data class CorrectedTurnAndMove(val flippedSide: Color, val move: Move, val matchScore: Int, val scan: BoardSightScan) : BoardSightDecision()
     data class Desynced(val currentMatchScore: Int, val scan: BoardSightScan) : BoardSightDecision()
 }
 
@@ -369,6 +370,34 @@ class BoardSightEngine {
                 return BoardSightDecision.DetectedMoves(listOf(best1Move), 64 - best1Mismatches, scan)
             }
             return BoardSightDecision.InSync(currentScore, scan)
+        }
+
+        // 4b. Turn-Inversion Self-Heal (v12.2): if sideToMove was wrong (e.g. from tap highlight),
+        // check whether flipping sideToMove yields a clean 1-ply legal move matching live board.
+        if (currentMismatches >= 2) {
+            val altSide = currentBoard.sideToMove.opposite()
+            val altBoard = currentBoard.withSideToMove(altSide)
+            val altLegal = MoveGenerator.generateLegalMoves(altBoard)
+            var bestAltMove: Move? = null
+            var bestAltMm = Int.MAX_VALUE
+            var bestAltHl = -1f
+            for (mv in altLegal) {
+                val after = altBoard.applyMove(mv)
+                val mm = countHardMismatches(after, scan)
+                val hlBonus = scan.highlightScores[mv.from.index] + scan.highlightScores[mv.to.index]
+                if (mm < bestAltMm || (mm == bestAltMm && hlBonus > bestAltHl)) {
+                    bestAltMm = mm
+                    bestAltHl = hlBonus
+                    bestAltMove = mv
+                }
+            }
+            if (bestAltMove != null && bestAltMm <= 2 && bestAltMm <= currentMismatches - 2 && bestAltMm < best1Mismatches) {
+                val key = "FLIP:${altSide.name}:${bestAltMove.toUci()}"
+                if (confirmCandidate(key)) {
+                    return BoardSightDecision.CorrectedTurnAndMove(altSide, bestAltMove, 64 - bestAltMm, scan)
+                }
+                return BoardSightDecision.InSync(currentScore, scan)
+            }
         }
 
         // 5. Search 2-ply legal pairs (player moved + opponent replied instantly / premove)

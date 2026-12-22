@@ -50,7 +50,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * MaiaOverlay v12.1 — Built-in WebView Direct-FEN Mode with:
+ * MaiaOverlay v12.2 — Built-in WebView Direct-FEN Mode with:
  * 1) Draggable Floating Customization Overlay Panel (instant Maia ELO 1/2 sliders, SF depth,
  *    arrow opacity, M1/M2/SF/Eval/Bar/Dots toggles, My Turn Only filter, W/B Turn override).
  * 2) Upgraded sleek Arrow UI (soft shadow, outer glow, curved knight bends, notched chevron heads,
@@ -147,7 +147,7 @@ class WebChessActivity : ComponentActivity() {
         }
 
         statusText = TextView(this).apply {
-            text = "Direct-FEN v12.1"
+            text = "Direct-FEN v12.2"
             setTextColor(Color.parseColor("#CBD5E1"))
             textSize = 11.5f
             maxLines = 1
@@ -348,7 +348,7 @@ class WebChessActivity : ComponentActivity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         val title = TextView(this).apply {
-            text = "MaiaOverlay v12.1"
+            text = "MaiaOverlay v12.2"
             setTextColor(Color.WHITE)
             textSize = 13.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)

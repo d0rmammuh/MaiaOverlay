@@ -122,6 +122,20 @@ class ChessMoveAccessibilityService : AccessibilityService() {
             }
 
             val merged = accumulatedRows.values.toList()
+            _activeAppLabel.value = when (pkg) {
+                "com.chess" -> "Chess.com"
+                "org.lichess.mobileapp", "org.lichess.mobileV2" -> "Lichess"
+                else -> "Chess"
+            }
+            val lastRow = merged.lastOrNull()
+            if (lastRow != null) {
+                // Left column (whiteToken only) -> Black to move; Right column (blackToken present) -> White to move
+                _latestTurnHint.value = if (lastRow.blackToken != null) {
+                    com.maiaoverlay.chess.Color.WHITE
+                } else {
+                    com.maiaoverlay.chess.Color.BLACK
+                }
+            }
             _latestRows.value = A11yRawRowsSnapshot(rows = merged, timestampMs = now)
 
             // If we opened mid-game and still don't have move 1., trigger a quick hands-free scroll up & back!
@@ -531,11 +545,18 @@ class ChessMoveAccessibilityService : AccessibilityService() {
         private val _latestRows = MutableStateFlow<A11yRawRowsSnapshot?>(null)
         val latestRows: StateFlow<A11yRawRowsSnapshot?> = _latestRows.asStateFlow()
 
+        private val _latestTurnHint = MutableStateFlow<com.maiaoverlay.chess.Color?>(null)
+        val latestTurnHint: StateFlow<com.maiaoverlay.chess.Color?> = _latestTurnHint.asStateFlow()
+
+        private val _activeAppLabel = MutableStateFlow("Chess")
+        val activeAppLabel: StateFlow<String> = _activeAppLabel.asStateFlow()
+
         @Volatile
         private var instance: ChessMoveAccessibilityService? = null
 
         fun clearSnapshot() {
             _latestRows.value = null
+        _latestTurnHint.value = null
             instance?.resetAccumulatedRows()
         }
 

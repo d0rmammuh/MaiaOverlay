@@ -32,6 +32,7 @@ interface FloatingBubbleCallbacks {
     fun onTogglePause()
     fun onFlipBoard()
     fun onSwitchTurn()
+    fun onToggleMyTurnOnly()
     fun onForceSyncFen()
     fun onAutoDetectBoard()
     fun onSpeedPresetSelected(preset: SpeedPreset)
@@ -83,6 +84,7 @@ class FloatingControlBubble(
     private var pauseBtn: Button? = null
     private var flipBtn: Button? = null
     private var turnBtn: Button? = null
+    private var myTurnOnly: Boolean = false
     private var openingLabel: TextView? = null
     private var elo1Label: TextView? = null
     private var elo2Label: TextView? = null
@@ -307,7 +309,7 @@ class FloatingControlBubble(
             typeface = titleTypeface
         }
         val subtitle = TextView(context).apply {
-            text = "v12.1 • Direct-FEN + A11y"
+            text = "v12.2 • Web + Native Lock"
             setTextColor(Color.parseColor("#94A3B8"))
             textSize = 10.5f
             typeface = bodyTypeface
@@ -434,6 +436,20 @@ class FloatingControlBubble(
         row2.addView(hSpacer(dp(5)))
         row2.addView(syncBtn, weightParams())
         root.addView(row2)
+        root.addView(vSpacer(dp(5)))
+        val myTurnRow = horizontalRow()
+        val myBtn = pillButton(
+            if (myTurnOnly) "My Turn Only: ON" else "My Turn Only: OFF",
+            if (myTurnOnly) Color.parseColor("#059669") else Color.parseColor("#1E293B"),
+            if (myTurnOnly) Color.parseColor("#34D399") else Color.parseColor("#475569")
+        ) {
+            myTurnOnly = !myTurnOnly
+            callbacks.onToggleMyTurnOnly()
+            closePanel()
+            openPanel()
+        }
+        myTurnRow.addView(myBtn, weightParams())
+        root.addView(myTurnRow)
         root.addView(divider())
 
         // Tinted Maia ELO Sliders
