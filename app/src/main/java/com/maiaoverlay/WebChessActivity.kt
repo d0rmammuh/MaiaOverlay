@@ -10,6 +10,8 @@ import android.net.Uri
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
+import android.graphics.LinearGradient
+import android.graphics.Shader
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
@@ -2052,7 +2054,7 @@ private fun WebStudioHudOverlay(
                         }
                         Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
                             Text(
-                                text = "Maia Studio v17.1",
+                                text = "Maia Studio v17.2",
                                 color = ComposeColor.White,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold
@@ -2439,7 +2441,7 @@ private fun WebStudioHudOverlay(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "MaiaOverlay v17.1 • Made by @Dormammuh",
+                            text = "MaiaOverlay v17.2 • Made by @Dormammuh",
                             color = ComposeColor(0xFF64748B),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Medium
@@ -3081,6 +3083,16 @@ private class WebBoardArrowView(context: Context) : View(context) {
         color = Color.argb(225, 255, 255, 255)
     }
     private val badgeRipplePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val unifiedArrowFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val unifiedArrowShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val unifiedArrowGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeJoin = Paint.Join.MITER
+    }
+    private val unifiedArrowRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeJoin = Paint.Join.MITER
+    }
 
     private val arrowPath = Path()
     private val headPath = Path()
@@ -3759,13 +3771,18 @@ private class WebBoardArrowView(context: Context) : View(context) {
         val perpX = -dy / dist * lateralOffset
         val perpY = dx / dist * lateralOffset
 
-        val alpha = (prefs.arrowOpacity.coerceIn(0.30f, 1f) * 218 * alphaScale).toInt().coerceIn(50, 235)
-        val mainColor = Color.argb(alpha, Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
-        val glowColor = Color.argb((alpha * 0.20f).toInt(), Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
+        val alpha = (prefs.arrowOpacity.coerceIn(0.30f, 1f) * 212 * alphaScale).toInt().coerceIn(55, 228)
+        val r = Color.red(baseColor)
+        val g = Color.green(baseColor)
+        val b = Color.blue(baseColor)
 
-        val shaftW = (sqSize * 0.12f * widthScale).coerceIn(4.5f, 18f)
-        val headLen = (sqSize * 0.33f * widthScale).coerceIn(13f, 42f)
-        val headHalfW = (sqSize * 0.19f * widthScale).coerceIn(7.5f, 25f)
+        // Chess.com exact proportions: bold flat shaft + wide crisp triangle head
+        val shaftW = (sqSize * 0.21f * widthScale).coerceIn(8f, 28f)
+        val halfS = shaftW / 2f
+        val headLen = (sqSize * 0.35f * widthScale).coerceIn(14f, 44f)
+        val headHalfW = (sqSize * 0.26f * widthScale).coerceIn(11f, 34f)
+        val startTrim = (sqSize * 0.32f).coerceAtMost(dist * 0.26f)
+        val tipTrim = sqSize * 0.04f
 
         val df = abs(move.to.file - move.from.file)
         val dr = abs(move.to.rank - move.from.rank)
@@ -3776,33 +3793,107 @@ private class WebBoardArrowView(context: Context) : View(context) {
         val ex = tx + perpX
         val ey = ty + perpY
 
+        val gradStartX: Float
+        val gradStartY: Float
+        val gradEndX: Float
+        val gradEndY: Float
+
+        arrowPath.reset()
         if (isKnight) {
-            val cx = if (df == 1) sx else ex
-            val cy = if (df == 1) ey else sy
-            val tipAngle = atan2((ey - cy).toDouble(), (ex - cx).toDouble())
-            val cosA = cos(tipAngle).toFloat()
-            val sinA = sin(tipAngle).toFloat()
-            val endLineX = ex - cosA * (headLen * 0.68f)
-            val endLineY = ey - sinA * (headLen * 0.68f)
+            // Crisp Chess.com 90-degree L-shaped single unified polygon (2 squares along longer axis, then 1 square)
+            val verticalFirst = abs(ey - sy) > abs(ex - sx)
+            val cx = if (verticalFirst) sx else ex
+            val cy = if (verticalFirst) ey else sy
 
-            arrowPath.reset()
-            arrowPath.moveTo(sx, sy)
-            arrowPath.quadTo(cx, cy, endLineX, endLineY)
+            val len1 = hypot((cx - sx).toDouble(), (cy - sy).toDouble()).toFloat().coerceAtLeast(1f)
+            val u1x = (cx - sx) / len1
+            val u1y = (cy - sy) / len1
 
-            drawStyledPath(canvas, arrowPath, shaftW, mainColor, glowColor)
-            drawChevronHead(canvas, ex, ey, cosA, sinA, headLen, headHalfW, mainColor, withShadow = alphaScale > 0.7f)
+            val len2 = hypot((ex - cx).toDouble(), (ey - cy).toDouble()).toFloat().coerceAtLeast(1f)
+            val u2x = (ex - cx) / len2
+            val u2y = (ey - cy) / len2
+
+            val kStartTrim = (sqSize * 0.34f).coerceAtMost(len1 * 0.35f)
+            val t1x = sx + u1x * kStartTrim
+            val t1y = sy + u1y * kStartTrim
+
+            val tipX = ex - u2x * tipTrim
+            val tipY = ey - u2y * tipTrim
+            val kHeadLen = headLen.coerceAtMost((len2 - halfS - tipTrim) * 0.85f).coerceAtLeast(10f)
+            val hbX = tipX - u2x * kHeadLen
+            val hbY = tipY - u2y * kHeadLen
+
+            // 9-point closed L-polygon (outer leg1 -> outer 90° corner -> outer leg2 -> head -> inner leg2 -> inner 90° corner -> inner leg1)
+            arrowPath.moveTo(t1x - u2x * halfS, t1y - u2y * halfS)
+            arrowPath.lineTo(cx + u1x * halfS - u2x * halfS, cy + u1y * halfS - u2y * halfS)
+            arrowPath.lineTo(hbX + u1x * halfS, hbY + u1y * halfS)
+            arrowPath.lineTo(hbX + u1x * headHalfW, hbY + u1y * headHalfW)
+            arrowPath.lineTo(tipX, tipY)
+            arrowPath.lineTo(hbX - u1x * headHalfW, hbY - u1y * headHalfW)
+            arrowPath.lineTo(hbX - u1x * halfS, hbY - u1y * halfS)
+            arrowPath.lineTo(cx - u1x * halfS + u2x * halfS, cy - u1y * halfS + u2y * halfS)
+            arrowPath.lineTo(t1x + u2x * halfS, t1y + u2y * halfS)
+            arrowPath.close()
+
+            gradStartX = t1x; gradStartY = t1y
+            gradEndX = tipX; gradEndY = tipY
         } else {
-            val angle = atan2((ey - sy).toDouble(), (ex - sx).toDouble())
-            val cosA = cos(angle).toFloat()
-            val sinA = sin(angle).toFloat()
-            val startTrim = (sqSize * 0.14f).coerceAtMost(dist * 0.2f)
-            arrowPath.reset()
-            arrowPath.moveTo(sx + cosA * startTrim, sy + sinA * startTrim)
-            arrowPath.lineTo(ex - cosA * (headLen * 0.68f), ey - sinA * (headLen * 0.68f))
+            // Single unified flat-tail straight polygon (zero shaft-to-head overlap seam)
+            val ux = (ex - sx) / dist
+            val uy = (ey - sy) / dist
+            val nx = -uy
+            val ny = ux
 
-            drawStyledPath(canvas, arrowPath, shaftW, mainColor, glowColor)
-            drawChevronHead(canvas, ex, ey, cosA, sinA, headLen, headHalfW, mainColor, withShadow = alphaScale > 0.7f)
+            val x0 = sx + ux * startTrim
+            val y0 = sy + uy * startTrim
+            val tipX = ex - ux * tipTrim
+            val tipY = ey - uy * tipTrim
+            val sHeadLen = headLen.coerceAtMost((dist - startTrim - tipTrim) * 0.65f).coerceAtLeast(10f)
+            val hbX = tipX - ux * sHeadLen
+            val hbY = tipY - uy * sHeadLen
+
+            arrowPath.moveTo(x0 + nx * halfS, y0 + ny * halfS)
+            arrowPath.lineTo(hbX + nx * halfS, hbY + ny * halfS)
+            arrowPath.lineTo(hbX + nx * headHalfW, hbY + ny * headHalfW)
+            arrowPath.lineTo(tipX, tipY)
+            arrowPath.lineTo(hbX - nx * headHalfW, hbY - ny * headHalfW)
+            arrowPath.lineTo(hbX - nx * halfS, hbY - ny * halfS)
+            arrowPath.lineTo(x0 - nx * halfS, y0 - ny * halfS)
+            arrowPath.close()
+
+            gradStartX = x0; gradStartY = y0
+            gradEndX = tipX; gradEndY = tipY
         }
+
+        // 1. Subtle soft drop shadow beneath the unified polygon
+        unifiedArrowShadowPaint.color = Color.argb((alpha * 0.30f).toInt(), 0, 0, 0)
+        canvas.save()
+        canvas.translate(0f, (sqSize * 0.042f).coerceIn(2f, 4.5f))
+        canvas.drawPath(arrowPath, unifiedArrowShadowPaint)
+        canvas.restore()
+
+        // 2. Gentle ambient outer glow matching the arrow color
+        unifiedArrowGlowPaint.color = Color.argb((alpha * 0.22f).toInt(), r, g, b)
+        unifiedArrowGlowPaint.strokeWidth = (sqSize * 0.06f).coerceIn(3f, 6.5f)
+        canvas.drawPath(arrowPath, unifiedArrowGlowPaint)
+
+        // 3. Smooth LinearGradient fill (rich translucent tail -> luminous glowing head)
+        val tailColor = Color.argb((alpha * 0.78f).toInt(), (r * 0.88f).toInt(), (g * 0.88f).toInt(), (b * 0.88f).toInt())
+        val tipR = (r + (255 - r) * 0.20f).toInt().coerceAtMost(255)
+        val tipG = (g + (255 - g) * 0.20f).toInt().coerceAtMost(255)
+        val tipB = (b + (255 - b) * 0.20f).toInt().coerceAtMost(255)
+        val tipColor = Color.argb(alpha, tipR, tipG, tipB)
+        unifiedArrowFillPaint.shader = LinearGradient(
+            gradStartX, gradStartY, gradEndX, gradEndY,
+            tailColor, tipColor, Shader.TileMode.CLAMP
+        )
+        canvas.drawPath(arrowPath, unifiedArrowFillPaint)
+        unifiedArrowFillPaint.shader = null
+
+        // 4. Crisp subtle specular rim highlight
+        unifiedArrowRimPaint.color = Color.argb((alpha * 0.34f).toInt(), 255, 255, 255)
+        unifiedArrowRimPaint.strokeWidth = 1.4f
+        canvas.drawPath(arrowPath, unifiedArrowRimPaint)
     }
 
     private fun drawStyledPath(canvas: Canvas, path: Path, shaftW: Float, mainColor: Int, glowColor: Int) {
