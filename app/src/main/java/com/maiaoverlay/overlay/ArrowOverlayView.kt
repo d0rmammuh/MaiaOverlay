@@ -319,7 +319,7 @@ class ArrowOverlayView(context: Context) : View(context) {
 
             val perpX = -dy / dist
             val perpY = dx / dist
-            val parallelGap = minSq * 0.135f
+            val parallelGap = minSq * 0.155f
 
             val animEndX = startX + dx * arrowAnimProgress
             val animEndY = startY + dy * arrowAnimProgress
@@ -478,9 +478,9 @@ class ArrowOverlayView(context: Context) : View(context) {
         val cx = if (dFile == 1) startX else endX
         val cy = if (dFile == 1) endY else startY
 
-        val alphaInt = (arrowOpacity * 235 * arrowAnimProgress).toInt().coerceIn(45, 245)
+        val alphaInt = (arrowOpacity * 212 * arrowAnimProgress).toInt().coerceIn(40, 225)
         val themedColor = Color.argb(alphaInt, Color.red(color), Color.green(color), Color.blue(color))
-        val glowColor = Color.argb((alphaInt * 0.28f).toInt(), Color.red(color), Color.green(color), Color.blue(color))
+        val glowColor = Color.argb((alphaInt * 0.16f).toInt(), Color.red(color), Color.green(color), Color.blue(color))
         val shaftWidth = squareSize * 0.125f
 
         val angle = atan2((endY - cy).toDouble(), (endX - cx).toDouble())
@@ -530,9 +530,9 @@ class ArrowOverlayView(context: Context) : View(context) {
         val cosA = cos(angle).toFloat()
         val sinA = sin(angle).toFloat()
 
-        val headLen = squareSize * if (isGrouped) 0.28f else 0.35f
-        val headHalfW = squareSize * if (isGrouped) 0.155f else 0.205f
-        val shaftWidth = squareSize * if (isGrouped) 0.088f else 0.128f
+        val headLen = squareSize * if (isGrouped) 0.25f else 0.33f
+        val headHalfW = squareSize * if (isGrouped) 0.13f else 0.185f
+        val shaftWidth = squareSize * if (isGrouped) 0.072f else 0.112f
 
         val insetStart = squareSize * 0.15f
         val sx = startX + cosA * insetStart
@@ -540,13 +540,15 @@ class ArrowOverlayView(context: Context) : View(context) {
         val shaftEndX = endX - cosA * (headLen * 0.72f)
         val shaftEndY = endY - sinA * (headLen * 0.72f)
 
-        val alphaInt = (arrowOpacity * 235 * arrowAnimProgress).toInt().coerceIn(45, 245)
+        val alphaInt = (arrowOpacity * (if (isGrouped) 195 else 218) * arrowAnimProgress).toInt().coerceIn(40, 228)
         val themedColor = Color.argb(alphaInt, Color.red(color), Color.green(color), Color.blue(color))
-        val glowColor = Color.argb((alphaInt * 0.26f).toInt(), Color.red(color), Color.green(color), Color.blue(color))
+        val glowColor = Color.argb((alphaInt * 0.14f).toInt(), Color.red(color), Color.green(color), Color.blue(color))
 
         // Drop shadow
-        shadowPaint.strokeWidth = shaftWidth + 5f
-        canvas.drawLine(sx, sy + 3f, shaftEndX, shaftEndY + 3f, shadowPaint)
+        if (!isGrouped) {
+            shadowPaint.strokeWidth = shaftWidth + 4f
+            canvas.drawLine(sx, sy + 2.5f, shaftEndX, shaftEndY + 2.5f, shadowPaint)
+        }
 
         // Subtle halo glow
         glowPaint.color = glowColor
@@ -558,7 +560,7 @@ class ArrowOverlayView(context: Context) : View(context) {
         shaftPaint.strokeWidth = shaftWidth
         canvas.drawLine(sx, sy, shaftEndX, shaftEndY, shaftPaint)
 
-        drawChevronHead(canvas, endX, endY, cosA, sinA, headLen, headHalfW, themedColor, withShadow = true)
+        drawChevronHead(canvas, endX, endY, cosA, sinA, headLen, headHalfW, themedColor, withShadow = !isGrouped)
     }
 
     private fun drawChevronHead(

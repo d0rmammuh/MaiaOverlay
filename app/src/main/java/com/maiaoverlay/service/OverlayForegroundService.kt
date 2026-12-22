@@ -92,6 +92,8 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
     private var lastMovedByColor = com.maiaoverlay.chess.Color.WHITE
     private var pendingBlunderCheck = false
     private var blunderAlertClearJob: kotlinx.coroutines.Job? = null
+    private var baselineRefreshJob: kotlinx.coroutines.Job? = null
+    private val isCleaningUp = AtomicBoolean(false)
     private var blunderAlertActive = false
 
     override fun onCreate() {
@@ -274,12 +276,9 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
      * stored inside ZeroModelVisionTracker NEVER contains our own drawn arrows!
      */
     private fun captureCleanBaselineAndAnalyze() {
-        serviceScope.launch {
-            arrowOverlay.visibility = View.INVISIBLE
-            delay(80L)
-            val cleanFull = captureManager.captureFullScreenBitmap()
-            arrowOverlay.visibility = View.VISIBLE
-
+        baselineRefreshJob?.cancel()
+        baselineRefreshJob = serviceScope.launch {
+            val cleanFull = grabArrowFreeFrameWithRetry(maxAttempts = 5, stepDelayMs = 35L)
             if (cleanFull != null) {
                 try {
                     val r = currentPrefs.boardRect()
@@ -312,6 +311,24 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
                     prefs = currentPrefs
                 )
             }
+        }
+    }
+
+    private suspend fun grabArrowFreeFrameWithRetry(maxAttempts: Int, stepDelayMs: Long): Bitmap? {
+        captureManager.setCleanCaptureActive(true)
+        arrowOverlay.visibility = View.INVISIBLE
+        return try {
+            delay(55L)
+            var frame: Bitmap? = null
+            for (i in 0 until maxAttempts) {
+                frame = captureManager.captureFullScreenBitmap()
+                if (frame != null) break
+                delay(stepDelayMs)
+            }
+            frame
+        } finally {
+            arrowOverlay.visibility = View.VISIBLE
+            captureManager.setCleanCaptureActive(false)
         }
     }
 
@@ -393,11 +410,9 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
      * so ZeroModelVisionTracker's reference baseline NEVER contains our drawn arrows.
      */
     private fun captureCleanBaselineAfterMove(boardAfterMove: com.maiaoverlay.chess.ChessBoard) {
-        serviceScope.launch {
-            arrowOverlay.visibility = View.INVISIBLE
-            delay(45L)
-            val cleanFull = captureManager.captureFullScreenBitmap()
-            arrowOverlay.visibility = View.VISIBLE
+        baselineRefreshJob?.cancel()
+        baselineRefreshJob = serviceScope.launch {
+            val cleanFull = grabArrowFreeFrameWithRetry(maxAttempts = 4, stepDelayMs = 30L)
             if (cleanFull != null) {
                 try {
                     val r = currentPrefs.boardRect()
@@ -689,7 +704,9 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
         }
 
     private fun stopOverlayService() {
+        if (!isCleaningUp.compareAndSet(false, true)) return
         _isRunning.value = false
+        baselineRefreshJob?.cancel()
         blunderAlertClearJob?.cancel()
         captureManager.close()
         calibrationOverlay.dismiss()
@@ -708,16 +725,19 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
     }
 
     override fun onDestroy() {
-        _isRunning.value = false
-        blunderAlertClearJob?.cancel()
-        captureManager.close()
-        calibrationOverlay.dismiss()
-        controlBubble.detach()
-        arrowOverlay.detach()
-        engineCoordinator.close()
-        pieceClassifier.close()
-        lastCroppedFrameCopy?.let { if (!it.isRecycled) it.recycle() }
-        lastCroppedFrameCopy = null
+        if (isCleaningUp.compareAndSet(false, true)) {
+            _isRunning.value = false
+            baselineRefreshJob?.cancel()
+            blunderAlertClearJob?.cancel()
+            captureManager.close()
+            calibrationOverlay.dismiss()
+            controlBubble.detach()
+            arrowOverlay.detach()
+            engineCoordinator.close()
+            pieceClassifier.close()
+            lastCroppedFrameCopy?.let { if (!it.isRecycled) it.recycle() }
+            lastCroppedFrameCopy = null
+        }
         serviceScope.cancel()
         super.onDestroy()
     }

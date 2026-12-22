@@ -111,7 +111,7 @@ class ZeroModelVisionTracker {
         val energyDrop = FloatArray(64) { idx -> prev[idx].edgeEnergy - curr[idx].edgeEnergy }
         val energyRise = FloatArray(64) { idx -> curr[idx].edgeEnergy - prev[idx].edgeEnergy }
         val patchDiff = DoubleArray(64) { idx -> normalizedPatchDiff(prev[idx], curr[idx]) }
-        val tintDelta = FloatArray(64) { idx -> abs(curr[idx].hueTintShift - prev[idx].hueTintShift) }
+        val tintDelta = FloatArray(64) { idx -> (curr[idx].hueTintShift - prev[idx].hueTintShift).coerceAtLeast(0f) }
 
         var vacatedCount = 0
         var changedCount = 0
@@ -217,19 +217,21 @@ class ZeroModelVisionTracker {
             val hasHighlightMatch = tintDelta[fromIdx] > 10.0f || tintDelta[toIdx] > 10.0f
             val minDrop = if (hasHighlightMatch) MIN_VACATE_ENERGY_DROP * 0.65f else MIN_VACATE_ENERGY_DROP
 
-            if (energyDrop[fromIdx] < minDrop && !hasHighlightMatch) continue
-            if (isNowOccupied[fromIdx] && energyDrop[fromIdx] < minDrop * 1.35f && !hasHighlightMatch) continue
+            // Origin MUST genuinely lose piece silhouette energy (highlight alone cannot fake departure)
+            if (energyDrop[fromIdx] < minDrop) continue
+            if (isNowOccupied[fromIdx] && energyDrop[fromIdx] < minDrop * 1.35f) continue
 
-            if (!isNowOccupied[toIdx] && !isCapture && !hasHighlightMatch) continue
-            if (!isCapture && energyRise[toIdx] < MIN_ARRIVE_ENERGY_RISE * 0.75f && !hasHighlightMatch) continue
-            if (isCapture && patchDiff[toIdx] < MIN_CAPTURE_SILHOUETTE_DIFF && !hasHighlightMatch) continue
+            // Destination MUST actually look occupied for non-captures (fixes phantom Ne2 on empty e2!)
+            if (!isCapture && !isNowOccupied[toIdx]) continue
+            if (!isCapture && energyRise[toIdx] < MIN_ARRIVE_ENERGY_RISE * 0.80f) continue
+            if (isCapture && patchDiff[toIdx] < MIN_CAPTURE_SILHOUETTE_DIFF) continue
 
             val affected = affectedSquaresForMove(board, move)
             var badFlips = 0
             for (i in 0 until 64) {
                 if (i !in affected && wasOccupied[i] != isNowOccupied[i]) badFlips++
             }
-            if (badFlips > 2) continue
+            if (badFlips > 1) continue
 
             // Castling check
             val moving = board.pieceAtIndex(fromIdx)
@@ -247,7 +249,7 @@ class ZeroModelVisionTracker {
             val tintBonus = (tintDelta[fromIdx] + tintDelta[toIdx]) * 0.85
             var score = energyDrop[fromIdx].toDouble() +
                 (if (isCapture) patchDiff[toIdx] * 0.50 else energyRise[toIdx].toDouble()) +
-                tintBonus - badFlips * 22.0
+                tintBonus - badFlips * 36.0
             if (move.promotion == PieceType.QUEEN) score += 8.0
 
             if (score > bestScore) {
@@ -299,7 +301,7 @@ class ZeroModelVisionTracker {
             for (m2 in m2List) {
                 val f2 = m2.from.index
                 val t2 = m2.to.index
-                if (energyDrop[f2] < 3.0f && tintDelta[f2] < 10.0f && patchDiff[f2] < 14.0) continue
+                if (energyDrop[f2] < 3.5f && patchDiff[f2] < 14.0) continue
 
                 val b2 = b1.applyMove(m2)
                 var mismatch = 0

@@ -60,6 +60,7 @@ class ScreenCaptureManager(
 
     private val isPaused = AtomicBoolean(false)
     private val forceEmitNext = AtomicBoolean(false)
+    private val cleanCaptureActive = AtomicBoolean(false)
 
     private var lastEmittedSignature: IntArray? = null
     private var pendingSignature: IntArray? = null
@@ -86,7 +87,7 @@ class ScreenCaptureManager(
     fun startCapture(resultCode: Int, data: Intent, initialRect: Rect, intervalMs: Long): Boolean {
         stopCapture()
         boardRect = Rect(initialRect)
-        pollingIntervalMs = intervalMs.coerceIn(200L, 2000L)
+        pollingIntervalMs = intervalMs.coerceIn(120L, 2000L)
 
         refreshDisplayMetrics()
 
@@ -209,7 +210,7 @@ class ScreenCaptureManager(
     }
 
     fun updatePollingInterval(intervalMs: Long) {
-        pollingIntervalMs = intervalMs.coerceIn(200L, 2000L)
+        pollingIntervalMs = intervalMs.coerceIn(120L, 2000L)
     }
 
     fun setPaused(paused: Boolean) {
@@ -218,6 +219,10 @@ class ScreenCaptureManager(
             resetDebounceState()
             forceEmitNext.set(true)
         }
+    }
+
+    fun setCleanCaptureActive(active: Boolean) {
+        cleanCaptureActive.set(active)
     }
 
     fun requestImmediateFrame() {
@@ -241,7 +246,7 @@ class ScreenCaptureManager(
                 }
                 delay(loopDelay)
 
-                if (isPaused.get()) continue
+                if (isPaused.get() || cleanCaptureActive.get()) continue
 
                 val cropped = try {
                     acquireCroppedBoardBitmap()
@@ -426,8 +431,8 @@ class ScreenCaptureManager(
     companion object {
         private const val TAG = "ScreenCaptureManager"
         private const val SIG_SIZE = 32
-        private const val STABILITY_DEBOUNCE_MS = 220L
-        private const val DEBOUNCE_CHECK_INTERVAL_MS = 110L
+        private const val STABILITY_DEBOUNCE_MS = 130L
+        private const val DEBOUNCE_CHECK_INTERVAL_MS = 65L
         private const val CHANGE_MSE_THRESHOLD = 16.0
         private const val STABLE_MSE_THRESHOLD = 6.0
     }
