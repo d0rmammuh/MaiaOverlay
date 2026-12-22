@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
@@ -34,6 +35,7 @@ import java.io.ByteArrayInputStream
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -105,8 +107,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.Path as ComposePath
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
@@ -253,7 +258,10 @@ private data class WebHudUiState(
     val autoMatchOppElo: Boolean = true,
     val oppEloOffset: Int = 100,
     val opponentBlunderBanner: String? = null,
-    val openingBookStrip: String? = null
+    val openingBookStrip: String? = null,
+    val isPuzzleMode: Boolean = false,
+    val savedDockX: Float = 0f,
+    val savedDockY: Float = 0f
 )
 
 /**
@@ -299,6 +307,9 @@ class WebChessActivity : ComponentActivity() {
     @Volatile private var autoMatchOppElo: Boolean = true
     @Volatile private var oppEloOffset: Int = 100
     private var lastAutoMatchedOppRating: Int? = null
+    private var lastBackPressMs: Long = 0L
+    private var lastObservedMoveCount: Int = 0
+    private var lastGameUrlKey: String = ""
     private var lastOpeningExplorerFen: String = ""
     private var lowClockAlerted: Boolean = false
     private var lastMateAlertFen: String = ""
@@ -348,13 +359,17 @@ class WebChessActivity : ComponentActivity() {
         zenMode = studioSp.getBoolean("zen_mode", false)
         autoMatchOppElo = studioSp.getBoolean("auto_match_elo", true)
         oppEloOffset = studioSp.getInt("opp_elo_offset", 100)
+        val savedDockX = studioSp.getFloat("dock_offset_x", 0f)
+        val savedDockY = studioSp.getFloat("dock_offset_y", 0f)
         arrowPalette = loadArrowPalette()
         hudState = hudState.copy(
             palette = arrowPalette,
             adBlockEnabled = adBlockEnabled,
             zenMode = zenMode,
             autoMatchOppElo = autoMatchOppElo,
-            oppEloOffset = oppEloOffset
+            oppEloOffset = oppEloOffset,
+            savedDockX = savedDockX,
+            savedDockY = savedDockY
         )
         modelManager = ModelManager(applicationContext)
         engineCoordinator = EngineCoordinator(applicationContext, modelManager, lifecycleScope)
@@ -401,8 +416,14 @@ class WebChessActivity : ComponentActivity() {
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
+                    handleUrlContextChange(url)
                     injectDomObserverJs()
                     injectCleanCssJs()
+                }
+
+                override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                    super.doUpdateVisitedHistory(view, url, isReload)
+                    handleUrlContextChange(url)
                 }
             }
         }
@@ -522,11 +543,41 @@ class WebChessActivity : ComponentActivity() {
                         onUpdatePalette = { updated -> updateArrowPalette(updated) },
                         onToggleAdBlock = { toggleAdBlock() },
                         onToggleZenMode = { toggleZenMode() },
-                        onImportMaiaModel = { maiaModelPicker.launch(arrayOf("*/*")) }
+                        onImportMaiaModel = { maiaModelPicker.launch(arrayOf("*/*")) },
+                        onSaveDockOffset = { dx, dy -> saveDockOffset(dx, dy) },
+                        onCheckAppUpdate = { checkForGitHubUpdate() }
                     )
                 }
             }
         }
+
+        // Accidental Back-Gesture Guard during active live games
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (hudState.isReviewOpen) {
+                    hudState = hudState.copy(isReviewOpen = false)
+                    return
+                }
+                if (hudState.isPanelOpen) {
+                    hudState = hudState.copy(isPanelOpen = false)
+                    return
+                }
+                val inLiveGame = !hudState.isPuzzleMode && hudState.reviewSummary.moveCount >= 2
+                if (inLiveGame) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastBackPressMs > 2000L) {
+                        lastBackPressMs = now
+                        Toast.makeText(this@WebChessActivity, "Press back again to leave live game", Toast.LENGTH_SHORT).show()
+                        return
+                    }
+                }
+                if (webView.canGoBack()) {
+                    webView.goBack()
+                } else {
+                    finish()
+                }
+            }
+        })
 
         rootContainer.addView(webView)
         rootContainer.addView(arrowCanvas)
@@ -1059,6 +1110,82 @@ class WebChessActivity : ComponentActivity() {
         injectCleanCssJs()
     }
 
+    private fun saveDockOffset(dx: Float, dy: Float) {
+        getSharedPreferences("maia_studio_lite", Context.MODE_PRIVATE).edit()
+            .putFloat("dock_offset_x", dx)
+            .putFloat("dock_offset_y", dy)
+            .apply()
+    }
+
+    private fun handleUrlContextChange(url: String?) {
+        if (url.isNullOrBlank()) return
+        val lower = url.lowercase()
+        val puzzle = lower.contains("/puzzles") || lower.contains("/rush") ||
+            lower.contains("/analysis") || lower.contains("/training")
+        if (hudState.isPuzzleMode != puzzle) {
+            hudState = hudState.copy(isPuzzleMode = puzzle)
+            if (puzzle) {
+                val boostedDepth = maxOf(currentPrefs.stockfishDepth, 18)
+                if (boostedDepth != currentPrefs.stockfishDepth) {
+                    currentPrefs = currentPrefs.copy(stockfishDepth = boostedDepth)
+                    hudState = hudState.copy(prefs = currentPrefs)
+                }
+            }
+        }
+        // Auto-reset review when navigating to a brand-new live game ID
+        val gameMatch = Regex("/game/(live|daily)/(\d+)").find(lower)
+        val key = gameMatch?.value ?: ""
+        if (key.isNotEmpty() && lastGameUrlKey.isNotEmpty() && key != lastGameUrlKey) {
+            resetForNewGame()
+        }
+        if (key.isNotEmpty()) lastGameUrlKey = key
+    }
+
+    private fun checkForGitHubUpdate() {
+        Toast.makeText(this, "Checking GitHub Releases...", Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                val conn = (java.net.URL("https://api.github.com/repos/d0rmammuh/MaiaOverlay/releases/latest").openConnection() as java.net.HttpURLConnection).apply {
+                    connectTimeout = 4000
+                    readTimeout = 4000
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                    setRequestProperty("User-Agent", "MaiaOverlay-App")
+                }
+                if (conn.responseCode == 200) {
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    val json = org.json.JSONObject(body)
+                    val tag = json.optString("tag_name", "")
+                    val assets = json.optJSONArray("assets")
+                    var apkUrl: String? = null
+                    if (assets != null) {
+                        for (i in 0 until assets.length()) {
+                            val a = assets.optJSONObject(i) ?: continue
+                            val dl = a.optString("browser_download_url", "")
+                            if (dl.endsWith(".apk", ignoreCase = true)) {
+                                apkUrl = dl
+                                break
+                            }
+                        }
+                    }
+                    val targetUrl = apkUrl ?: json.optString("html_url", "https://github.com/d0rmammuh/MaiaOverlay/releases")
+                    runOnUiThread {
+                        Toast.makeText(this@WebChessActivity, "Latest: $tag — Opening APK download", Toast.LENGTH_LONG).show()
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)))
+                    }
+                } else {
+                    runOnUiThread {
+                        Toast.makeText(this@WebChessActivity, "No published release yet — opening Releases page", Toast.LENGTH_SHORT).show()
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/d0rmammuh/MaiaOverlay/releases")))
+                    }
+                }
+            } catch (_: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this@WebChessActivity, "Could not reach GitHub. Check internet.", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
     private fun toggleAutoMatchElo() {
         autoMatchOppElo = !autoMatchOppElo
         getSharedPreferences("maia_studio_lite", Context.MODE_PRIVATE).edit().putBoolean("auto_match_elo", autoMatchOppElo).apply()
@@ -1200,7 +1327,7 @@ class WebChessActivity : ComponentActivity() {
                     arrowCanvas.updateGeometry(boardRect, flipped)
                     if (hudState.isFlipped != flipped || (oppRating != null && hudState.opponentRating != oppRating)) {
                         hudState = hudState.copy(isFlipped = flipped, opponentRating = oppRating ?: hudState.opponentRating)
-                        if (autoMatchOppElo && oppRating != null && oppRating != lastAutoMatchedOppRating) {
+                        if (autoMatchOppElo && !hudState.isPuzzleMode && oppRating != null && oppRating != lastAutoMatchedOppRating) {
                             lastAutoMatchedOppRating = oppRating
                             applyOpponentAutoElo(silent = true)
                         }
@@ -1264,6 +1391,10 @@ class WebChessActivity : ComponentActivity() {
                         pendingBadgeEval = lastMoveToSquare != null
                     }
 
+                    if (lastObservedMoveCount >= 4 && moveCount in 0..1) {
+                        runOnUiThread { resetForNewGame() }
+                    }
+                    lastObservedMoveCount = moveCount
                     lastFen = fen
                     lastBoard = parsed
                     hangingSquares = TacticalScanner.findHangingOpponentSquares(parsed)
@@ -1632,10 +1763,12 @@ private fun WebStudioHudOverlay(
     onUpdatePalette: (ArrowColorPalette) -> Unit,
     onToggleAdBlock: () -> Unit,
     onToggleZenMode: () -> Unit,
-    onImportMaiaModel: () -> Unit
+    onImportMaiaModel: () -> Unit,
+    onSaveDockOffset: (Float, Float) -> Unit,
+    onCheckAppUpdate: () -> Unit
 ) {
-    var dockOffsetX by remember { mutableFloatStateOf(0f) }
-    var dockOffsetY by remember { mutableFloatStateOf(0f) }
+    var dockOffsetX by remember { mutableFloatStateOf(state.savedDockX) }
+    var dockOffsetY by remember { mutableFloatStateOf(state.savedDockY) }
     var lastInteractionTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var isDimmed by remember { mutableStateOf(false) }
 
@@ -1674,6 +1807,7 @@ private fun WebStudioHudOverlay(
                 .pointerInput(Unit) {
                     detectDragGestures(
                         onDragStart = { wakeDock() },
+                        onDragEnd = { onSaveDockOffset(dockOffsetX, dockOffsetY) },
                         onDrag = { change, dragAmount ->
                             change.consume()
                             dockOffsetX += dragAmount.x
@@ -1891,14 +2025,15 @@ private fun WebStudioHudOverlay(
                         }
                         Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
                             Text(
-                                text = "Maia Studio v16.2",
+                                text = "Maia Studio v17.0",
                                 color = ComposeColor.White,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             val tc = if (state.detectedTimeControl.isNotEmpty()) " • ${state.detectedTimeControl}" else ""
+                            val modeTag = if (state.isPuzzleMode) " • 🧩 Deep" else ""
                             Text(
-                                text = "${state.site} • ${state.turnLabel}$tc",
+                                text = "${state.site} • ${state.turnLabel}$tc$modeTag",
                                 color = ComposeColor(0xFF38BDF8),
                                 fontSize = 11.sp,
                                 maxLines = 1,
@@ -2255,6 +2390,17 @@ private fun WebStudioHudOverlay(
                             ArrowColorPickerRow("Threat Arrow", state.palette.threatHex) { hex ->
                                 onUpdatePalette(state.palette.copy(threatHex = hex))
                             }
+                            HorizontalDivider(color = ComposeColor(0xFF1E293B))
+                            FilledTonalButton(
+                                onClick = onCheckAppUpdate,
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = ComposeColor(0xFF1E293B),
+                                    contentColor = ComposeColor(0xFF38BDF8)
+                                ),
+                                modifier = Modifier.fillMaxWidth().height(36.dp)
+                            ) {
+                                Text("Check for App Update (GitHub)", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
 
@@ -2266,7 +2412,7 @@ private fun WebStudioHudOverlay(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "MaiaOverlay v16.2 • Made by @Dormammuh",
+                            text = "MaiaOverlay v17.0 • Made by @Dormammuh",
                             color = ComposeColor(0xFF64748B),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Medium
@@ -2276,19 +2422,29 @@ private fun WebStudioHudOverlay(
             }
         }
 
-        // In-App Mini Game Review Modal Card (Eval Graph + White/Black Accuracy %)
+        // In-App Liquid Glass Game Review Modal
         AnimatedVisibility(
             visible = state.isReviewOpen,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.Center)
+            enter = fadeIn(tween(220)),
+            exit = fadeOut(tween(180)),
+            modifier = Modifier.fillMaxSize()
         ) {
-            MiniGameReviewCard(
-                summary = state.reviewSummary,
-                openingName = state.openingName,
-                onCopyPgn = onCopyPgn,
-                onClose = onCloseReview
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(ComposeColor(0xA6030712))
+                    .clickable { onCloseReview() },
+                contentAlignment = Alignment.Center
+            ) {
+                Box(modifier = Modifier.clickable(enabled = false) {}) {
+                    MiniGameReviewCard(
+                        summary = state.reviewSummary,
+                        openingName = state.openingName,
+                        onCopyPgn = onCopyPgn,
+                        onClose = onCloseReview
+                    )
+                }
+            }
         }
     }
 }
@@ -2300,182 +2456,380 @@ private fun MiniGameReviewCard(
     onCopyPgn: () -> Unit,
     onClose: () -> Unit
 ) {
+    val glassBorder = Brush.linearGradient(
+        colors = listOf(
+            ComposeColor.White.copy(alpha = 0.34f),
+            ComposeColor.White.copy(alpha = 0.07f),
+            ComposeColor(0xFF38BDF8).copy(alpha = 0.30f)
+        )
+    )
+    val glassSurface = Brush.verticalGradient(
+        colors = listOf(
+            ComposeColor(0xE8162238),
+            ComposeColor(0xEE0B1222),
+            ComposeColor(0xF2080D1A)
+        )
+    )
+
     Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = ComposeColor(0xFA0B1120),
-        border = BorderStroke(1.dp, ComposeColor(0xFF334155)),
-        shadowElevation = 20.dp,
+        shape = RoundedCornerShape(28.dp),
+        color = ComposeColor.Transparent,
+        border = BorderStroke(1.2.dp, glassBorder),
+        shadowElevation = 28.dp,
         modifier = Modifier
-            .widthIn(min = 320.dp, max = 396.dp)
-            .padding(vertical = 12.dp)
+            .widthIn(min = 328.dp, max = 408.dp)
+            .padding(vertical = 12.dp, horizontal = 10.dp)
     ) {
-        Column(
+        Box(
             modifier = Modifier
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(11.dp)
-        ) {
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Game Review", color = ComposeColor.White, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
-                    Text(
-                        text = "$openingName • ${summary.moveCount} moves",
-                        color = ComposeColor(0xFF38BDF8),
-                        fontSize = 11.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                .background(glassSurface)
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(ComposeColor(0x2838BDF8), ComposeColor.Transparent),
+                        center = Offset(120f, 60f),
+                        radius = 420f
                     )
-                }
-                IconButton(onClick = onClose, modifier = Modifier.size(34.dp)) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = ComposeColor(0xFF94A3B8))
-                }
-            }
-
-            // Chess.com-style Filled White vs Black Eval Area Graph
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = ComposeColor(0xFF1F242D),
-                border = BorderStroke(1.dp, ComposeColor(0xFF334155)),
-                modifier = Modifier.fillMaxWidth().height(86.dp)
-            ) {
-                val points = summary.evalHistoryWhiteCp
-                if (points.size < 2) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("Play 2+ moves to render Advantage Graph", color = ComposeColor(0xFF94A3B8), fontSize = 11.sp)
-                    }
-                } else {
-                    ComposeCanvas(modifier = Modifier.fillMaxSize()) {
-                        val w = size.width
-                        val h = size.height
-                        val midY = h / 2f
-                        val stepX = w / (points.size - 1).coerceAtLeast(1)
-
-                        val whiteFill = ComposePath().apply {
-                            moveTo(0f, h)
-                            points.forEachIndexed { idx, cp ->
-                                val norm = (cp.coerceIn(-700, 700) / 700f)
-                                val y = (midY - norm * (h * 0.45f)).coerceIn(4f, h - 4f)
-                                lineTo(idx * stepX, y)
-                            }
-                            lineTo(w, h)
-                            close()
-                        }
-                        drawPath(whiteFill, color = ComposeColor(0xFFE2E8F0))
-
-                        drawLine(
-                            color = ComposeColor(0xFF64748B).copy(alpha = 0.7f),
-                            start = Offset(0f, midY),
-                            end = Offset(w, midY),
-                            strokeWidth = 1.5f
-                        )
-
-                        val linePath = ComposePath()
-                        points.forEachIndexed { idx, cp ->
-                            val norm = (cp.coerceIn(-700, 700) / 700f)
-                            val x = idx * stepX
-                            val y = (midY - norm * (h * 0.45f)).coerceIn(4f, h - 4f)
-                            if (idx == 0) linePath.moveTo(x, y) else linePath.lineTo(x, y)
-                        }
-                        drawPath(linePath, color = ComposeColor(0xFF38BDF8), style = Stroke(width = 2.6f))
-                    }
-                }
-            }
-
-            // Side-by-Side White vs Black Accuracy & Estimated Game Rating
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                AccuracyBox(
-                    label = "White Accuracy",
-                    value = "${summary.whiteAccuracyPct}%",
-                    subValue = "Est. ${summary.whiteEstElo}",
-                    bg = ComposeColor(0xFFF1F5F9),
-                    fg = ComposeColor(0xFF0F172A),
-                    modifier = Modifier.weight(1f)
                 )
-                AccuracyBox(
-                    label = "Black Accuracy",
-                    value = "${summary.blackAccuracyPct}%",
-                    subValue = "Est. ${summary.blackEstElo}",
-                    bg = ComposeColor(0xFF1E293B),
-                    fg = ComposeColor(0xFFF8FAFC),
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            // Chess.com 2-Column Classification Breakdown Table
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = ComposeColor(0xFF111827),
-                border = BorderStroke(1.dp, ComposeColor(0xFF1E293B)),
-                modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    val wc = summary.whiteCounts
-                    val bc = summary.blackCounts
-                    ReviewMetricRow("Brilliant", "!!", "#1BADA6", wc.brilliant, bc.brilliant)
-                    ReviewMetricRow("Great", "!", "#5C8BB0", wc.great, bc.great)
-                    ReviewMetricRow("Best", "★", "#81B64C", wc.best, bc.best)
-                    ReviewMetricRow("Excellent", "✓", "#96BC4B", wc.excellent, bc.excellent)
-                    ReviewMetricRow("Good", "○", "#95AF8A", wc.good, bc.good)
-                    ReviewMetricRow("Book", "📖", "#A88865", wc.book, bc.book)
-                    ReviewMetricRow("Inaccuracy", "?!", "#F7C631", wc.inaccuracy, bc.inaccuracy)
-                    ReviewMetricRow("Mistake", "?", "#E6912C", wc.mistake, bc.mistake)
-                    ReviewMetricRow("Blunder", "??", "#CA3431", wc.blunder, bc.blunder)
-                }
-            }
-
-            // Key Moments (Blunders, Mistakes & Brilliants with Best Move)
-            if (summary.keyMoments.isNotEmpty()) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = ComposeColor(0xFF111827),
-                    border = BorderStroke(1.dp, ComposeColor(0xFF1E293B)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Text("KEY MOMENTS", color = ComposeColor(0xFF64748B), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                        summary.keyMoments.takeLast(5).forEach { km ->
-                            val badgeCol = ComposeColor(Color.parseColor(km.classification.colorHex))
-                            val sideTag = if (km.movedByWhite) "W" else "B"
-                            val bestHint = if (!km.bestUci.isNullOrBlank() && km.bestUci != km.playedUci) " → Best: ${km.bestUci}" else ""
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                // Liquid Glass Header
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Text(
+                                text = "Game Review",
+                                color = ComposeColor.White,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = ComposeColor(0x2838BDF8),
+                                border = BorderStroke(1.dp, ComposeColor(0x5538BDF8))
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(18.dp)
-                                        .clip(CircleShape)
-                                        .background(badgeCol),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(km.classification.symbol, color = ComposeColor.White, fontSize = 8.5.sp, fontWeight = FontWeight.ExtraBold)
-                                }
                                 Text(
-                                    text = "M${km.moveNumber} ($sideTag): ${km.playedUci}$bestHint",
-                                    color = ComposeColor(0xFFE2E8F0),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    text = "${summary.moveCount} moves",
+                                    color = ComposeColor(0xFF7DD3FC),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                                 )
                             }
                         }
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = openingName,
+                            color = ComposeColor(0xFF94A3B8),
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = ComposeColor.White.copy(alpha = 0.08f),
+                        border = BorderStroke(1.dp, ComposeColor.White.copy(alpha = 0.16f)),
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        IconButton(onClick = onClose, modifier = Modifier.fillMaxSize()) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Close", tint = ComposeColor(0xFFE2E8F0), modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+
+                // Luminous Frosted Advantage Eval Graph
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = ComposeColor.White.copy(alpha = 0.05f),
+                    border = BorderStroke(1.dp, ComposeColor.White.copy(alpha = 0.14f)),
+                    modifier = Modifier.fillMaxWidth().height(92.dp)
+                ) {
+                    val points = summary.evalHistoryWhiteCp
+                    if (points.size < 2) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("Play 2+ moves to render Advantage Graph", color = ComposeColor(0xFF94A3B8), fontSize = 11.sp)
+                        }
+                    } else {
+                        ComposeCanvas(modifier = Modifier.fillMaxSize()) {
+                            val w = size.width
+                            val h = size.height
+                            val midY = h / 2f
+                            val stepX = w / (points.size - 1).coerceAtLeast(1)
+
+                            drawLine(ComposeColor.White.copy(alpha = 0.06f), Offset(0f, h * 0.25f), Offset(w, h * 0.25f), 1f)
+                            drawLine(ComposeColor.White.copy(alpha = 0.06f), Offset(0f, h * 0.75f), Offset(w, h * 0.75f), 1f)
+
+                            val whiteFill = ComposePath().apply {
+                                moveTo(0f, h)
+                                points.forEachIndexed { idx, cp ->
+                                    val norm = (cp.coerceIn(-700, 700) / 700f)
+                                    val y = (midY - norm * (h * 0.44f)).coerceIn(5f, h - 5f)
+                                    lineTo(idx * stepX, y)
+                                }
+                                lineTo(w, h)
+                                close()
+                            }
+                            drawPath(
+                                path = whiteFill,
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(
+                                        ComposeColor(0xE6F1F5F9),
+                                        ComposeColor(0x6638BDF8),
+                                        ComposeColor(0x180F172A)
+                                    )
+                                )
+                            )
+
+                            drawLine(
+                                color = ComposeColor.White.copy(alpha = 0.28f),
+                                start = Offset(0f, midY),
+                                end = Offset(w, midY),
+                                strokeWidth = 1.4f
+                            )
+
+                            val linePath = ComposePath()
+                            points.forEachIndexed { idx, cp ->
+                                val norm = (cp.coerceIn(-700, 700) / 700f)
+                                val x = idx * stepX
+                                val y = (midY - norm * (h * 0.44f)).coerceIn(5f, h - 5f)
+                                if (idx == 0) linePath.moveTo(x, y) else linePath.lineTo(x, y)
+                            }
+                            drawPath(linePath, color = ComposeColor(0x5538BDF8), style = Stroke(width = 6.5f, cap = StrokeCap.Round))
+                            drawPath(linePath, color = ComposeColor(0xFF7DD3FC), style = Stroke(width = 2.6f, cap = StrokeCap.Round))
+                        }
+                    }
+                }
+
+                // Frosted Glass Circular Accuracy Rings (White vs Black)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    GlassAccuracyRingCard(
+                        label = "WHITE",
+                        accuracyPct = summary.whiteAccuracyPct,
+                        estElo = summary.whiteEstElo,
+                        ringColor = ComposeColor(0xFFF8FAFC),
+                        glowColor = ComposeColor(0x55E2E8F0),
+                        modifier = Modifier.weight(1f)
+                    )
+                    GlassAccuracyRingCard(
+                        label = "BLACK",
+                        accuracyPct = summary.blackAccuracyPct,
+                        estElo = summary.blackEstElo,
+                        ringColor = ComposeColor(0xFF38BDF8),
+                        glowColor = ComposeColor(0x5538BDF8),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                // Frosted 9-Tier Classification Breakdown Table
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = ComposeColor.White.copy(alpha = 0.045f),
+                    border = BorderStroke(1.dp, ComposeColor.White.copy(alpha = 0.12f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        val wc = summary.whiteCounts
+                        val bc = summary.blackCounts
+                        ReviewMetricRow("Brilliant", "!!", "#1BADA6", wc.brilliant, bc.brilliant, false)
+                        ReviewMetricRow("Great", "!", "#5C8BB0", wc.great, bc.great, true)
+                        ReviewMetricRow("Best", "★", "#81B64C", wc.best, bc.best, false)
+                        ReviewMetricRow("Excellent", "✓", "#96BC4B", wc.excellent, bc.excellent, true)
+                        ReviewMetricRow("Good", "○", "#95AF8A", wc.good, bc.good, false)
+                        ReviewMetricRow("Book", "📖", "#A88865", wc.book, bc.book, true)
+                        ReviewMetricRow("Inaccuracy", "?!", "#F7C631", wc.inaccuracy, bc.inaccuracy, false)
+                        ReviewMetricRow("Mistake", "?", "#E6912C", wc.mistake, bc.mistake, true)
+                        ReviewMetricRow("Blunder", "??", "#CA3431", wc.blunder, bc.blunder, false)
+                    }
+                }
+
+                // Frosted Key Moments Cards (Blunders, Mistakes & Brilliants)
+                if (summary.keyMoments.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = ComposeColor.White.copy(alpha = 0.045f),
+                        border = BorderStroke(1.dp, ComposeColor.White.copy(alpha = 0.12f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "KEY MOMENTS",
+                                color = ComposeColor(0xFF94A3B8),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            summary.keyMoments.takeLast(5).forEach { km ->
+                                val badgeCol = ComposeColor(Color.parseColor(km.classification.colorHex))
+                                val sideTag = if (km.movedByWhite) "W" else "B"
+                                Surface(
+                                    shape = RoundedCornerShape(11.dp),
+                                    color = badgeCol.copy(alpha = 0.10f),
+                                    border = BorderStroke(1.dp, badgeCol.copy(alpha = 0.28f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(20.dp)
+                                                .clip(CircleShape)
+                                                .background(badgeCol),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(km.classification.symbol, color = ComposeColor.White, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
+                                        }
+                                        Text(
+                                            text = "M${km.moveNumber} ($sideTag) ${km.playedUci}",
+                                            color = ComposeColor.White,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        if (!km.bestUci.isNullOrBlank() && km.bestUci != km.playedUci) {
+                                            Text(
+                                                text = "→ Best ${km.bestUci}",
+                                                color = ComposeColor(0xFF34D399),
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Luminous Gradient PGN CTA Button
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = ComposeColor.Transparent,
+                    border = BorderStroke(1.dp, ComposeColor(0x8834D399)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                        .clickable { onCopyPgn() }
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(ComposeColor(0xFF059669), ComposeColor(0xFF0D9488))
+                                )
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = ComposeColor.White, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = "Copy Full PGN (${summary.moveCount} moves)",
+                                color = ComposeColor.White,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             }
+        }
+    }
+}
 
-            FilledTonalButton(
-                onClick = onCopyPgn,
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = ComposeColor(0xFF059669),
-                    contentColor = ComposeColor.White
-                ),
-                modifier = Modifier.fillMaxWidth().height(38.dp)
+@Composable
+private fun GlassAccuracyRingCard(
+    label: String,
+    accuracyPct: Int,
+    estElo: Int,
+    ringColor: ComposeColor,
+    glowColor: ComposeColor,
+    modifier: Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = ComposeColor.White.copy(alpha = 0.06f),
+        border = BorderStroke(
+            1.dp,
+            Brush.linearGradient(listOf(ComposeColor.White.copy(alpha = 0.22f), ComposeColor.White.copy(alpha = 0.05f)))
+        ),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(label, color = ComposeColor(0xFF94A3B8), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Box(modifier = Modifier.size(66.dp), contentAlignment = Alignment.Center) {
+                ComposeCanvas(modifier = Modifier.fillMaxSize()) {
+                    val strokeW = 7f
+                    val inset = strokeW / 2f + 2f
+                    val arcSize = Size(size.width - inset * 2f, size.height - inset * 2f)
+                    val topLeft = Offset(inset, inset)
+                    drawArc(
+                        color = ComposeColor.White.copy(alpha = 0.12f),
+                        startAngle = 0f,
+                        sweepAngle = 360f,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = strokeW, cap = StrokeCap.Round)
+                    )
+                    val sweep = (accuracyPct.coerceIn(0, 100) / 100f) * 360f
+                    drawArc(
+                        color = glowColor,
+                        startAngle = -90f,
+                        sweepAngle = sweep,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = strokeW + 5f, cap = StrokeCap.Round)
+                    )
+                    drawArc(
+                        color = ringColor,
+                        startAngle = -90f,
+                        sweepAngle = sweep,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = strokeW, cap = StrokeCap.Round)
+                    )
+                }
+                Text(
+                    text = "$accuracyPct%",
+                    color = ComposeColor.White,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = ComposeColor.White.copy(alpha = 0.08f)
             ) {
-                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Copy Full PGN (${summary.moveCount} moves)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    text = "Est. $estElo",
+                    color = ComposeColor(0xFFE2E8F0),
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                )
             }
         }
     }
@@ -2487,11 +2841,16 @@ private fun ReviewMetricRow(
     symbol: String,
     colorHex: String,
     whiteCount: Int,
-    blackCount: Int
+    blackCount: Int,
+    striped: Boolean
 ) {
     val accent = ComposeColor(Color.parseColor(colorHex))
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (striped) ComposeColor.White.copy(alpha = 0.035f) else ComposeColor.Transparent)
+            .padding(horizontal = 6.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
@@ -2499,7 +2858,7 @@ private fun ReviewMetricRow(
             color = if (whiteCount > 0) accent else ComposeColor(0xFF475569),
             fontSize = 12.5.sp,
             fontWeight = FontWeight.Bold,
-            modifier = Modifier.width(34.dp)
+            modifier = Modifier.width(32.dp)
         )
         Row(
             modifier = Modifier.weight(1f),
@@ -2518,31 +2877,13 @@ private fun ReviewMetricRow(
             Spacer(Modifier.width(7.dp))
             Text(label, color = ComposeColor(0xFFE2E8F0), fontSize = 12.sp, fontWeight = FontWeight.Medium)
         }
-        Box(modifier = Modifier.width(34.dp), contentAlignment = Alignment.CenterEnd) {
+        Box(modifier = Modifier.width(32.dp), contentAlignment = Alignment.CenterEnd) {
             Text(
                 text = "$blackCount",
                 color = if (blackCount > 0) accent else ComposeColor(0xFF475569),
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.Bold
             )
-        }
-    }
-}
-
-@Composable
-private fun AccuracyBox(
-    label: String,
-    value: String,
-    subValue: String,
-    bg: ComposeColor,
-    fg: ComposeColor,
-    modifier: Modifier
-) {
-    Surface(shape = RoundedCornerShape(14.dp), color = bg, modifier = modifier) {
-        Column(modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(label, color = fg.copy(alpha = 0.72f), fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
-            Text(value, color = fg, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
-            Text(subValue, color = fg.copy(alpha = 0.65f), fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 }
@@ -2706,6 +3047,7 @@ private class WebBoardArrowView(context: Context) : View(context) {
     private val headPath = Path()
     private val evalRect = RectF()
     private val squareRect = RectF()
+    private val placedTagRects = ArrayList<RectF>(8)
 
     private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -2901,6 +3243,7 @@ private class WebBoardArrowView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (boardRect.width() < 80 || boardRect.height() < 80) return
+        placedTagRects.clear()
 
         val sqW = boardRect.width() / 8f
         val sqH = boardRect.height() / 8f
@@ -3228,9 +3571,8 @@ private class WebBoardArrowView(context: Context) : View(context) {
         val padV = sqSize * 0.07f
         val pillW = tw + padH * 2f
         val pillH = badgeTextPaint.textSize + padV * 2f
-        val cx = tx.coerceIn(boardRect.left + pillW / 2f + 2f, (boardRect.right - pillW / 2f - 2f).coerceAtLeast(boardRect.left + pillW / 2f))
-        val cy = (ty - sqSize * 0.45f).coerceIn(boardRect.top + pillH / 2f + 2f, boardRect.bottom - pillH / 2f - 2f)
-        val rect = RectF(cx - pillW / 2f, cy - pillH / 2f, cx + pillW / 2f, cy + pillH / 2f)
+        val rect = resolveNonOverlappingTagRect(tx, ty, sqSize, pillW, pillH)
+        val cy = rect.centerY()
         val prevBg = badgeBgPaint.color
         if (isDangerFill) badgeBgPaint.color = Color.argb(242, 220, 38, 38)
         canvas.drawRoundRect(rect, pillH / 2f, pillH / 2f, badgeBgPaint)
@@ -3243,6 +3585,35 @@ private class WebBoardArrowView(context: Context) : View(context) {
         canvas.drawRoundRect(rect, pillH / 2f, pillH / 2f, badgeBorderPaint)
         badgeTextPaint.color = Color.WHITE
         canvas.drawText(text, rect.left + padH, cy + badgeTextPaint.textSize * 0.34f, badgeTextPaint)
+    }
+
+    private fun resolveNonOverlappingTagRect(tx: Float, ty: Float, sqSize: Float, pillW: Float, pillH: Float): RectF {
+        val minCx = boardRect.left + pillW / 2f + 3f
+        val maxCx = (boardRect.right - pillW / 2f - 3f).coerceAtLeast(minCx)
+        val minCy = boardRect.top + pillH / 2f + 3f
+        val maxCy = (boardRect.bottom - pillH / 2f - 3f).coerceAtLeast(minCy)
+
+        val candidates = arrayOf(
+            floatArrayOf(tx, ty - sqSize * 0.45f),
+            floatArrayOf(tx, ty + sqSize * 0.45f),
+            floatArrayOf(tx, ty - sqSize * 0.45f - pillH - 4f),
+            floatArrayOf(tx, ty + sqSize * 0.45f + pillH + 4f),
+            floatArrayOf(tx + sqSize * 0.55f, ty),
+            floatArrayOf(tx - sqSize * 0.55f, ty)
+        )
+        var best = RectF()
+        for (idx in candidates.indices) {
+            val cx = candidates[idx][0].coerceIn(minCx, maxCx)
+            val cy = candidates[idx][1].coerceIn(minCy, maxCy)
+            val r = RectF(cx - pillW / 2f, cy - pillH / 2f, cx + pillW / 2f, cy + pillH / 2f)
+            if (idx == 0) best = r
+            if (placedTagRects.none { RectF.intersects(it, r) }) {
+                placedTagRects.add(r)
+                return r
+            }
+        }
+        placedTagRects.add(best)
+        return best
     }
 
     private fun colorForEngine(source: EngineSource): Int = when (source) {

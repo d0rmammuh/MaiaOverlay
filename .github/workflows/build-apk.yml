@@ -1,4 +1,4 @@
-name: Build Debug APK
+name: Build & Release APK
 
 on:
   push:
@@ -7,9 +7,12 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
-    name: Assemble Debug APK (SDK 35 + Stockfish ARM64)
+    name: Assemble APK (SDK 35 + Stockfish ARM64)
     runs-on: ubuntu-latest
 
     steps:
@@ -56,9 +59,24 @@ jobs:
       - name: Assemble Debug APK
         run: gradle assembleDebug --stacktrace
 
+      - name: Prepare Direct Release APK
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk MaiaOverlay-v17.0-r${{ github.run_number }}.apk
+
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: MaiaOverlay-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           retention-days: 30
+
+      - name: Publish Direct APK to GitHub Releases
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v17.0-r${{ github.run_number }}
+          name: MaiaOverlay v17.0 (Build #${{ github.run_number }})
+          body: "MaiaOverlay v17.0 Liquid Glass Edition — Made by @Dormammuh. Direct APK install/update."
+          files: MaiaOverlay-v17.0-r${{ github.run_number }}.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
