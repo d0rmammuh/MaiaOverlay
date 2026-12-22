@@ -16,7 +16,8 @@ import kotlin.math.abs
 data class CloudEvalResult(
     val recommendation: EngineMoveRecommendation,
     val threatMove: Move? = null,
-    val altRecommendations: List<EngineMoveRecommendation> = emptyList()
+    val altRecommendations: List<EngineMoveRecommendation> = emptyList(),
+    val pvLine: List<String> = emptyList()
 )
 
 /**
@@ -102,7 +103,8 @@ class CloudStockfishEngine(private val context: Context) {
                         mateIn = mate
                     ),
                     threatMove = threatMove,
-                    altRecommendations = alts
+                    altRecommendations = alts,
+                    pvLine = moveTokens.take(3)
                 )
             } finally {
                 conn.disconnect()
@@ -150,7 +152,8 @@ class CloudStockfishEngine(private val context: Context) {
                         centipawns = cp,
                         mateIn = mate
                     ),
-                    threatMove = threatMove
+                    threatMove = threatMove,
+                    pvLine = contTokens.filter { it.isNotBlank() }.take(3)
                 )
             } finally {
                 conn.disconnect()

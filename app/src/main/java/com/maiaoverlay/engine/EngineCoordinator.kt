@@ -78,7 +78,8 @@ class EngineCoordinator(
                 val primary: EngineMoveRecommendation? = null,
                 val threat: com.maiaoverlay.chess.Move? = null,
                 val usedCloud: Boolean = false,
-                val alts: List<EngineMoveRecommendation> = emptyList()
+                val alts: List<EngineMoveRecommendation> = emptyList(),
+                val pvLine: List<String> = emptyList()
             )
 
             val sfDeferred = async(Dispatchers.IO) {
@@ -99,7 +100,8 @@ class EngineCoordinator(
                                 primary = cloudRes.recommendation,
                                 threat = cloudRes.threatMove,
                                 usedCloud = true,
-                                alts = cloudRes.altRecommendations
+                                alts = cloudRes.altRecommendations,
+                                pvLine = cloudRes.pvLine
                             )
                         }
                         singleMoveCloudFallback = cloudRes
@@ -121,7 +123,8 @@ class EngineCoordinator(
                             primary = localRes.recommendation,
                             threat = localRes.threatMove,
                             usedCloud = false,
-                            alts = localRes.altRecommendations
+                            alts = localRes.altRecommendations,
+                            pvLine = localRes.pvLine
                         )
                     }
                 }
@@ -131,7 +134,8 @@ class EngineCoordinator(
                         primary = singleMoveCloudFallback.recommendation,
                         threat = singleMoveCloudFallback.threatMove,
                         usedCloud = true,
-                        alts = singleMoveCloudFallback.altRecommendations
+                        alts = singleMoveCloudFallback.altRecommendations,
+                        pvLine = singleMoveCloudFallback.pvLine
                     )
                 }
 
@@ -164,6 +168,7 @@ class EngineCoordinator(
                 stockfish = sfBundle.primary,
                 altStockfishMoves = sfBundle.alts,
                 threatMove = sfBundle.threat,
+                pvLine = sfBundle.pvLine,
                 usedCloud = sfBundle.usedCloud,
                 isAnalyzing = false,
                 timestampMs = System.currentTimeMillis()

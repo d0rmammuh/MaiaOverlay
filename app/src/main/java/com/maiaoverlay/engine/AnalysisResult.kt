@@ -26,6 +26,7 @@ data class AnalysisResult(
     val stockfish: EngineMoveRecommendation? = null,
     val altStockfishMoves: List<EngineMoveRecommendation> = emptyList(),
     val threatMove: Move? = null,
+    val pvLine: List<String> = emptyList(),
     val usedCloud: Boolean = false,
     val isAnalyzing: Boolean = false,
     val timestampMs: Long = System.currentTimeMillis()

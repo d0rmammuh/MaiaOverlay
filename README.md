@@ -1,103 +1,127 @@
-# MaiaOverlay — Offline Real-Time Floating Chess Analyzer (Android)
+<div align="center">
 
-**MaiaOverlay** is a modular, offline Native Android (Kotlin) application that runs as a transparent floating overlay on top of any chess app or browser game. It captures the calibrated chessboard via `MediaProjection`, classifies the 8×8 board position with ONNX Runtime, validates legal chess state transitions, and renders **3 simultaneous non-touch-blocking move arrows**:
+# ♟️ MaiaOverlay
 
-1. **Maia-3 ELO 1** (default `1500`, customizable `600–2600`) → **Green Arrow** (`#22C55E`)
-2. **Maia-3 ELO 2** (default `2100`, customizable `600–2600`) → **Orange Arrow** (`#F97316`)
-3. **Stockfish Best Move** (configurable movetime or depth) → **Blue Arrow** (`#3B82F6`)
+**Humanized Chess Analysis Studio & Real-Time Android Overlay**  
+*Powered by Maia-3 (ONNX Runtime), Hybrid Stockfish MultiPV-3, and Jetpack Compose Material 3*
 
-When 2 or 3 engines recommend the exact same move, `ArrowOverlayView` automatically offsets the parallel arrow shafts and renders a combined multi-color pill badge at the destination square so every engine's probability/evaluation remains visible.
+[![Build APK](https://github.com/d0rmammuh/MaiaOverlay/actions/workflows/build-apk.yml/badge.svg)](https://github.com/d0rmammuh/MaiaOverlay/actions/workflows/build-apk.yml)
+[![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026--35)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://developer.android.com/)
+[![Kotlin](https://img.shields.io/badge/Kotlin-17-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org/)
+[![Compose M3](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white)](https://developer.android.com/jetpack/compose)
+[![ONNX Runtime](https://img.shields.io/badge/Maia--3-ONNX%20Runtime%201.20-005CED?style=flat-square&logo=onnx&logoColor=white)](https://onnxruntime.ai/)
+[![Release](https://img.shields.io/badge/Version-v16.0%20Lite%20Pro-10B981?style=flat-square)](https://github.com/d0rmammuh/MaiaOverlay)
+
+[Features](#-key-features) • [Play Modes](#-play-styles--engines) • [Architecture](#-architecture) • [Build & Install](#-build--installation) • [Tech Stack](#-tech-stack) • [Disclaimer](#-fair-play--disclaimer)
+
+</div>
 
 ---
 
-## Architecture Overview
+## ✨ Overview
+
+**MaiaOverlay** is a modular, offline-capable native Android chess analysis studio built for **Chess.com** and **Lichess.org**. Unlike robotic engine overlays that only spit out a single 3500-ELO computer line, MaiaOverlay puts **Maia-3 human move prediction first**, pairs it with a **Silent Stockfish MultiPV-3 Blunder Guard**, and renders everything through a sleek **Jetpack Compose Material 3 Frosted Glass HUD**.
+
+It runs in two seamless modes:
+1. **Built-in WebView Direct-FEN Studio:** Zero-latency DOM board sync on Chess.com & Lichess with live clock detection, opponent rating sync, and an interactive Compose HUD.
+2. **Native App Floating Overlay:** System-wide `WindowManager` overlay with `MediaProjection` board recognition, `AccessibilityService` move-list sync, and turn-inversion self-healing.
+
+---
+
+## 🚀 Key Features
+
+| Module | What It Does |
+| :--- | :--- |
+| 🧠 **Maia-First Humanized Engine** | Runs **Maia-3** locally via ONNX Runtime (`600–2600` continuous ELO) to surface the **Top-3 human moves (`M1`, `M2`, `M3`)** with softmax probabilities (`%`) and **1-tap `Opp +100` Auto-ELO** matching. |
+| ⚡ **Hybrid Stockfish MultiPV-3** | Queries Lichess Cloud Eval (MultiPV-3) first and seamlessly falls back to the local offline `libstockfish.so` UCI engine configured with native **`MultiPV = 3`**—guaranteeing Top-3 candidate moves in openings, middlegames, and endgames. |
+| 📊 **Chess.com-Style Game Review** | Full in-app modal featuring a **filled White-vs-Black Advantage Area Graph**, side-by-side **White & Black Accuracy %**, **Estimated Game Rating**, a 2-column breakdown across all **9 move tiers**, and **1-tap Full PGN Export**. |
+| 🎯 **Win% Move Classification** | Uses the standard **Expected Points (Win%) logistic curve** + exact engine best-move matching + true sacrifice verification to classify `Brilliant !!`, `Great !`, `Best ★`, `Excellent ✓`, `Good ○`, `Book 📖`, `Inaccuracy ?!`, `Mistake ?`, and `Blunder ??` without false blunders in winning positions. |
+| 🔎 **Tactical & Endgame Radar** | Pure-Kotlin tactical scanner displaying on-board **Fork (`⚡`)** and **Pin (`📌`)** micro-badges, **Hanging Piece** rings, **Opponent Threat** arrows, **Chess.com/Lichess animated Eval Bar**, and **👑 Forced Mate in N** banners. |
+| 🎨 **Custom Arrow Color Picker** | Customize and persist distinct colors for **Maia #1**, **Maia #2 / Alt #2**, **Maia #3 / Alt #3**, **Stockfish Best**, and **Threat Arrow** from 8 curated high-contrast swatches. |
+| 🪟 **3-Tab Glass Studio & Auto-Dim Dock** | Draggable Obsidian Glass capsule dock with 5-second auto-dim (`40%` alpha), safe status-bar insets, color-matched pre-move pills, and a clean 3-tab drawer (**Play** • **Engine** • **Display**). |
+| ⏱️ **Auto Time-Control Detection** | Reads live Chess.com & Lichess game clocks to automatically tune search depth and move-time for **Bullet (`≤ 135s`)**, **Blitz (`136–450s`)**, and **Rapid (`> 450s`)**. |
+
+---
+
+## 🎮 Play Styles & Engines
+
+- **Human Mode (Default):** Highlights Maia-3 Top-3 human moves (`M1`, `M2`, `M3`) in distinct colors while Stockfish runs quietly in the background as a **Blunder Guard** (`✓ Safe Human` / `⚠ Check <move>`). Automatically falls back to Stockfish MultiPV-3 if the Maia ONNX model is not loaded.
+- **Balanced Mode:** Combines Maia's human intuition with Stockfish MultiPV-3 candidate arrows so you can weigh natural moves against concrete engine lines.
+- **Engine Mode:** Pure Stockfish MultiPV-3 with exact pawn evaluations (`+4.9`, `-1.2`, `+M3`) and pre-move quality tiers.
+
+---
+
+## 🏗️ Architecture
+
+```mermaid
+flowchart LR
+    A["WebView DOM Observer\n(Chess.com / Lichess)"] --> B["ChessBoard & FEN Sync\n(Turn & Clock Detector)"]
+    A2["Native Overlay\n(MediaProjection + Accessibility)"] --> B
+    B --> C["TacticalScanner\n(Forks, Pins, Hanging)"]
+    B --> D["EngineCoordinator"]
+    D --> E["Maia3Engine\n(Local ONNX Top-3)"]
+    D --> F["Hybrid Stockfish\n(Cloud + Local MultiPV-3)"]
+    E --> G["WebBoardArrowView\n(Custom Palette Canvas)"]
+    F --> G
+    F --> H["GameReviewTracker\n(Win% Classifier + Eval Graph)"]
+    C --> G
+    H --> I["Compose M3 Glass HUD\n(Dock • 3-Tab Studio • Review)"]
+```
+
+### Project Structure
 
 ```text
-app/src/main/java/com/maiaoverlay/
-├── MainActivity.kt                  # Compose M3 onboarding, permissions, SAF model import, settings
-├── assets/ModelManager.kt           # Model & binary status checks, SAF OpenDocument import, URL download
-├── capture/ScreenCaptureManager.kt  # Android 14+ MediaProjection, ImageReader RGBA_8888, MSE + 250ms debounce
-├── chess/
-│   ├── ChessModels.kt               # Color, Piece, Square, CastlingRights, Move (with vertical mirror)
-│   ├── ChessBoard.kt                # Immutable board state, FEN parser/exporter, attack queries
-│   └── MoveGenerator.kt             # Full legal move generator (castling, en passant, promotions)
-├── data/PreferencesRepository.kt    # Jetpack DataStore persistence for Rect, ELOs, Stockfish, visibility
-├── engine/
-│   ├── AnalysisResult.kt            # Unified recommendation & StateFlow payload models
-│   ├── Maia3Engine.kt               # ONNX Runtime Maia-3 engine (single-session dual-ELO inference)
-│   ├── StockfishEngine.kt           # Native UCI ProcessBuilder runner from nativeLibraryDir/libstockfish.so
-│   └── EngineCoordinator.kt         # Concurrent Maia + Stockfish execution with instant cancellation
-├── overlay/
-│   ├── ArrowOverlayView.kt          # Transparent non-touchable Canvas with smart overlap rendering
-│   ├── BoardCalibrationOverlay.kt   # Draggable/resizable 1:1 8×8 grid box with Lock / Flip / Cancel
-│   └── FloatingControlBubble.kt     # Edge-snapping floating pill + translucent in-game control panel
-├── service/OverlayForegroundService.kt  # mediaProjection FGS orchestrating the full real-time pipeline
-└── vision/
-    ├── BoardRecognizer.kt           # Vision interface
-    ├── OnnxPieceClassifier.kt       # 13-class NCHW/NHWC batch-64 ONNX piece classifier
-    └── BoardStateTracker.kt         # Legal 1-ply/2-ply transition tracker + noise rejection + Force Sync FEN
+MaiaOverlay/
+├── .github/workflows/
+│   └── build-apk.yml                # Automated CI/CD APK build (downloads libstockfish.so)
+└── app/src/main/java/com/maiaoverlay/
+    ├── MainActivity.kt              # Launcher, model setup & overlay controls
+    ├── WebChessActivity.kt          # Built-in Direct-FEN WebView Studio + Compose M3 HUD
+    ├── chess/
+    │   ├── ChessBoard.kt            # Bitboard-free fast board & FEN engine
+    │   ├── MoveGenerator.kt         # Full legal move generator
+    │   ├── OpeningBook.kt           # ECO opening recognition
+    │   ├── TacticalScanner.kt       # Pure-Kotlin Fork, Pin & Hanging scanner
+    │   └── GameReviewTracker.kt     # Win% Expected-Points classifier & PGN exporter
+    ├── engine/
+    │   ├── Maia3Engine.kt           # ONNX Runtime Maia-3 dual-ELO & Top-3 softmax inference
+    │   ├── StockfishEngine.kt       # Native UCI Stockfish wrapper with MultiPV=3
+    │   ├── CloudStockfishEngine.kt  # Lichess Cloud Eval & Stockfish.online client
+    │   └── EngineCoordinator.kt     # Parallel Maia + Hybrid Stockfish orchestrator
+    ├── overlay/                     # WindowManager arrow canvas, calibration & floating bubble
+    ├── service/                     # Foreground MediaProjection & Accessibility move-list sync
+    └── vision/                      # On-device board auto-detection & OCR sync
 ```
 
 ---
 
-## Step 1: Obtain & Place Models and Stockfish Binary
+## 🛠️ Build & Installation
 
-MaiaOverlay runs **100% offline** and never crashes if models are missing; `MainActivity` shows live status indicators for each file.
+### Option 1: Download Pre-Built APK from GitHub Actions (Recommended)
+1. Open the **[Actions](https://github.com/d0rmammuh/MaiaOverlay/actions/workflows/build-apk.yml)** tab in this repository.
+2. Select the latest successful **Build APK** workflow run.
+3. Download the compiled APK artifact (`app-debug.apk` / release artifact) and install it on your Android device (Android 8.0+).
+   > The CI workflow automatically bundles the ARM64 `libstockfish.so` binary during the build—no manual binary setup required.
 
-### 1. Maia-3 ONNX Model (`maia3_5m.onnx`)
-- **Source:** Official Maia-3 checkpoints from [CSSLab/maia3](https://github.com/CSSLab/maia3) (`UofTCSSLab/Maia3-5M` on Hugging Face) or pre-exported ONNX weights (e.g., `maia3-5m.onnx` / `maia3_5m.onnx` with `tokens` input `[1, 64, 12]` or `[1, 64, 97]`, `elo_self` / `elo_oppo`, and `logits_move` `[1, 4352]`).
-- **How to install:**
-  - **Option A (Recommended — In-App Import):** Copy `maia3_5m.onnx` to your phone's Downloads folder, open **MaiaOverlay**, and tap **Import .onnx** next to Maia-3.
-  - **Option B (Bundle in APK):** Place `maia3_5m.onnx` in `app/src/main/assets/models/maia3_5m.onnx` before building.
-
-### 2. 13-Class Chess Piece Classifier (`piece_classifier.onnx`)
-- **Expected Contract:**
-  - **Input:** Float32 RGB normalized to `[0.0, 1.0]`, shape `[batch, 3, H, W]` (NCHW) or `[batch, H, W, 3]` (NHWC) — `OnnxPieceClassifier` inspects ONNX metadata dynamically and runs a single `[64, ...]` batch pass (or falls back to batch-1 automatically).
-  - **Output:** 13-class logits ordered as:
-    `[0: empty, 1: wP, 2: wN, 3: wB, 4: wR, 5: wQ, 6: wK, 7: bP, 8: bN, 9: bB, 10: bR, 11: bQ, 12: bK]`
-- **How to install:** Tap **Import .onnx** next to Piece Classifier in **MaiaOverlay**, or bundle at `app/src/main/assets/models/piece_classifier.onnx`.
-
-### 3. Stockfish Native Android Binary (`libstockfish.so`)
-- **Source:** Compile [official-stockfish/Stockfish](https://github.com/official-stockfish/Stockfish) for `aarch64-linux-android` using Android NDK (or download a trusted prebuilt ARM64 Android Stockfish binary).
-- **Critical Android 10+ Rule:** Rename the ARM64 executable to `libstockfish.so` and place it at:
-  ```text
-  app/src/main/jniLibs/arm64-v8a/libstockfish.so
-  ```
-  (Optionally place a 32-bit build at `app/src/main/jniLibs/armeabi-v7a/libstockfish.so`.)
-  Because `AndroidManifest.xml` sets `android:extractNativeLibs="true"` and `app/build.gradle.kts` enables `jniLibs.useLegacyPackaging = true`, Android extracts it into `applicationInfo.nativeLibraryDir`, allowing `ProcessBuilder` execution without `EACCES` errors.
-
----
-
-## Step 2: Build the APK
-
-### Option A: GitHub Actions (Zero Local SDK Setup)
-1. Push this repository to GitHub.
-2. Open the **Actions** tab and run **Build Debug APK** (`.github/workflows/build-apk.yml`).
-3. The workflow installs **JDK 17**, **Android SDK 35**, and **Gradle 8.9**, runs unit tests (`gradle testDebugUnitTest`), builds `gradle assembleDebug`, and uploads **`MaiaOverlay-debug-apk`** (`app-debug.apk`) as a downloadable artifact.
-
-### Option B: Local CLI / Android Studio
+### Option 2: Build Locally with Gradle
 ```bash
-# Requires JDK 17 and Android SDK 35 (ANDROID_HOME set)
-gradle testDebugUnitTest
-gradle assembleDebug
-# Output APK: app/build/outputs/apk/debug/app-debug.apk
+git clone https://github.com/d0rmammuh/MaiaOverlay.git
+cd MaiaOverlay
+./gradlew assembleDebug
 ```
+> **Note:** To run Maia-3 offline, import your `maia3.onnx` model file inside the app's model manager. Without `maia3.onnx`, MaiaOverlay seamlessly operates using Hybrid Stockfish MultiPV-3.
 
 ---
 
-## Step 3: Calibrate & Test on an Android Device
+## 📦 Tech Stack
 
-1. Install `app-debug.apk` on an Android 8.0+ (API 26–35) device.
-2. Open **MaiaOverlay**:
-   - Grant **Display Over Other Apps** (`SYSTEM_ALERT_WINDOW`).
-   - Allow **Notifications** (Android 13+).
-   - Import `maia3_5m.onnx` and `piece_classifier.onnx` (and verify `libstockfish.so` is green).
-   - Set your preferred **Maia ELO 1**, **Maia ELO 2**, and **Stockfish** depth/movetime.
-3. Tap **Start Floating Overlay** and accept the system screen-capture prompt.
-4. Open your chess app or browser game.
-5. On first launch (or via **Bubble → Calibrate**), align the **8×8 grid box** directly over the chessboard:
-   - Drag inside the box to reposition; drag any of the 4 green corners to resize.
-   - Tap **Flip: White / Black** to match which side is at the bottom.
-   - Tap **Lock Board**.
-6. Play or step through moves! Whenever the board changes and settles for **250ms**, all three engines analyze concurrently and render anti-aliased move arrows without intercepting your touches.
-7. Tap the edge-snapping **♞ W/B** bubble at any time to **Pause/Resume**, **Flip Board**, **Switch Turn**, **Force Sync FEN**, adjust ELO sliders live, toggle individual arrows, **Recalibrate**, **Reset Game**, or **Stop Overlay**.
+- **Language & Build:** Kotlin 17, Gradle Kotlin DSL (`compileSdk = 35`, `minSdk = 26`, `targetSdk = 35`)
+- **UI Framework:** Jetpack Compose (`BOM 2024.12.01`), Material 3, Custom Android 2D `Canvas`
+- **AI & Chess Engines:** ONNX Runtime Mobile (`1.20.0`) for Maia-3 + Native UCI Stockfish (`MultiPV=3`) + Lichess Cloud Eval API
+- **Vision & Sync:** Android `MediaProjection`, `AccessibilityService`, Google ML Kit Text Recognition (`16.0.1`)
+
+---
+
+## ⚖️ Fair-Play & Disclaimer
+
+MaiaOverlay is designed strictly for **personal study, post-game analysis, offline training, and playing against bots or consenting practice partners**. Using real-time engine assistance in rated online games violates the Terms of Service and Fair Play policies of Chess.com and Lichess.org. Please use responsibly.

@@ -26,7 +26,11 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebViewClient
+import androidx.activity.result.contract.ActivityResultContracts
+import java.io.ByteArrayInputStream
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -114,6 +118,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
 import com.maiaoverlay.assets.ModelManager
+import com.maiaoverlay.assets.ModelType
 import com.maiaoverlay.chess.ChessBoard
 import com.maiaoverlay.chess.GameReviewSummary
 import com.maiaoverlay.chess.GameReviewTracker
@@ -148,6 +153,12 @@ private enum class PlayStyleMode(val label: String) {
     HUMAN("Human"),
     BALANCED("Balanced"),
     ENGINE("Engine")
+}
+
+private enum class ProProfile(val label: String) {
+    HUMAN_CHILL("Human Chill"),
+    BULLET_RUSH("Bullet Rush"),
+    DEEP_STUDY("Deep Study")
 }
 
 private data class ArrowColorPalette(
@@ -240,11 +251,14 @@ private data class WebHudUiState(
     val lastBadge: LiveMoveBadge? = null,
     val preMovePreviews: List<PreMovePreviewItem> = emptyList(),
     val engineStatusLabel: String = "SF MultiPV-3",
-    val palette: ArrowColorPalette = ArrowColorPalette()
+    val palette: ArrowColorPalette = ArrowColorPalette(),
+    val adBlockEnabled: Boolean = true,
+    val zenMode: Boolean = false,
+    val continuationLine: String? = null
 )
 
 /**
- * MaiaOverlay v15.0 — Humanized Pro Edition.
+ * MaiaOverlay v16.0 — Humanized Pro Edition.
  *
  * 1) Maia-First Humanized Engine: Human (Maia Top-3 + Silent Stockfish Blunder Guard), Balanced, & Engine modes + Auto ELO (Opp +100).
  * 2) Tactical & Endgame Intelligence: Pure-Kotlin Fork/Pin badges + Forced Mate (M1-M4) banner.
@@ -281,6 +295,34 @@ class WebChessActivity : ComponentActivity() {
     private var prevBestMoveUci: String? = null
     private var prevSecondBestGapPct: Float = 0f
     private var arrowPalette: ArrowColorPalette = ArrowColorPalette()
+    @Volatile private var adBlockEnabled: Boolean = true
+    @Volatile private var zenMode: Boolean = false
+    private var lowClockAlerted: Boolean = false
+    private var lastMateAlertFen: String = ""
+    private var lastPlayedUci: String? = null
+    private var lastBestBeforeMove: String? = null
+
+    private val maiaModelPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            Toast.makeText(this, "Importing Maia-3 ONNX model...", Toast.LENGTH_SHORT).show()
+            lifecycleScope.launch {
+                val res = modelManager.importModelFromUri(uri, ModelType.MAIA3)
+                if (res.isSuccess) {
+                    val (maiaOk, _) = engineCoordinator.initializeEngines()
+                    runOnUiThread {
+                        val msg = if (maiaOk) "Maia-3 ONNX loaded & active!" else "Imported, but ONNX failed to load"
+                        Toast.makeText(this@WebChessActivity, msg, Toast.LENGTH_LONG).show()
+                        updateHudFromAnalysis(lastAnalysis)
+                        reanalyzeCurrentPosition()
+                    }
+                } else {
+                    runOnUiThread {
+                        Toast.makeText(this@WebChessActivity, "Import failed: ${res.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+    }
     private var pendingBadgeEval: Boolean = false
     private var prevEvalWhiteCp: Int? = null
     private var activeMoveBadge: LiveMoveBadge? = null
@@ -298,11 +340,15 @@ class WebChessActivity : ComponentActivity() {
 
         prefsRepo = PreferencesRepository(applicationContext)
         arrowPalette = loadArrowPalette()
-        hudState = hudState.copy(palette = arrowPalette)
+        hudState = hudState.copy(palette = arrowPalette, adBlockEnabled = adBlockEnabled, zenMode = zenMode)
         modelManager = ModelManager(applicationContext)
         engineCoordinator = EngineCoordinator(applicationContext, modelManager, lifecycleScope)
 
-        val startUrl = intent.getStringExtra(EXTRA_START_URL) ?: URL_CHESS_COM
+        val studioSp = getSharedPreferences("maia_studio_lite", Context.MODE_PRIVATE)
+        adBlockEnabled = studioSp.getBoolean("ad_block", true)
+        zenMode = studioSp.getBoolean("zen_mode", false)
+        val savedUrl = studioSp.getString("last_url", URL_CHESS_COM) ?: URL_CHESS_COM
+        val startUrl = intent.getStringExtra(EXTRA_START_URL) ?: savedUrl
 
         val rootContainer = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#0B1120"))
@@ -331,9 +377,21 @@ class WebChessActivity : ComponentActivity() {
             addJavascriptInterface(MaiaJsBridge(), "MaiaBridge")
             webChromeClient = WebChromeClient()
             webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                    if (adBlockEnabled) {
+                        val host = request?.url?.host?.lowercase() ?: ""
+                        val full = request?.url?.toString()?.lowercase() ?: ""
+                        if (isAdUrl(host, full)) {
+                            return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                        }
+                    }
+                    return super.shouldInterceptRequest(view, request)
+                }
+
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     injectDomObserverJs()
+                    injectCleanCssJs()
                 }
             }
         }
@@ -448,7 +506,11 @@ class WebChessActivity : ComponentActivity() {
                             hudState = hudState.copy(isReviewOpen = false)
                         },
                         onCopyPgn = { copyPgnToClipboard() },
-                        onUpdatePalette = { updated -> updateArrowPalette(updated) }
+                        onUpdatePalette = { updated -> updateArrowPalette(updated) },
+                        onApplyProProfile = { profile -> applyProProfile(profile) },
+                        onToggleAdBlock = { toggleAdBlock() },
+                        onToggleZenMode = { toggleZenMode() },
+                        onImportMaiaModel = { maiaModelPicker.launch(arrayOf("*/*")) }
                     )
                 }
             }
@@ -530,7 +592,9 @@ class WebChessActivity : ComponentActivity() {
                 isBookMove = lastMoveWasBook,
                 matchedEngineBest = lastMoveMatchedBest,
                 wasMaterialSacrifice = lastMoveWasSacrifice,
-                secondBestWinGapPct = lastMoveSecondBestGapPct
+                secondBestWinGapPct = lastMoveSecondBestGapPct,
+                playedUci = lastPlayedUci,
+                bestUci = lastBestBeforeMove
             )
             val tier = MoveBadgeTier.fromClassification(cls)
 
@@ -627,6 +691,11 @@ class WebChessActivity : ComponentActivity() {
         val mateText = res.evalWhiteMate?.let { m ->
             if (abs(m) <= 5) "👑 Forced Mate in ${abs(m)}" else null
         }
+        if (mateText != null && res.fen.isNotEmpty() && res.fen != lastMateAlertFen) {
+            lastMateAlertFen = res.fen
+            triggerDoubleTapHaptic()
+        }
+        val pvText = if (res.pvLine.size >= 2) res.pvLine.take(3).joinToString(" → ") else null
         val engLabel = when {
             engineCoordinator.isMaiaLoaded && engineCoordinator.isLocalStockfishRunning -> "Maia-3 + SF MultiPV-3"
             engineCoordinator.isMaiaLoaded -> "Maia-3 + Cloud SF"
@@ -643,7 +712,8 @@ class WebChessActivity : ComponentActivity() {
             lastBadge = activeMoveBadge,
             preMovePreviews = previews,
             safetyGuardNote = safetyNote,
-            mateBanner = mateText
+            mateBanner = mateText,
+            continuationLine = pvText
         )
     }
 
@@ -687,6 +757,9 @@ class WebChessActivity : ComponentActivity() {
             isPanelOpen = false,
             isReviewOpen = false
         )
+        lowClockAlerted = false
+        lastMateAlertFen = ""
+        getSharedPreferences("maia_studio_lite", Context.MODE_PRIVATE).edit().putString("last_url", url).apply()
         webView.loadUrl(url)
     }
 
@@ -720,6 +793,12 @@ class WebChessActivity : ComponentActivity() {
     }
 
     private fun applyAutoTimeControl(clockSec: Int) {
+        if (clockSec in 1..20 && !lowClockAlerted) {
+            lowClockAlerted = true
+            triggerSubtleAlertHaptic()
+        } else if (clockSec > 25) {
+            lowClockAlerted = false
+        }
         if (clockSec <= 0 || currentPrefs.speedPreset != SpeedPreset.AUTO) return
         val (tcName, depth, moveMs) = when {
             clockSec <= 135 -> Triple("Bullet", 10, 140)
@@ -849,6 +928,140 @@ class WebChessActivity : ComponentActivity() {
     }
 
     @Suppress("DEPRECATION")
+    private fun isAdUrl(host: String, fullUrl: String): Boolean {
+        val blockedHosts = listOf(
+            "doubleclick.net", "googlesyndication.com", "googleadservices.com",
+            "pagead2.googlesyndication.com", "adnxs.com", "amazon-adsystem.com",
+            "criteo.com", "pubmatic.com", "rubiconproject.com", "taboola.com",
+            "outbrain.com", "moatads.com", "scorecardresearch.com", "openx.net",
+            "casalemedia.com", "quantserve.com", "ads.chess.com", "adservice.google"
+        )
+        if (blockedHosts.any { host == it || host.endsWith(".$it") }) return true
+        return fullUrl.contains("/pagead/") || fullUrl.contains("prebid") || fullUrl.contains("/adserver/")
+    }
+
+    private fun injectCleanCssJs() {
+        val hideAdsCss = if (adBlockEnabled) {
+            "#board-layout-ad, .board-layout-ad, .sidebar-ad, .ad-banner, " +
+                "[class*=\"ad-wrapper\"], [class*=\"ad-slot\"], [class*=\"ad-container\"], " +
+                "[data-cy=\"remove-ads\"], a[href*=\"membership/upgrade\"], .upgrade-banner-component, " +
+                "iframe[src*=\"doubleclick\"], iframe[src*=\"googlesyndication\"], iframe[id*=\"google_ads\"] " +
+                "{ display: none !important; visibility: hidden !important; height: 0 !important; }"
+        } else ""
+        val zenCss = if (zenMode) {
+            " #sb, .nav-menu-area, .base-sidebar, .sidebar-component, " +
+                "header#top .site-title-nav, .nav-panel-component " +
+                "{ display: none !important; width: 0 !important; }"
+        } else ""
+        val css = (hideAdsCss + zenCss).replace("'", "\\'")
+        val js = "(function(){var el=document.getElementById('maia-clean-style');" +
+            "if(!el){el=document.createElement('style');el.id='maia-clean-style';document.head.appendChild(el);}" +
+            "el.textContent='" + css + "';})();"
+        webView.evaluateJavascript(js, null)
+    }
+
+    private fun toggleAdBlock() {
+        adBlockEnabled = !adBlockEnabled
+        getSharedPreferences("maia_studio_lite", Context.MODE_PRIVATE).edit().putBoolean("ad_block", adBlockEnabled).apply()
+        hudState = hudState.copy(adBlockEnabled = adBlockEnabled)
+        injectCleanCssJs()
+        Toast.makeText(this, if (adBlockEnabled) "Ad Blocker ON" else "Ad Blocker OFF", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun toggleZenMode() {
+        zenMode = !zenMode
+        getSharedPreferences("maia_studio_lite", Context.MODE_PRIVATE).edit().putBoolean("zen_mode", zenMode).apply()
+        hudState = hudState.copy(zenMode = zenMode)
+        injectCleanCssJs()
+    }
+
+    private fun applyProProfile(profile: ProProfile) {
+        when (profile) {
+            ProProfile.HUMAN_CHILL -> {
+                currentPrefs = currentPrefs.copy(
+                    speedPreset = SpeedPreset.AUTO,
+                    showThreatArrow = true,
+                    showHangingPieces = true,
+                    stealthDotMode = false
+                )
+                hudState = hudState.copy(
+                    playStyle = PlayStyleMode.HUMAN,
+                    showMultiPv = true,
+                    showMoveBadges = true,
+                    showTactics = true,
+                    prefs = currentPrefs
+                )
+                if (hudState.opponentRating != null) applyOpponentAutoElo()
+            }
+            ProProfile.BULLET_RUSH -> {
+                currentPrefs = currentPrefs.copy(
+                    speedPreset = SpeedPreset.BULLET,
+                    stockfishDepth = 10,
+                    stockfishMoveTimeMs = 140,
+                    showThreatArrow = false,
+                    showHangingPieces = false
+                )
+                hudState = hudState.copy(
+                    playStyle = PlayStyleMode.HUMAN,
+                    showMultiPv = true,
+                    showMoveBadges = false,
+                    showTactics = false,
+                    prefs = currentPrefs
+                )
+            }
+            ProProfile.DEEP_STUDY -> {
+                currentPrefs = currentPrefs.copy(
+                    speedPreset = SpeedPreset.RAPID,
+                    stockfishDepth = 18,
+                    stockfishMoveTimeMs = 550,
+                    showThreatArrow = true,
+                    showHangingPieces = true,
+                    showEvalBar = true,
+                    showEvalTags = true,
+                    stealthDotMode = false
+                )
+                hudState = hudState.copy(
+                    playStyle = PlayStyleMode.ENGINE,
+                    showMultiPv = true,
+                    showMoveBadges = true,
+                    showTactics = true,
+                    prefs = currentPrefs
+                )
+            }
+        }
+        persistVisibilityAndRedraw()
+        saveDepthAndReanalyze()
+        Toast.makeText(this, "Profile: ${profile.label}", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun triggerDoubleTapHaptic() {
+        try {
+            @Suppress("DEPRECATION")
+            val vib = getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vib.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 45, 70, 55), -1))
+            } else {
+                @Suppress("DEPRECATION")
+                vib.vibrate(longArrayOf(0, 45, 70, 55), -1)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun triggerSubtleAlertHaptic() {
+        try {
+            @Suppress("DEPRECATION")
+            val vib = getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vib.vibrate(VibrationEffect.createOneShot(40L, VibrationEffect.DEFAULT_AMPLITUDE))
+            } else {
+                @Suppress("DEPRECATION")
+                vib.vibrate(40L)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     private fun triggerBlunderHaptic() {
         try {
             val vib = getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator ?: return
@@ -938,6 +1151,8 @@ class WebChessActivity : ComponentActivity() {
 
                         if (moved != null) {
                             val uci = moved.toUci()
+                            lastPlayedUci = uci
+                            lastBestBeforeMove = prevBestMoveUci
                             gameReview.recordMove(uci)
                             lastMoveMatchedBest = (prevBestMoveUci != null && prevBestMoveUci == uci)
                             val op = OpeningBook.lookup(gameReview.getUciMoves())
@@ -1318,7 +1533,11 @@ private fun WebStudioHudOverlay(
     onOpenReview: () -> Unit,
     onCloseReview: () -> Unit,
     onCopyPgn: () -> Unit,
-    onUpdatePalette: (ArrowColorPalette) -> Unit
+    onUpdatePalette: (ArrowColorPalette) -> Unit,
+    onApplyProProfile: (ProProfile) -> Unit,
+    onToggleAdBlock: () -> Unit,
+    onToggleZenMode: () -> Unit,
+    onImportMaiaModel: () -> Unit
 ) {
     var dockOffsetX by remember { mutableFloatStateOf(0f) }
     var dockOffsetY by remember { mutableFloatStateOf(0f) }
@@ -1388,6 +1607,23 @@ private fun WebStudioHudOverlay(
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            // 3-Move Continuation Line Pill
+            if (state.continuationLine != null && state.arrowsEnabled) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = ComposeColor(0xDC0B1120),
+                    border = BorderStroke(1.dp, ComposeColor(0xFF1E293B))
+                ) {
+                    Text(
+                        text = "Line: ${state.continuationLine}",
+                        color = ComposeColor(0xFF94A3B8),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }
             }
@@ -1582,7 +1818,7 @@ private fun WebStudioHudOverlay(
                         }
                         Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
                             Text(
-                                text = "Maia Studio v15.0",
+                                text = "Maia Studio v16.0",
                                 color = ComposeColor.White,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold
@@ -1655,6 +1891,22 @@ private fun WebStudioHudOverlay(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
                                 )
+                            }
+
+                            Text("PRO PROFILES", color = ComposeColor(0xFF64748B), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                ProProfile.entries.forEach { prof ->
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = ComposeColor(0xFF111827),
+                                        border = BorderStroke(1.dp, ComposeColor(0xFF1E293B)),
+                                        modifier = Modifier.weight(1f).clickable { onApplyProProfile(prof) }
+                                    ) {
+                                        Box(Modifier.padding(vertical = 6.dp, horizontal = 4.dp), contentAlignment = Alignment.Center) {
+                                            Text(prof.label, color = ComposeColor(0xFFCBD5E1), fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                }
                             }
 
                             Text("PLAY STYLE", color = ComposeColor(0xFF64748B), fontSize = 10.sp, fontWeight = FontWeight.Bold)
@@ -1847,10 +2099,24 @@ private fun WebStudioHudOverlay(
                                 onValueChange = { onDepthChange(it.roundToInt()) },
                                 onFinished = onDepthCommit
                             )
+                            HorizontalDivider(color = ComposeColor(0xFF1E293B))
+                            FilledTonalButton(
+                                onClick = onImportMaiaModel,
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = ComposeColor(0xFF0F766E),
+                                    contentColor = ComposeColor.White
+                                ),
+                                modifier = Modifier.fillMaxWidth().height(38.dp)
+                            ) {
+                                Text("Import Maia-3 (.onnx) Model", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
 
                         else -> {
                             // TAB 2: DISPLAY (Clean M3 Switch Rows + Opacity)
+                            StudioToggleRow("Built-in Ad Blocker", state.adBlockEnabled, onToggleAdBlock)
+                            StudioToggleRow("Zen Board Mode (Hide Menu)", state.zenMode, onToggleZenMode)
+                            HorizontalDivider(color = ComposeColor(0xFF1E293B))
                             StudioToggleRow("Top-3 Candidate Moves", state.showMultiPv, onToggleMultiPv)
                             StudioToggleRow("Move Quality Badges", state.showMoveBadges, onToggleMoveBadges)
                             StudioToggleRow("Tactics (Fork & Pin)", state.showTactics, onToggleTactics)
@@ -2046,6 +2312,48 @@ private fun MiniGameReviewCard(
                     ReviewMetricRow("Inaccuracy", "?!", "#F7C631", wc.inaccuracy, bc.inaccuracy)
                     ReviewMetricRow("Mistake", "?", "#E6912C", wc.mistake, bc.mistake)
                     ReviewMetricRow("Blunder", "??", "#CA3431", wc.blunder, bc.blunder)
+                }
+            }
+
+            // Key Moments (Blunders, Mistakes & Brilliants with Best Move)
+            if (summary.keyMoments.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = ComposeColor(0xFF111827),
+                    border = BorderStroke(1.dp, ComposeColor(0xFF1E293B)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text("KEY MOMENTS", color = ComposeColor(0xFF64748B), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        summary.keyMoments.takeLast(5).forEach { km ->
+                            val badgeCol = ComposeColor(Color.parseColor(km.classification.colorHex))
+                            val sideTag = if (km.movedByWhite) "W" else "B"
+                            val bestHint = if (!km.bestUci.isNullOrBlank() && km.bestUci != km.playedUci) " → Best: ${km.bestUci}" else ""
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .clip(CircleShape)
+                                        .background(badgeCol),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(km.classification.symbol, color = ComposeColor.White, fontSize = 8.5.sp, fontWeight = FontWeight.ExtraBold)
+                                }
+                                Text(
+                                    text = "M${km.moveNumber} ($sideTag): ${km.playedUci}$bestHint",
+                                    color = ComposeColor(0xFFE2E8F0),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -2260,7 +2568,7 @@ private fun StudioSlider(
 }
 
 /**
- * MaiaOverlay v15.0 Pro Canvas:
+ * MaiaOverlay v16.0 Pro Canvas:
  * - PlayStyle-aware rendering: Human (Maia Top-3 Emerald/Teal/Mint + Silent Guard), Balanced, & Engine.
  * - Tactical Fork (⚡) & Pin (📌) micro-badges on live board squares.
  * - Chess.com / Lichess animated Evaluation Bar + Post-Move Classification Badges.

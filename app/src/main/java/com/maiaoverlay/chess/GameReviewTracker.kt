@@ -20,6 +20,14 @@ enum class MoveClassification(
     BLUNDER("Blunder", "??", "#CA3431")
 }
 
+data class KeyMoment(
+    val moveNumber: Int,
+    val movedByWhite: Boolean,
+    val playedUci: String,
+    val bestUci: String?,
+    val classification: MoveClassification
+)
+
 data class SideClassificationCounts(
     val brilliant: Int = 0,
     val great: Int = 0,
@@ -48,7 +56,8 @@ data class GameReviewSummary(
     val blackEstElo: Int = 1200,
     val whiteCounts: SideClassificationCounts = SideClassificationCounts(),
     val blackCounts: SideClassificationCounts = SideClassificationCounts(),
-    val evalHistoryWhiteCp: List<Int> = emptyList()
+    val evalHistoryWhiteCp: List<Int> = emptyList(),
+    val keyMoments: List<KeyMoment> = emptyList()
 )
 
 /**
@@ -67,6 +76,7 @@ class GameReviewTracker {
     private val whiteClassifications = ArrayList<MoveClassification>()
     private val blackClassifications = ArrayList<MoveClassification>()
     private val evalHistoryWhiteCp = ArrayList<Int>()
+    private val keyMoments = ArrayList<KeyMoment>()
 
     var lastClassification: MoveClassification? = null
         private set
@@ -81,6 +91,7 @@ class GameReviewTracker {
         whiteClassifications.clear()
         blackClassifications.clear()
         evalHistoryWhiteCp.clear()
+        keyMoments.clear()
         lastEvalWhiteCp = null
         lastClassification = null
         lastDeltaPawns = null
@@ -119,7 +130,9 @@ class GameReviewTracker {
         isBookMove: Boolean = false,
         matchedEngineBest: Boolean = false,
         wasMaterialSacrifice: Boolean = false,
-        secondBestWinGapPct: Float = 0f
+        secondBestWinGapPct: Float = 0f,
+        playedUci: String? = null,
+        bestUci: String? = null
     ): MoveClassification {
         val prevCp = lastEvalWhiteCp
         lastEvalWhiteCp = newEvalWhiteCp
@@ -185,6 +198,21 @@ class GameReviewTracker {
 
         val acc = if (matchedEngineBest) 100f else moveAccuracyFromWinLoss(winLoss)
         recordSide(movedBy, cls, acc)
+        if (cls == MoveClassification.BLUNDER || cls == MoveClassification.MISTAKE || cls == MoveClassification.BRILLIANT) {
+            val uci = playedUci ?: uciMoves.lastOrNull() ?: ""
+            if (uci.isNotEmpty()) {
+                val moveNum = ((uciMoves.size - 1).coerceAtLeast(0) / 2) + 1
+                keyMoments.add(
+                    KeyMoment(
+                        moveNumber = moveNum,
+                        movedByWhite = movedBy == Color.WHITE,
+                        playedUci = uci,
+                        bestUci = bestUci,
+                        classification = cls
+                    )
+                )
+            }
+        }
         return cls
     }
 
@@ -266,7 +294,8 @@ class GameReviewTracker {
             blackEstElo = estimateRatingFromAccuracy(bAcc),
             whiteCounts = wc,
             blackCounts = bc,
-            evalHistoryWhiteCp = evalHistoryWhiteCp.toList()
+            evalHistoryWhiteCp = evalHistoryWhiteCp.toList(),
+            keyMoments = keyMoments.toList()
         )
     }
 

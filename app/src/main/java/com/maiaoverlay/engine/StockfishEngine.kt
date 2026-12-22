@@ -18,12 +18,14 @@ import kotlin.math.abs
 data class StockfishOutput(
     val recommendation: EngineMoveRecommendation,
     val threatMove: Move? = null,
-    val altRecommendations: List<EngineMoveRecommendation> = emptyList()
+    val altRecommendations: List<EngineMoveRecommendation> = emptyList(),
+    val pvLine: List<String> = emptyList()
 )
 
 private data class PvLineData(
     val moveUci: String,
     val replyUci: String?,
+    val pvMoves: List<String>,
     val cp: Int?,
     val mate: Int?
 )
@@ -188,7 +190,8 @@ class StockfishEngine : AutoCloseable {
                         mateIn = primaryWhiteMate
                     ),
                     threatMove = threat,
-                    altRecommendations = alts
+                    altRecommendations = alts,
+                    pvLine = pv1?.pvMoves ?: emptyList()
                 )
             } catch (e: Exception) {
                 Log.e(TAG, "Stockfish UCI analysis error", e)
@@ -206,6 +209,7 @@ class StockfishEngine : AutoCloseable {
 
         val firstMove = tokens[pvIdxPos + 1]
         val secondMove = tokens.getOrNull(pvIdxPos + 2)
+        val pvMoves = tokens.subList(pvIdxPos + 1, minOf(tokens.size, pvIdxPos + 4))
 
         val mpvPos = tokens.indexOf("multipv")
         val mpvRank = if (mpvPos >= 0 && mpvPos + 1 < tokens.size) {
@@ -231,6 +235,7 @@ class StockfishEngine : AutoCloseable {
         return mpvRank to PvLineData(
             moveUci = firstMove,
             replyUci = secondMove,
+            pvMoves = pvMoves,
             cp = cp,
             mate = mate
         )

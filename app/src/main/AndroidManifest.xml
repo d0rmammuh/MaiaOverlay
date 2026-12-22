@@ -2,17 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Floating overlay permission -->
-    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-
-    <!-- Foreground service & Android 14+ MediaProjection FGS permission -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
-
-    <!-- Android 13+ notification permission for foreground service status -->
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-
-    <!-- Hybrid Cloud Eval API & optional model downloads -->
+    <!-- WebView Chess.com/Lichess, Hybrid Cloud Eval API & Haptic Alerts -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.VIBRATE" />
@@ -27,8 +17,10 @@
         android:theme="@style/Theme.MaiaOverlay"
         tools:targetApi="35">
 
+        <!-- Zero-Click Direct Launch into WebChessActivity -->
         <activity
-            android:name=".MainActivity"
+            android:name=".WebChessActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="true"
             android:launchMode="singleTop"
             android:theme="@style/Theme.MaiaOverlay">
@@ -38,28 +30,11 @@
             </intent-filter>
         </activity>
 
+        <!-- Optional Minimal Launcher / Model Setup Screen -->
         <activity
-            android:name=".WebChessActivity"
-            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:name=".MainActivity"
             android:exported="false"
+            android:launchMode="singleTop"
             android:theme="@style/Theme.MaiaOverlay" />
-
-        <service
-            android:name=".service.OverlayForegroundService"
-            android:enabled="true"
-            android:exported="false"
-            android:foregroundServiceType="mediaProjection" />
-        <service
-            android:name=".service.ChessMoveAccessibilityService"
-            android:exported="false"
-            android:label="MaiaOverlay Move Reader"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/chess_accessibility_service" />
-        </service>
     </application>
 </manifest>

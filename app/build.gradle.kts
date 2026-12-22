@@ -12,8 +12,8 @@ android {
         applicationId = "com.maiaoverlay"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 16
+        versionName = "16.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -86,11 +86,8 @@ dependencies {
     // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
-    // ONNX Runtime Mobile (Maia-3 + 13-class piece classifier)
+    // ONNX Runtime Mobile (Maia-3 local humanized engine)
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
-
-    // Offline ML Kit OCR for reading Chess.com / Lichess move lists
-    implementation("com.google.mlkit:text-recognition:16.0.1")
 
     // Unit testing
     testImplementation("junit:junit:4.13.2")
