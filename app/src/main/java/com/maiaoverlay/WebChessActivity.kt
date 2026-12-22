@@ -317,7 +317,6 @@ class WebChessActivity : ComponentActivity() {
     @Volatile private var oppEloOffset: Int = 100
     private var lastAutoMatchedOppRating: Int? = null
     private var lastBackPressMs: Long = 0L
-    private var lastObservedMoveCount: Int = 0
     private var lastGameUrlKey: String = ""
     private var lastOpeningExplorerFen: String = ""
     private var lowClockAlerted: Boolean = false
@@ -873,6 +872,26 @@ class WebChessActivity : ComponentActivity() {
         )
     }
 
+    private fun resetForNewGame() {
+        lastOpeningName = null
+        lastMoveToSquare = null
+        activeMoveBadge = null
+        prevEvalWhiteCp = null
+        pendingBadgeEval = false
+        hangingSquares = emptySet()
+        dangerSquares = emptySet()
+        tacticalMotifs = emptyList()
+        historyBuffer.clear()
+        gameReview.reset()
+        hudState = hudState.copy(
+            openingName = "Starting Position",
+            opponentBlunderBanner = null,
+            mateBanner = null,
+            reviewSummary = gameReview.summary()
+        )
+        pushCanvasState()
+    }
+
     private fun resetStateAndLoad(url: String) {
         lastFen = ""
         lastBoard = null
@@ -1142,7 +1161,7 @@ class WebChessActivity : ComponentActivity() {
             }
         }
         // Auto-reset review when navigating to a brand-new live game ID
-        val gameMatch = Regex("/game/(live|daily)/(\d+)").find(lower)
+        val gameMatch = Regex("""/game/(live|daily)/(\d+)""").find(lower)
         val key = gameMatch?.value ?: ""
         if (key.isNotEmpty() && lastGameUrlKey.isNotEmpty() && key != lastGameUrlKey) {
             resetForNewGame()
@@ -1400,10 +1419,9 @@ class WebChessActivity : ComponentActivity() {
                         pendingBadgeEval = lastMoveToSquare != null
                     }
 
-                    if (lastObservedMoveCount >= 4 && moveCount in 0..1) {
+                    if (fen.startsWith("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR") && gameReview.getUciMoves().size >= 2) {
                         runOnUiThread { resetForNewGame() }
                     }
-                    lastObservedMoveCount = moveCount
                     lastFen = fen
                     lastBoard = parsed
                     hangingSquares = TacticalScanner.findHangingOpponentSquares(parsed)
