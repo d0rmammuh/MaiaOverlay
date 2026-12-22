@@ -14,13 +14,10 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.VibrationEffect
 import android.os.Vibrator
-import android.view.Gravity
-import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
@@ -30,14 +27,73 @@ import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.Button
 import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.SeekBar
-import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
 import com.maiaoverlay.assets.ModelManager
 import com.maiaoverlay.chess.ChessBoard
@@ -76,8 +132,8 @@ private enum class MoveBadgeTier(
     BOOK("B", "Book", "#A88865"),
     BEST("★", "Best", "#81B64C"),
     GOOD("✓", "Good", "#96BC4B"),
-    INACCURACY("?!", "Inaccuracy", "#F7C631"),
-    MISTAKE("?", "Mistake", "#E6912C"),
+    INACCURACY("?!", "Risky", "#F7C631"),
+    MISTAKE("?", "Weak", "#E6912C"),
     BLUNDER("??", "Blunder", "#CA3431")
 }
 
@@ -87,15 +143,40 @@ private data class LiveMoveBadge(
     val deltaPawns: Float?
 )
 
+private data class PreMovePreviewItem(
+    val uci: String,
+    val tier: MoveBadgeTier,
+    val evalLabel: String
+)
+
+private data class WebHudUiState(
+    val prefs: OverlayPreferences = OverlayPreferences(),
+    val site: String = "Chess.com",
+    val turnLabel: String = "W",
+    val turnSource: String = "",
+    val evalScore: String = "0.0",
+    val whiteWinPct: Int = 50,
+    val accuracyPct: Int = 0,
+    val moveCount: Int = 0,
+    val openingName: String = "Starting Position",
+    val arrowsEnabled: Boolean = true,
+    val myTurnOnly: Boolean = false,
+    val showMultiPv: Boolean = true,
+    val showMoveBadges: Boolean = true,
+    val manualTurnOverride: com.maiaoverlay.chess.Color? = null,
+    val isFlipped: Boolean = false,
+    val isPanelOpen: Boolean = false,
+    val lastBadge: LiveMoveBadge? = null,
+    val preMovePreviews: List<PreMovePreviewItem> = emptyList()
+)
+
 /**
- * MaiaOverlay v13.0 — WebView Pro Edition.
+ * MaiaOverlay v13.1 — Material 3 Floating Side Dock + Pre-Move Classification Preview.
  *
- * Features:
- * - Chess.com / Lichess style animated Evaluation Bar with live Points, Win %, & Options meter.
- * - Colorful Chess.com-style Live Move Classification Badges (!!, !, B, ★, ✓, ?!, ?, ??) on board.
- * - Top-3 Multi-PV arrows (Main + 2 Alternatives), Threat Arrow, & Hanging Piece Rings.
- * - Live ECO Opening Name, Accuracy %, Speed Profiles (Auto/Bullet/Blitz/Rapid), Copy PGN & Review.
- * - Draggable Floating Customization Overlay, Instant Maia ELO 1/2 & SF Depth sliders, 1-tap Fullscreen.
+ * Fixes status-bar overlap by removing the cramped top bar and moving all controls to a
+ * sleek, Material 3 floating side dock & glass customization drawer with 44dp+ touch targets.
+ * Displays move quality previews (★ Best, ✓ Good, ?! Risky) BEFORE you move as well as
+ * colorful post-move badges and an always-visible Chess.com/Lichess animated Evaluation Bar.
  */
 class WebChessActivity : ComponentActivity() {
 
@@ -104,61 +185,16 @@ class WebChessActivity : ComponentActivity() {
     private lateinit var engineCoordinator: EngineCoordinator
     private val gameReview = GameReviewTracker()
 
-    private lateinit var topBar: LinearLayout
-    private lateinit var webContainer: FrameLayout
     private lateinit var webView: WebView
     private lateinit var arrowCanvas: WebBoardArrowView
-    private lateinit var statusText: TextView
-    private lateinit var evalMeterPill: TextView
-    private lateinit var moveBadgePill: TextView
-    private lateinit var toggleArrowsBtn: Button
 
-    // Floating overlay panel references
-    private lateinit var fabOverlay: TextView
-    private lateinit var overlayPanel: LinearLayout
-    private lateinit var panelStatusText: TextView
-    private lateinit var panelOpeningText: TextView
-    private lateinit var elo1Label: TextView
-    private lateinit var elo2Label: TextView
-    private lateinit var sfDepthLabel: TextView
-    private lateinit var opacityLabel: TextView
-    private lateinit var elo1Seek: SeekBar
-    private lateinit var elo2Seek: SeekBar
-    private lateinit var sfDepthSeek: SeekBar
-    private lateinit var opacitySeek: SeekBar
-    private lateinit var turnOverrideBtn: Button
-    private lateinit var myTurnBtn: Button
-    private lateinit var flipBtn: Button
-    private lateinit var speedBtnAuto: TextView
-    private lateinit var speedBtnBullet: TextView
-    private lateinit var speedBtnBlitz: TextView
-    private lateinit var speedBtnRapid: TextView
-    private lateinit var chipM1: TextView
-    private lateinit var chipM2: TextView
-    private lateinit var chipSF: TextView
-    private lateinit var chipMultiPv: TextView
-    private lateinit var chipBadge: TextView
-    private lateinit var chipThreat: TextView
-    private lateinit var chipHang: TextView
-    private lateinit var chipEval: TextView
-    private lateinit var chipBar: TextView
-    private lateinit var chipDots: TextView
+    private var hudState by mutableStateOf(WebHudUiState())
 
     @Volatile
     private var currentPrefs: OverlayPreferences = OverlayPreferences()
-    private var arrowsEnabled: Boolean = true
-    private var myTurnOnly: Boolean = false
-    private var showMultiPv: Boolean = true
-    private var showMoveBadges: Boolean = true
-    private var isFullscreenBarHidden: Boolean = false
-    private var manualTurnOverride: com.maiaoverlay.chess.Color? = null
-
     private var lastBoard: ChessBoard? = null
     private var lastAnalysis: AnalysisResult = AnalysisResult()
     private var lastFen: String = ""
-    private var lastSite: String = "Web"
-    private var lastTurnSource: String = ""
-    private var lastFlipped: Boolean = false
     private var lastPlayerIsWhite: Boolean = true
     private var lastOpeningName: String? = null
     private var lastMoveToSquare: Square? = null
@@ -172,9 +208,13 @@ class WebChessActivity : ComponentActivity() {
 
     private val historyBuffer = ArrayDeque<ChessBoard>()
 
-    @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
+    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Respect system status & navigation bar insets so nothing overlaps the clock or battery!
+        WindowCompat.setDecorFitsSystemWindows(window, true)
+        @Suppress("DEPRECATION")
+        window.statusBarColor = Color.parseColor("#0B1120")
 
         prefsRepo = PreferencesRepository(applicationContext)
         modelManager = ModelManager(applicationContext)
@@ -182,93 +222,12 @@ class WebChessActivity : ComponentActivity() {
 
         val startUrl = intent.getStringExtra(EXTRA_START_URL) ?: URL_CHESS_COM
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        val rootContainer = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#0B1120"))
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
-        }
-
-        // Compact Top HUD Bar
-        topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.parseColor("#0F172A"))
-            setPadding(dp(8), dp(5), dp(8), dp(5))
-        }
-
-        val backBtn = makePillButton("←", "#334155") { finish() }
-        val chessComBtn = makePillButton("Chess", "#15803D") { resetStateAndLoad(URL_CHESS_COM) }
-        val lichessBtn = makePillButton("Lichess", "#1D4ED8") { resetStateAndLoad(URL_LICHESS) }
-
-        evalMeterPill = TextView(this).apply {
-            text = "0.0 • 50%"
-            setTextColor(Color.WHITE)
-            textSize = 11.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setPadding(dp(8), dp(4), dp(8), dp(4))
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#1E293B"))
-                cornerRadius = dp(10).toFloat()
-                setStroke(dp(1), Color.parseColor("#38BDF8"))
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(dp(4), 0, dp(4), 0) }
-            setOnClickListener { toggleOverlayPanel() }
-        }
-
-        moveBadgePill = TextView(this).apply {
-            text = ""
-            setTextColor(Color.WHITE)
-            textSize = 11f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setPadding(dp(7), dp(3), dp(7), dp(3))
-            visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(dp(2), 0, dp(4), 0) }
-        }
-
-        statusText = TextView(this).apply {
-            text = "Pro v13.0"
-            setTextColor(Color.parseColor("#CBD5E1"))
-            textSize = 11f
-            maxLines = 1
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-
-        toggleArrowsBtn = makePillButton("ON", "#059669") {
-            arrowsEnabled = !arrowsEnabled
-            toggleArrowsBtn.text = if (arrowsEnabled) "ON" else "OFF"
-            toggleArrowsBtn.background = roundedBg(if (arrowsEnabled) "#059669" else "#475569", 10f)
-            updateArrowCanvasVisibility()
-        }
-
-        val fullBtn = makePillButton("⛶", "#334155") { toggleFullscreenBar() }
-        val tuneBtn = makePillButton("⚙", "#6D28D9") { toggleOverlayPanel() }
-
-        topBar.addView(backBtn)
-        topBar.addView(chessComBtn)
-        topBar.addView(lichessBtn)
-        topBar.addView(evalMeterPill)
-        topBar.addView(moveBadgePill)
-        topBar.addView(statusText)
-        topBar.addView(toggleArrowsBtn)
-        topBar.addView(fullBtn)
-        topBar.addView(tuneBtn)
-        root.addView(
-            topBar,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        )
-
-        // Main WebView + Transparent Arrow Canvas + Floating Overlay Controls
-        webContainer = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         }
 
         webView = WebView(this).apply {
@@ -306,21 +265,101 @@ class WebChessActivity : ComponentActivity() {
             isFocusable = false
         }
 
-        overlayPanel = buildFloatingPanel()
-        overlayPanel.visibility = View.GONE
+        val composeHud = ComposeView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            setContent {
+                MaterialTheme(
+                    colorScheme = darkColorScheme(
+                        primary = ComposeColor(0xFF38BDF8),
+                        secondary = ComposeColor(0xFF34D399),
+                        surface = ComposeColor(0xFF0F172A),
+                        background = ComposeColor(0xFF0B1120)
+                    )
+                ) {
+                    WebStudioHudOverlay(
+                        state = hudState,
+                        onBack = { finish() },
+                        onLoadSite = { url -> resetStateAndLoad(url) },
+                        onToggleArrows = {
+                            val next = !hudState.arrowsEnabled
+                            hudState = hudState.copy(arrowsEnabled = next)
+                            updateArrowCanvasVisibility()
+                        },
+                        onTogglePanel = {
+                            hudState = hudState.copy(isPanelOpen = !hudState.isPanelOpen)
+                        },
+                        onSelectSpeed = { selectSpeedPreset(it) },
+                        onToggleTurnOverride = { cycleTurnOverride() },
+                        onToggleMyTurn = {
+                            hudState = hudState.copy(myTurnOnly = !hudState.myTurnOnly)
+                            updateArrowCanvasVisibility()
+                        },
+                        onToggleFlip = {
+                            val nf = !hudState.isFlipped
+                            lastPlayerIsWhite = !nf
+                            hudState = hudState.copy(isFlipped = nf)
+                            arrowCanvas.updateFlip(nf)
+                            updateArrowCanvasVisibility()
+                        },
+                        onForceSync = {
+                            lastFen = ""
+                            hudState = hudState.copy(manualTurnOverride = null)
+                            injectDomObserverJs()
+                            webView.evaluateJavascript("if (window.__maiaForceTick) window.__maiaForceTick();", null)
+                        },
+                        onElo1Change = { elo ->
+                            currentPrefs = currentPrefs.copy(maiaElo1 = elo)
+                            hudState = hudState.copy(prefs = currentPrefs)
+                        },
+                        onElo2Change = { elo ->
+                            currentPrefs = currentPrefs.copy(maiaElo2 = elo)
+                            hudState = hudState.copy(prefs = currentPrefs)
+                        },
+                        onEloCommit = { saveElosAndReanalyze() },
+                        onDepthChange = { depth ->
+                            currentPrefs = currentPrefs.copy(stockfishDepth = depth)
+                            hudState = hudState.copy(prefs = currentPrefs)
+                        },
+                        onDepthCommit = { saveDepthAndReanalyze() },
+                        onOpacityChange = { op ->
+                            currentPrefs = currentPrefs.copy(arrowOpacity = op)
+                            hudState = hudState.copy(prefs = currentPrefs)
+                            pushCanvasState()
+                        },
+                        onOpacityCommit = {
+                            lifecycleScope.launch { prefsRepo.setArrowOpacity(currentPrefs.arrowOpacity) }
+                        },
+                        onTogglePref = { updater ->
+                            currentPrefs = updater(currentPrefs)
+                            hudState = hudState.copy(prefs = currentPrefs)
+                            persistVisibilityAndRedraw()
+                        },
+                        onToggleMultiPv = {
+                            hudState = hudState.copy(showMultiPv = !hudState.showMultiPv)
+                            pushCanvasState()
+                        },
+                        onToggleMoveBadges = {
+                            hudState = hudState.copy(showMoveBadges = !hudState.showMoveBadges)
+                            pushCanvasState()
+                        },
+                        onShowReview = { showReviewToast() },
+                        onCopyPgn = { copyPgnToClipboard() }
+                    )
+                }
+            }
+        }
 
-        fabOverlay = buildDraggableFab()
-
-        webContainer.addView(webView)
-        webContainer.addView(arrowCanvas)
-        webContainer.addView(overlayPanel)
-        webContainer.addView(fabOverlay)
-        root.addView(webContainer)
-        setContentView(root)
+        rootContainer.addView(webView)
+        rootContainer.addView(arrowCanvas)
+        rootContainer.addView(composeHud)
+        setContentView(rootContainer)
 
         lifecycleScope.launch {
             currentPrefs = prefsRepo.preferencesFlow.first()
-            syncPanelFromPrefs()
+            hudState = hudState.copy(prefs = currentPrefs)
             modelManager.refreshStatus()
             engineCoordinator.initializeEngines()
         }
@@ -330,7 +369,7 @@ class WebChessActivity : ComponentActivity() {
                 lastAnalysis = res
                 handleIncomingEvaluation(res)
                 pushCanvasState()
-                updateMeterPill(res)
+                updateHudFromAnalysis(res)
             }
         }
 
@@ -378,50 +417,75 @@ class WebChessActivity : ComponentActivity() {
             if ((tier == MoveBadgeTier.BLUNDER || isBlunderByTracker) && currentPrefs.blunderVibrationEnabled) {
                 triggerBlunderHaptic()
             }
-
-            updateMoveBadgePill(activeMoveBadge)
         } else if (prevEvalWhiteCp == null) {
             prevEvalWhiteCp = newCp
         }
     }
 
-    private fun updateMoveBadgePill(badge: LiveMoveBadge?) {
-        if (badge == null || !showMoveBadges) {
-            moveBadgePill.visibility = View.GONE
-            return
+    private fun buildPreMovePreviews(res: AnalysisResult): List<PreMovePreviewItem> {
+        val list = ArrayList<PreMovePreviewItem>(3)
+        val bestSf = res.stockfish
+        val sideWhite = lastBoard?.sideToMove != com.maiaoverlay.chess.Color.BLACK
+        val bestCp = bestSf?.centipawns
+
+        if (bestSf != null) {
+            list.add(
+                PreMovePreviewItem(
+                    uci = bestSf.move.toUci(),
+                    tier = MoveBadgeTier.BEST,
+                    evalLabel = bestSf.tagText
+                )
+            )
         }
-        val deltaStr = badge.deltaPawns?.let {
-            if (it >= 0f) String.format(" +%.1f", it) else String.format(" %.1f", it)
-        } ?: ""
-        moveBadgePill.text = "${badge.tier.symbol} ${badge.tier.label}$deltaStr"
-        moveBadgePill.background = roundedBg(badge.tier.colorHex, 10f)
-        moveBadgePill.visibility = View.VISIBLE
+        res.altStockfishMoves.forEach { alt ->
+            val altCp = alt.centipawns
+            val tier = if (bestCp != null && altCp != null) {
+                val diff = if (sideWhite) (bestCp - altCp) else (altCp - bestCp)
+                when {
+                    diff <= 45 -> MoveBadgeTier.GOOD
+                    diff <= 120 -> MoveBadgeTier.INACCURACY
+                    else -> MoveBadgeTier.MISTAKE
+                }
+            } else {
+                MoveBadgeTier.GOOD
+            }
+            list.add(PreMovePreviewItem(alt.move.toUci(), tier, alt.tagText))
+        }
+        if (list.isEmpty()) {
+            res.maia1?.let {
+                list.add(PreMovePreviewItem(it.move.toUci(), MoveBadgeTier.GOOD, it.tagText))
+            }
+        }
+        return list.take(3)
     }
 
-    private fun updateMeterPill(res: AnalysisResult) {
-        val scoreStr = formatEvalText(res)
-        val winPct = computeWhiteWinPct(res.evalWhiteCp, res.evalWhiteMate)
+    private fun updateHudFromAnalysis(res: AnalysisResult) {
         val summary = gameReview.summary()
-        val accPart = if (summary.moveCount >= 2) " • Acc ${summary.estimatedAccuracyPct}%" else ""
-        evalMeterPill.text = "$scoreStr • W $winPct%$accPart"
-        fabOverlay.text = if (isFullscreenBarHidden) "⋮⋮ $scoreStr" else "⋮⋮ Maia"
+        val previews = buildPreMovePreviews(res)
+        hudState = hudState.copy(
+            evalScore = formatEvalText(res),
+            whiteWinPct = computeWhiteWinPct(res.evalWhiteCp, res.evalWhiteMate),
+            accuracyPct = summary.estimatedAccuracyPct,
+            moveCount = summary.moveCount,
+            lastBadge = activeMoveBadge,
+            preMovePreviews = previews
+        )
     }
 
     private fun pushCanvasState() {
         arrowCanvas.updateVisualState(
             res = lastAnalysis,
             p = currentPrefs,
-            multiPv = showMultiPv,
-            moveBadge = if (showMoveBadges) activeMoveBadge else null,
+            multiPv = hudState.showMultiPv,
+            moveBadge = if (hudState.showMoveBadges) activeMoveBadge else null,
             hanging = hangingSquares,
-            speedLabel = currentPrefs.speedPreset.shortLabel
+            sideIsWhite = lastBoard?.sideToMove != com.maiaoverlay.chess.Color.BLACK
         )
     }
 
     private fun resetStateAndLoad(url: String) {
         lastFen = ""
         lastBoard = null
-        manualTurnOverride = null
         lastOpeningName = null
         lastMoveToSquare = null
         activeMoveBadge = null
@@ -430,424 +494,35 @@ class WebChessActivity : ComponentActivity() {
         hangingSquares = emptySet()
         historyBuffer.clear()
         gameReview.reset()
-        moveBadgePill.visibility = View.GONE
+        hudState = hudState.copy(
+            manualTurnOverride = null,
+            openingName = "Starting Position",
+            lastBadge = null,
+            preMovePreviews = emptyList(),
+            moveCount = 0,
+            accuracyPct = 0,
+            evalScore = "0.0",
+            whiteWinPct = 50,
+            isPanelOpen = false
+        )
         webView.loadUrl(url)
     }
 
-    private fun toggleFullscreenBar() {
-        isFullscreenBarHidden = !isFullscreenBarHidden
-        topBar.visibility = if (isFullscreenBarHidden) View.GONE else View.VISIBLE
-        fabOverlay.text = if (isFullscreenBarHidden) "⋮⋮ ${formatEvalText(lastAnalysis)}" else "⋮⋮ Maia"
-    }
-
-    private fun toggleOverlayPanel() {
-        overlayPanel.visibility = if (overlayPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-        if (overlayPanel.visibility == View.VISIBLE) {
-            syncPanelFromPrefs()
+    private fun cycleTurnOverride() {
+        val currentSide = lastBoard?.sideToMove ?: com.maiaoverlay.chess.Color.WHITE
+        val next = if (hudState.manualTurnOverride == null) {
+            if (currentSide == com.maiaoverlay.chess.Color.WHITE) com.maiaoverlay.chess.Color.BLACK else com.maiaoverlay.chess.Color.WHITE
+        } else {
+            null
         }
-    }
-
-    private fun buildDraggableFab(): TextView {
-        val fab = TextView(this).apply {
-            text = "⋮⋮ Maia"
-            setTextColor(Color.WHITE)
-            textSize = 12f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            gravity = Gravity.CENTER
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            elevation = dp(8).toFloat()
-            background = GradientDrawable().apply {
-                setColor(Color.argb(232, 15, 23, 42))
-                cornerRadius = dp(20).toFloat()
-                setStroke(dp(1), Color.parseColor("#38BDF8"))
-            }
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                gravity = Gravity.BOTTOM or Gravity.END
-                setMargins(dp(14), dp(14), dp(14), dp(18))
-            }
-        }
-
-        var downX = 0f
-        var downY = 0f
-        var startRawX = 0f
-        var startRawY = 0f
-        var moved = false
-
-        fab.setOnTouchListener { v, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    downX = v.x
-                    downY = v.y
-                    startRawX = event.rawX
-                    startRawY = event.rawY
-                    moved = false
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = event.rawX - startRawX
-                    val dy = event.rawY - startRawY
-                    if (abs(dx) > dp(6) || abs(dy) > dp(6)) moved = true
-                    if (moved) {
-                        val maxX = (webContainer.width - v.width).coerceAtLeast(0).toFloat()
-                        val maxY = (webContainer.height - v.height).coerceAtLeast(0).toFloat()
-                        v.x = (downX + dx).coerceIn(0f, maxX)
-                        v.y = (downY + dy).coerceIn(0f, maxY)
-                    }
-                    true
-                }
-                MotionEvent.ACTION_UP -> {
-                    if (!moved) toggleOverlayPanel()
-                    true
-                }
-                else -> false
-            }
-        }
-        return fab
-    }
-
-    private fun buildFloatingPanel(): LinearLayout {
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            elevation = dp(12).toFloat()
-            background = GradientDrawable().apply {
-                setColor(Color.argb(242, 15, 23, 42))
-                cornerRadius = dp(16).toFloat()
-                setStroke(dp(1), Color.parseColor("#334155"))
-            }
-            layoutParams = FrameLayout.LayoutParams(dp(286), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                gravity = Gravity.TOP or Gravity.END
-                setMargins(dp(10), dp(10), dp(10), dp(10))
-            }
-            isClickable = true
-        }
-
-        // Header
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val titleCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val title = TextView(this).apply {
-            text = "MaiaOverlay v13.0 Pro"
-            setTextColor(Color.WHITE)
-            textSize = 13.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-        }
-        panelStatusText = TextView(this).apply {
-            text = "Web Direct-FEN Ready"
-            setTextColor(Color.parseColor("#38BDF8"))
-            textSize = 10.5f
-        }
-        titleCol.addView(title)
-        titleCol.addView(panelStatusText)
-
-        val fullToggle = TextView(this).apply {
-            text = "⛶"
-            setTextColor(Color.parseColor("#CBD5E1"))
-            textSize = 13f
-            gravity = Gravity.CENTER
-            setPadding(dp(8), dp(4), dp(8), dp(4))
-            background = roundedBg("#1E293B", 10f)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { rightMargin = dp(5) }
-            setOnClickListener { toggleFullscreenBar() }
-        }
-
-        val closeBtn = TextView(this).apply {
-            text = "✕"
-            setTextColor(Color.parseColor("#CBD5E1"))
-            textSize = 13f
-            gravity = Gravity.CENTER
-            setPadding(dp(8), dp(4), dp(8), dp(4))
-            background = roundedBg("#1E293B", 10f)
-            setOnClickListener { overlayPanel.visibility = View.GONE }
-        }
-        header.addView(titleCol)
-        header.addView(fullToggle)
-        header.addView(closeBtn)
-        card.addView(header)
-
-        // Opening & Live Accuracy Pill
-        panelOpeningText = TextView(this).apply {
-            text = "Opening: Starting Position"
-            setTextColor(Color.parseColor("#7DD3FC"))
-            textSize = 10.5f
-            setPadding(dp(8), dp(4), dp(8), dp(4))
-            background = GradientDrawable().apply {
-                setColor(Color.argb(60, 14, 165, 233))
-                cornerRadius = dp(8).toFloat()
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(6) }
-        }
-        card.addView(panelOpeningText)
-
-        val scroll = ScrollView(this).apply {
-            isVerticalScrollBarEnabled = false
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
-        }
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-
-        // Speed Profile Row: Auto / Bullet / Blitz / Rapid
-        val speedRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(7) }
-        }
-        speedBtnAuto = makeToggleChip("Auto") { selectSpeedPreset(SpeedPreset.AUTO) }
-        speedBtnBullet = makeToggleChip("Bullet") { selectSpeedPreset(SpeedPreset.BULLET) }
-        speedBtnBlitz = makeToggleChip("Blitz") { selectSpeedPreset(SpeedPreset.BLITZ) }
-        speedBtnRapid = makeToggleChip("Rapid") { selectSpeedPreset(SpeedPreset.RAPID) }
-        speedRow.addView(speedBtnAuto, weight1())
-        speedRow.addView(speedBtnBullet, weight1())
-        speedRow.addView(speedBtnBlitz, weight1())
-        speedRow.addView(speedBtnRapid, weight1())
-        body.addView(speedRow)
-
-        // Action Buttons Row (Turn / My Turn / Flip / Sync)
-        val actionsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(7) }
-        }
-
-        turnOverrideBtn = makeCompactActionBtn("Turn: Auto", "#1E293B") {
-            val currentSide = lastBoard?.sideToMove ?: com.maiaoverlay.chess.Color.WHITE
-            val next = if (manualTurnOverride == null) {
-                if (currentSide == com.maiaoverlay.chess.Color.WHITE) com.maiaoverlay.chess.Color.BLACK else com.maiaoverlay.chess.Color.WHITE
-            } else {
-                null
-            }
-            manualTurnOverride = next
-            applyEffectiveTurnAndReanalyze()
-            syncPanelFromPrefs()
-        }
-
-        myTurnBtn = makeCompactActionBtn("My Turn: OFF", "#1E293B") {
-            myTurnOnly = !myTurnOnly
-            updateArrowCanvasVisibility()
-            syncPanelFromPrefs()
-        }
-
-        flipBtn = makeCompactActionBtn("Flip: W", "#1E293B") {
-            lastFlipped = !lastFlipped
-            lastPlayerIsWhite = !lastFlipped
-            arrowCanvas.updateFlip(lastFlipped)
-            updateArrowCanvasVisibility()
-            syncPanelFromPrefs()
-        }
-
-        val syncBtn = makeCompactActionBtn("Sync", "#2563EB") {
-            lastFen = ""
-            manualTurnOverride = null
-            injectDomObserverJs()
-            webView.evaluateJavascript("if (window.__maiaForceTick) window.__maiaForceTick();", null)
-        }
-
-        actionsRow.addView(turnOverrideBtn, weight1())
-        actionsRow.addView(myTurnBtn, weight1())
-        actionsRow.addView(flipBtn, weight1())
-        actionsRow.addView(syncBtn, weight1())
-        body.addView(actionsRow)
-
-        // Maia ELO 1 Slider (600–2600, step 50)
-        elo1Label = makeSliderLabel("Maia ELO 1 (Emerald): 1500", "#34D399")
-        elo1Seek = SeekBar(this).apply {
-            max = 40
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                    val elo = 600 + progress * 50
-                    elo1Label.text = "Maia ELO 1 (Emerald): $elo"
-                    if (fromUser) currentPrefs = currentPrefs.copy(maiaElo1 = elo)
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) { saveElosAndReanalyze() }
-            })
-        }
-        body.addView(elo1Label)
-        body.addView(elo1Seek)
-
-        // Maia ELO 2 Slider (600–2600, step 50)
-        elo2Label = makeSliderLabel("Maia ELO 2 (Amber): 2100", "#FB923C")
-        elo2Seek = SeekBar(this).apply {
-            max = 40
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                    val elo = 600 + progress * 50
-                    elo2Label.text = "Maia ELO 2 (Amber): $elo"
-                    if (fromUser) currentPrefs = currentPrefs.copy(maiaElo2 = elo)
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) { saveElosAndReanalyze() }
-            })
-        }
-        body.addView(elo2Label)
-        body.addView(elo2Seek)
-
-        // Stockfish Depth Slider (6–22)
-        sfDepthLabel = makeSliderLabel("Stockfish Depth (Blue): 14", "#60A5FA")
-        sfDepthSeek = SeekBar(this).apply {
-            max = 16
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                    val depth = 6 + progress
-                    sfDepthLabel.text = "Stockfish Depth (Blue): $depth"
-                    if (fromUser) currentPrefs = currentPrefs.copy(stockfishDepth = depth)
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {
-                    lifecycleScope.launch {
-                        prefsRepo.setStockfishConfig(
-                            depth = currentPrefs.stockfishDepth,
-                            moveTimeMs = currentPrefs.stockfishMoveTimeMs,
-                            useMoveTime = currentPrefs.useStockfishMoveTime
-                        )
-                    }
-                    reanalyzeCurrentPosition()
-                }
-            })
-        }
-        body.addView(sfDepthLabel)
-        body.addView(sfDepthSeek)
-
-        // Arrow Opacity Slider (30%–100%)
-        opacityLabel = makeSliderLabel("Arrow Opacity: 85%", "#CBD5E1")
-        opacitySeek = SeekBar(this).apply {
-            max = 70
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                    val pct = 30 + progress
-                    opacityLabel.text = "Arrow Opacity: $pct%"
-                    if (fromUser) {
-                        currentPrefs = currentPrefs.copy(arrowOpacity = pct / 100f)
-                        pushCanvasState()
-                    }
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {
-                    lifecycleScope.launch { prefsRepo.setArrowOpacity(currentPrefs.arrowOpacity) }
-                }
-            })
-        }
-        body.addView(opacityLabel)
-        body.addView(opacitySeek)
-
-        // Visibility Chips Row 1: M1 / M2 / SF / Top-3
-        val chipRow1 = makeChipRow(topMarginDp = 8)
-        chipM1 = makeToggleChip("M1") {
-            currentPrefs = currentPrefs.copy(showMaia1 = !currentPrefs.showMaia1)
-            persistVisibilityAndRedraw()
-        }
-        chipM2 = makeToggleChip("M2") {
-            currentPrefs = currentPrefs.copy(showMaia2 = !currentPrefs.showMaia2)
-            persistVisibilityAndRedraw()
-        }
-        chipSF = makeToggleChip("SF") {
-            currentPrefs = currentPrefs.copy(showStockfish = !currentPrefs.showStockfish)
-            persistVisibilityAndRedraw()
-        }
-        chipMultiPv = makeToggleChip("Top-3") {
-            showMultiPv = !showMultiPv
-            pushCanvasState()
-            syncPanelFromPrefs()
-        }
-        chipRow1.addView(chipM1, weight1())
-        chipRow1.addView(chipM2, weight1())
-        chipRow1.addView(chipSF, weight1())
-        chipRow1.addView(chipMultiPv, weight1())
-        body.addView(chipRow1)
-
-        // Visibility Chips Row 2: Badges / Threat / Hang
-        val chipRow2 = makeChipRow(topMarginDp = 5)
-        chipBadge = makeToggleChip("Badges") {
-            showMoveBadges = !showMoveBadges
-            updateMoveBadgePill(activeMoveBadge)
-            pushCanvasState()
-            syncPanelFromPrefs()
-        }
-        chipThreat = makeToggleChip("Threat") {
-            currentPrefs = currentPrefs.copy(showThreatArrow = !currentPrefs.showThreatArrow)
-            persistVisibilityAndRedraw()
-        }
-        chipHang = makeToggleChip("Hang") {
-            currentPrefs = currentPrefs.copy(showHangingPieces = !currentPrefs.showHangingPieces)
-            persistVisibilityAndRedraw()
-        }
-        chipRow2.addView(chipBadge, weight1())
-        chipRow2.addView(chipThreat, weight1())
-        chipRow2.addView(chipHang, weight1())
-        body.addView(chipRow2)
-
-        // Visibility Chips Row 3: Tags / Eval Bar / Dots
-        val chipRow3 = makeChipRow(topMarginDp = 5)
-        chipEval = makeToggleChip("Tags") {
-            currentPrefs = currentPrefs.copy(showEvalTags = !currentPrefs.showEvalTags)
-            persistVisibilityAndRedraw()
-        }
-        chipBar = makeToggleChip("Eval Bar") {
-            currentPrefs = currentPrefs.copy(showEvalBar = !currentPrefs.showEvalBar)
-            persistVisibilityAndRedraw()
-        }
-        chipDots = makeToggleChip("Dots") {
-            currentPrefs = currentPrefs.copy(stealthDotMode = !currentPrefs.stealthDotMode)
-            persistVisibilityAndRedraw()
-        }
-        chipRow3.addView(chipEval, weight1())
-        chipRow3.addView(chipBar, weight1())
-        chipRow3.addView(chipDots, weight1())
-        body.addView(chipRow3)
-
-        // Review % & Copy PGN Row
-        val footerRow = makeChipRow(topMarginDp = 8)
-        val reviewBtn = makeCompactActionBtn("Review %", "#0F766E") {
-            val s = gameReview.summary()
-            Toast.makeText(
-                this,
-                "Accuracy: ${s.estimatedAccuracyPct}% (${s.moveCount} moves • ★${s.best} ✓${s.good} ?!${s.inaccuracy} ?${s.mistake} ??${s.blunder})",
-                Toast.LENGTH_LONG
-            ).show()
-        }
-        val pgnBtn = makeCompactActionBtn("Copy PGN", "#3730A3") {
-            val pgn = gameReview.exportPgn()
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("MaiaOverlay PGN", pgn))
-            Toast.makeText(this, "PGN copied (${gameReview.getUciMoves().size} moves)", Toast.LENGTH_SHORT).show()
-        }
-        footerRow.addView(reviewBtn, weight1())
-        footerRow.addView(pgnBtn, weight1())
-        body.addView(footerRow)
-
-        scroll.addView(body)
-        card.addView(scroll)
-        return card
-    }
-
-    private fun makeChipRow(topMarginDp: Int): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(topMarginDp) }
+        hudState = hudState.copy(manualTurnOverride = next)
+        val base = lastBoard ?: return
+        val effective = next?.let { base.withSideToMove(it) } ?: base
+        lastBoard = effective
+        hangingSquares = TacticalScanner.findHangingOpponentSquares(effective)
+        updateArrowCanvasVisibility()
+        pushCanvasState()
+        engineCoordinator.analyzePosition(effective, historyBuffer.toList(), currentPrefs)
     }
 
     private fun selectSpeedPreset(preset: SpeedPreset) {
@@ -856,9 +531,8 @@ class WebChessActivity : ComponentActivity() {
             stockfishDepth = if (preset == SpeedPreset.AUTO) currentPrefs.stockfishDepth else preset.sfDepth,
             stockfishMoveTimeMs = if (preset == SpeedPreset.AUTO) currentPrefs.stockfishMoveTimeMs else preset.sfMoveTimeMs
         )
+        hudState = hudState.copy(prefs = currentPrefs)
         lifecycleScope.launch { prefsRepo.setSpeedPreset(preset) }
-        pushCanvasState()
-        syncPanelFromPrefs()
         reanalyzeCurrentPosition()
     }
 
@@ -867,9 +541,19 @@ class WebChessActivity : ComponentActivity() {
         reanalyzeCurrentPosition()
     }
 
+    private fun saveDepthAndReanalyze() {
+        lifecycleScope.launch {
+            prefsRepo.setStockfishConfig(
+                depth = currentPrefs.stockfishDepth,
+                moveTimeMs = currentPrefs.stockfishMoveTimeMs,
+                useMoveTime = currentPrefs.useStockfishMoveTime
+            )
+        }
+        reanalyzeCurrentPosition()
+    }
+
     private fun persistVisibilityAndRedraw() {
         pushCanvasState()
-        syncPanelFromPrefs()
         lifecycleScope.launch {
             prefsRepo.setArrowVisibility(
                 showMaia1 = currentPrefs.showMaia1,
@@ -884,91 +568,31 @@ class WebChessActivity : ComponentActivity() {
         }
     }
 
-    private fun syncPanelFromPrefs() {
-        val p = currentPrefs
-        elo1Seek.progress = ((p.maiaElo1 - 600) / 50).coerceIn(0, 40)
-        elo1Label.text = "Maia ELO 1 (Emerald): ${p.maiaElo1}"
-
-        elo2Seek.progress = ((p.maiaElo2 - 600) / 50).coerceIn(0, 40)
-        elo2Label.text = "Maia ELO 2 (Amber): ${p.maiaElo2}"
-
-        sfDepthSeek.progress = (p.stockfishDepth - 6).coerceIn(0, 16)
-        sfDepthLabel.text = "Stockfish Depth (Blue): ${p.stockfishDepth}"
-
-        val pct = (p.arrowOpacity * 100f).roundToInt().coerceIn(30, 100)
-        opacitySeek.progress = pct - 30
-        opacityLabel.text = "Arrow Opacity: $pct%"
-
-        styleChip(speedBtnAuto, p.speedPreset == SpeedPreset.AUTO, "#0284C7")
-        styleChip(speedBtnBullet, p.speedPreset == SpeedPreset.BULLET, "#DC2626")
-        styleChip(speedBtnBlitz, p.speedPreset == SpeedPreset.BLITZ, "#D97706")
-        styleChip(speedBtnRapid, p.speedPreset == SpeedPreset.RAPID, "#059669")
-
-        turnOverrideBtn.text = when (manualTurnOverride) {
-            com.maiaoverlay.chess.Color.WHITE -> "Turn: W*"
-            com.maiaoverlay.chess.Color.BLACK -> "Turn: B*"
-            null -> "Turn: Auto"
-        }
-        turnOverrideBtn.background = roundedBg(if (manualTurnOverride != null) "#B45309" else "#1E293B", 8f)
-
-        myTurnBtn.text = if (myTurnOnly) "My Turn: ON" else "My Turn: OFF"
-        myTurnBtn.background = roundedBg(if (myTurnOnly) "#059669" else "#1E293B", 8f)
-
-        flipBtn.text = if (lastFlipped) "Flip: B" else "Flip: W"
-
-        styleChip(chipM1, p.showMaia1, "#059669")
-        styleChip(chipM2, p.showMaia2, "#D97706")
-        styleChip(chipSF, p.showStockfish, "#2563EB")
-        styleChip(chipMultiPv, showMultiPv, "#0284C7")
-        styleChip(chipBadge, showMoveBadges, "#81B64C")
-        styleChip(chipThreat, p.showThreatArrow, "#DC2626")
-        styleChip(chipHang, p.showHangingPieces, "#EA580C")
-        styleChip(chipEval, p.showEvalTags, "#475569")
-        styleChip(chipBar, p.showEvalBar, "#475569")
-        styleChip(chipDots, p.stealthDotMode, "#7C3AED")
-
-        val side = lastBoard?.sideToMove
-        val sideStr = when (side) {
-            com.maiaoverlay.chess.Color.WHITE -> "W"
-            com.maiaoverlay.chess.Color.BLACK -> "B"
-            null -> "-"
-        }
-        val srcStr = if (lastTurnSource.isNotEmpty()) " ($lastTurnSource)" else ""
-        panelStatusText.text = "$lastSite • Turn: $sideStr$srcStr • ${p.speedPreset.shortLabel}"
-
+    private fun showReviewToast() {
         val s = gameReview.summary()
-        val opStr = lastOpeningName ?: "Starting / Custom Position"
-        panelOpeningText.text = if (s.moveCount >= 2) "$opStr • Acc ${s.estimatedAccuracyPct}%" else opStr
+        Toast.makeText(
+            this,
+            "Accuracy: ${s.estimatedAccuracyPct}% (${s.moveCount} moves • ★${s.best} ✓${s.good} ?!${s.inaccuracy} ?${s.mistake} ??${s.blunder})",
+            Toast.LENGTH_LONG
+        ).show()
     }
 
-    private fun styleChip(view: TextView, active: Boolean, activeHex: String) {
-        view.background = GradientDrawable().apply {
-            setColor(if (active) Color.parseColor(activeHex) else Color.parseColor("#1E293B"))
-            cornerRadius = dp(8).toFloat()
-            setStroke(dp(1), if (active) Color.parseColor("#94A3B8") else Color.parseColor("#334155"))
-        }
-        view.setTextColor(if (active) Color.WHITE else Color.parseColor("#94A3B8"))
+    private fun copyPgnToClipboard() {
+        val pgn = gameReview.exportPgn()
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("MaiaOverlay PGN", pgn))
+        Toast.makeText(this, "PGN copied (${gameReview.getUciMoves().size} moves)", Toast.LENGTH_SHORT).show()
     }
 
     private fun updateArrowCanvasVisibility() {
         val board = lastBoard
-        val isMyTurn = if (!myTurnOnly || board == null) {
+        val isMyTurn = if (!hudState.myTurnOnly || board == null) {
             true
         } else {
             val wantColor = if (lastPlayerIsWhite) com.maiaoverlay.chess.Color.WHITE else com.maiaoverlay.chess.Color.BLACK
             board.sideToMove == wantColor
         }
-        arrowCanvas.visibility = if (arrowsEnabled && isMyTurn) View.VISIBLE else View.INVISIBLE
-    }
-
-    private fun applyEffectiveTurnAndReanalyze() {
-        val base = lastBoard ?: return
-        val effective = manualTurnOverride?.let { base.withSideToMove(it) } ?: base
-        lastBoard = effective
-        hangingSquares = TacticalScanner.findHangingOpponentSquares(effective)
-        updateArrowCanvasVisibility()
-        pushCanvasState()
-        engineCoordinator.analyzePosition(effective, historyBuffer.toList(), currentPrefs)
+        arrowCanvas.visibility = if (hudState.arrowsEnabled && isMyTurn) View.VISIBLE else View.INVISIBLE
     }
 
     private fun reanalyzeCurrentPosition() {
@@ -1074,9 +698,11 @@ class WebChessActivity : ComponentActivity() {
 
                 val boardRect = Rect(left, top, right, bottom)
                 runOnUiThread {
-                    lastFlipped = flipped
                     lastPlayerIsWhite = playerIsWhite
                     arrowCanvas.updateGeometry(boardRect, flipped)
+                    if (hudState.isFlipped != flipped) {
+                        hudState = hudState.copy(isFlipped = flipped)
+                    }
                 }
 
                 if (fen != lastFen) {
@@ -1087,15 +713,19 @@ class WebChessActivity : ComponentActivity() {
                     } ?: return
 
                     val prevBoard = lastBoard
-                    val parsed = manualTurnOverride?.let { parsedRaw.withSideToMove(it) } ?: parsedRaw
+                    val parsed = hudState.manualTurnOverride?.let { parsedRaw.withSideToMove(it) } ?: parsedRaw
 
-                    // Detect new game reset
+                    // Auto-clear on new game or checkmate/stalemate
+                    val legalNow = MoveGenerator.generateLegalMoves(parsed)
                     if (samePiecePlacement(parsed, ChessBoard.startingPosition())) {
                         gameReview.reset()
                         lastOpeningName = null
                         activeMoveBadge = null
                         lastMoveToSquare = null
                         prevEvalWhiteCp = 25
+                        pendingBadgeEval = false
+                    } else if (legalNow.isEmpty()) {
+                        activeMoveBadge = null
                         pendingBadgeEval = false
                     } else if (prevBoard != null && !samePiecePlacement(prevBoard, parsed)) {
                         val moved = detectTransitionMove(prevBoard, parsed)
@@ -1111,7 +741,6 @@ class WebChessActivity : ComponentActivity() {
                                 lastOpeningName = op
                                 if (gameReview.getUciMoves().size <= 10) lastMoveWasBook = true
                             }
-                            // Detect potential sacrifice: mover's piece landed on a square attacked by opponent
                             val movedPiece = parsed.pieceAt(moved.to)
                             val beforeMat = materialScore(prevBoard, lastMovedByColor)
                             val afterMat = materialScore(parsed, lastMovedByColor)
@@ -1126,108 +755,37 @@ class WebChessActivity : ComponentActivity() {
 
                     lastFen = fen
                     lastBoard = parsed
-                    lastSite = site
-                    lastTurnSource = turnSrc
                     hangingSquares = TacticalScanner.findHangingOpponentSquares(parsed)
                     historyBuffer.addLast(parsed)
                     while (historyBuffer.size > 16) historyBuffer.removeFirst()
 
                     val turnLabel = if (parsed.sideToMove == com.maiaoverlay.chess.Color.WHITE) "W" else "B"
-                    val srcBadge = if (turnSrc.isNotEmpty()) "[$turnSrc]" else ""
-                    val opShort = lastOpeningName?.substringBefore(" •")?.take(16) ?: ""
                     runOnUiThread {
-                        statusText.text = if (opShort.isNotEmpty()) "$site $turnLabel • $opShort" else "$site • $turnLabel $srcBadge"
+                        hudState = hudState.copy(
+                            site = site,
+                            turnLabel = turnLabel,
+                            turnSource = turnSrc,
+                            openingName = lastOpeningName ?: "Live Game",
+                            lastBadge = activeMoveBadge
+                        )
                         updateArrowCanvasVisibility()
                         pushCanvasState()
-                        if (overlayPanel.visibility == View.VISIBLE) {
-                            syncPanelFromPrefs()
-                        }
                     }
 
-                    engineCoordinator.analyzePosition(parsed, historyBuffer.toList(), currentPrefs)
+                    if (legalNow.isNotEmpty()) {
+                        engineCoordinator.analyzePosition(parsed, historyBuffer.toList(), currentPrefs)
+                    } else {
+                        engineCoordinator.clearAnalysis()
+                    }
                 }
             } catch (_: Exception) {
             }
         }
     }
 
-    private fun makePillButton(label: String, bgHex: String, onClick: () -> Unit): Button {
-        return Button(this).apply {
-            text = label
-            isAllCaps = false
-            textSize = 11f
-            setTextColor(Color.WHITE)
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setPadding(dp(8), dp(4), dp(8), dp(4))
-            minHeight = dp(30)
-            minimumHeight = dp(30)
-            minWidth = 0
-            minimumWidth = 0
-            background = roundedBg(bgHex, 10f)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                setMargins(dp(2), 0, dp(2), 0)
-            }
-            setOnClickListener { onClick() }
-        }
-    }
-
-    private fun makeCompactActionBtn(label: String, bgHex: String, onClick: () -> Unit): Button {
-        return Button(this).apply {
-            text = label
-            isAllCaps = false
-            textSize = 9.5f
-            setTextColor(Color.WHITE)
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setPadding(dp(3), dp(4), dp(3), dp(4))
-            minHeight = dp(30)
-            minimumHeight = dp(30)
-            minWidth = 0
-            minimumWidth = 0
-            background = roundedBg(bgHex, 8f)
-            setOnClickListener { onClick() }
-        }
-    }
-
-    private fun makeToggleChip(label: String, onClick: () -> Unit): TextView {
-        return TextView(this).apply {
-            text = label
-            textSize = 10f
-            gravity = Gravity.CENTER
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setPadding(dp(4), dp(6), dp(4), dp(6))
-            setOnClickListener { onClick() }
-        }
-    }
-
-    private fun makeSliderLabel(label: String, hex: String): TextView {
-        return TextView(this).apply {
-            text = label
-            setTextColor(Color.parseColor(hex))
-            textSize = 10.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setPadding(dp(2), dp(6), dp(2), dp(0))
-        }
-    }
-
-    private fun weight1(): LinearLayout.LayoutParams =
-        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            setMargins(dp(2), 0, dp(2), 0)
-        }
-
-    private fun roundedBg(hex: String, radiusDp: Float): GradientDrawable =
-        GradientDrawable().apply {
-            setColor(Color.parseColor(hex))
-            cornerRadius = dp(radiusDp.toInt()).toFloat()
-        }
-
     private fun formatEvalText(res: AnalysisResult): String {
         val mate = res.evalWhiteMate
-        if (mate != null) {
-            return if (mate > 0) "M$mate" else "-M${abs(mate)}"
-        }
+        if (mate != null) return if (mate > 0) "M$mate" else "-M${abs(mate)}"
         val cp = res.evalWhiteCp ?: return res.stockfish?.tagText ?: "0.0"
         val pawns = cp / 100.0
         return if (pawns >= 0) String.format("+%.1f", pawns) else String.format("%.1f", pawns)
@@ -1239,8 +797,6 @@ class WebChessActivity : ComponentActivity() {
         val win = 50.0 + 50.0 * (2.0 / (1.0 + exp(-0.00368208 * cp)) - 1.0)
         return win.roundToInt().coerceIn(1, 99)
     }
-
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
     override fun onDestroy() {
         engineCoordinator.close()
@@ -1432,14 +988,8 @@ class WebChessActivity : ComponentActivity() {
                 }
 
                 var diffSide = inferTurnFromGridDiff(grid);
-                if (!side && diffSide) {
-                  side = diffSide;
-                  src = 'Diff';
-                }
-                if (!side) {
-                  side = window.__maiaLastSide || 'w';
-                  src = window.__maiaLastSrc || 'Init';
-                }
+                if (!side && diffSide) { side = diffSide; src = 'Diff'; }
+                if (!side) { side = window.__maiaLastSide || 'w'; src = window.__maiaLastSrc || 'Init'; }
                 window.__maiaLastSide = side;
                 window.__maiaLastSrc = src;
 
@@ -1534,11 +1084,442 @@ class WebChessActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WebStudioHudOverlay(
+    state: WebHudUiState,
+    onBack: () -> Unit,
+    onLoadSite: (String) -> Unit,
+    onToggleArrows: () -> Unit,
+    onTogglePanel: () -> Unit,
+    onSelectSpeed: (SpeedPreset) -> Unit,
+    onToggleTurnOverride: () -> Unit,
+    onToggleMyTurn: () -> Unit,
+    onToggleFlip: () -> Unit,
+    onForceSync: () -> Unit,
+    onElo1Change: (Int) -> Unit,
+    onElo2Change: (Int) -> Unit,
+    onEloCommit: () -> Unit,
+    onDepthChange: (Int) -> Unit,
+    onDepthCommit: () -> Unit,
+    onOpacityChange: (Float) -> Unit,
+    onOpacityCommit: () -> Unit,
+    onTogglePref: ((OverlayPreferences) -> OverlayPreferences) -> Unit,
+    onToggleMultiPv: () -> Unit,
+    onToggleMoveBadges: () -> Unit,
+    onShowReview: () -> Unit,
+    onCopyPgn: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(12.dp)
+    ) {
+        // Sleek Floating Bottom-Right Glass Dock (zero status-bar overlap, large touch targets!)
+        Column(
+            modifier = Modifier.align(Alignment.BottomEnd),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Pre-Move Preview Strip (shows move quality BEFORE you play!)
+            if (state.preMovePreviews.isNotEmpty() && state.arrowsEnabled) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = ComposeColor(0xE60F172A),
+                    border = BorderStroke(1.dp, ComposeColor(0xFF334155)),
+                    shadowElevation = 6.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        state.preMovePreviews.forEach { item ->
+                            val badgeColor = ComposeColor(Color.parseColor(item.tier.colorHex))
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = badgeColor.copy(alpha = 0.22f),
+                                border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.7f))
+                            ) {
+                                Text(
+                                    text = "${item.tier.symbol} ${item.uci} ${item.evalLabel}",
+                                    color = ComposeColor.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Main Compact Side/Bottom Control Pill
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = ComposeColor(0xEC0F172A),
+                border = BorderStroke(1.dp, ComposeColor(0xFF38BDF8).copy(alpha = 0.45f)),
+                shadowElevation = 10.dp
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    // Eval + Win% Meter Button (opens Studio Drawer)
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = ComposeColor(0xFF1E293B),
+                        modifier = Modifier.clickable { onTogglePanel() }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(if (state.turnLabel == "W") ComposeColor(0xFFF8FAFC) else ComposeColor(0xFF64748B))
+                            )
+                            Text(
+                                text = "${state.evalScore} • ${state.whiteWinPct}%",
+                                color = ComposeColor(0xFF38BDF8),
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    // Arrows Quick Toggle (large 40dp touch target)
+                    IconButton(
+                        onClick = onToggleArrows,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(if (state.arrowsEnabled) ComposeColor(0xFF059669) else ComposeColor(0xFF334155))
+                    ) {
+                        Icon(
+                            imageVector = if (state.arrowsEnabled) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                            contentDescription = "Toggle Arrows",
+                            tint = ComposeColor.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    // Studio Customization Drawer Button (large 40dp touch target)
+                    IconButton(
+                        onClick = onTogglePanel,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(ComposeColor(0xFF6D28D9))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = "Maia Studio",
+                            tint = ComposeColor.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Modern Material 3 Right-Side Glass Customization Drawer
+        AnimatedVisibility(
+            visible = state.isPanelOpen,
+            enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
+            exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(),
+            modifier = Modifier.align(Alignment.CenterEnd)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = ComposeColor(0xF20F172A),
+                border = BorderStroke(1.dp, ComposeColor(0xFF334155)),
+                shadowElevation = 14.dp,
+                modifier = Modifier
+                    .widthIn(min = 286.dp, max = 320.dp)
+                    .padding(bottom = 64.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // Drawer Header
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = ComposeColor.White)
+                        }
+                        Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
+                            Text(
+                                text = "Maia Studio v13.1",
+                                color = ComposeColor.White,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "${state.site} • Turn ${state.turnLabel} ${if (state.turnSource.isNotEmpty()) "(${state.turnSource})" else ""}",
+                                color = ComposeColor(0xFF38BDF8),
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(onClick = onTogglePanel, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Close", tint = ComposeColor(0xFFCBD5E1))
+                        }
+                    }
+
+                    // Site Switcher + Opening Info
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = { onLoadSite(WebChessActivity.URL_CHESS_COM) },
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = ComposeColor(0xFF15803D),
+                                contentColor = ComposeColor.White
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f).height(36.dp)
+                        ) { Text("Chess.com", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+
+                        FilledTonalButton(
+                            onClick = { onLoadSite(WebChessActivity.URL_LICHESS) },
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = ComposeColor(0xFF1D4ED8),
+                                contentColor = ComposeColor.White
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f).height(36.dp)
+                        ) { Text("Lichess", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                    }
+
+                    // Opening & Accuracy Banner
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = ComposeColor(0x3314A5E9),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        val accText = if (state.moveCount >= 2) " • Acc ${state.accuracyPct}%" else ""
+                        Text(
+                            text = "${state.openingName}$accText",
+                            color = ComposeColor(0xFF7DD3FC),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+
+                    // Speed Profile Chips
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        SpeedPreset.entries.forEach { preset ->
+                            val selected = state.prefs.speedPreset == preset
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onSelectSpeed(preset) },
+                                label = { Text(preset.shortLabel, fontSize = 11.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = ComposeColor(0xFF0284C7),
+                                    selectedLabelColor = ComposeColor.White
+                                ),
+                                modifier = Modifier.weight(1f).height(32.dp)
+                            )
+                        }
+                    }
+
+                    // Turn / My Turn / Flip / Sync Quick Row
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val turnText = when (state.manualTurnOverride) {
+                            com.maiaoverlay.chess.Color.WHITE -> "Turn: W*"
+                            com.maiaoverlay.chess.Color.BLACK -> "Turn: B*"
+                            null -> "Turn: Auto"
+                        }
+                        StudioChip(turnText, state.manualTurnOverride != null, ComposeColor(0xFFB45309), onToggleTurnOverride)
+                        StudioChip(if (state.myTurnOnly) "My Turn: ON" else "My Turn", state.myTurnOnly, ComposeColor(0xFF059669), onToggleMyTurn)
+                        StudioChip(if (state.isFlipped) "Flip: B" else "Flip: W", state.isFlipped, ComposeColor(0xFF475569), onToggleFlip)
+                        StudioChip("Sync", true, ComposeColor(0xFF2563EB), onForceSync)
+                    }
+
+                    HorizontalDivider(color = ComposeColor(0xFF1E293B))
+
+                    // Instant Sliders (Material 3)
+                    StudioSlider(
+                        label = "Maia ELO 1 (Emerald): ${state.prefs.maiaElo1}",
+                        accent = ComposeColor(0xFF34D399),
+                        value = state.prefs.maiaElo1.toFloat(),
+                        range = 600f..2600f,
+                        steps = 39,
+                        onValueChange = { onElo1Change((it / 50f).roundToInt() * 50) },
+                        onFinished = onEloCommit
+                    )
+                    StudioSlider(
+                        label = "Maia ELO 2 (Amber): ${state.prefs.maiaElo2}",
+                        accent = ComposeColor(0xFFFB923C),
+                        value = state.prefs.maiaElo2.toFloat(),
+                        range = 600f..2600f,
+                        steps = 39,
+                        onValueChange = { onElo2Change((it / 50f).roundToInt() * 50) },
+                        onFinished = onEloCommit
+                    )
+                    StudioSlider(
+                        label = "Stockfish Depth (Blue): ${state.prefs.stockfishDepth}",
+                        accent = ComposeColor(0xFF60A5FA),
+                        value = state.prefs.stockfishDepth.toFloat(),
+                        range = 6f..22f,
+                        steps = 15,
+                        onValueChange = { onDepthChange(it.roundToInt()) },
+                        onFinished = onDepthCommit
+                    )
+                    StudioSlider(
+                        label = "Arrow Opacity: ${(state.prefs.arrowOpacity * 100f).roundToInt()}%",
+                        accent = ComposeColor(0xFFCBD5E1),
+                        value = state.prefs.arrowOpacity,
+                        range = 0.30f..1.0f,
+                        steps = 0,
+                        onValueChange = onOpacityChange,
+                        onFinished = onOpacityCommit
+                    )
+
+                    HorizontalDivider(color = ComposeColor(0xFF1E293B))
+
+                    // Visual Feature Toggles
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        StudioChip("M1", state.prefs.showMaia1, ComposeColor(0xFF059669)) { onTogglePref { it.copy(showMaia1 = !it.showMaia1) } }
+                        StudioChip("M2", state.prefs.showMaia2, ComposeColor(0xFFD97706)) { onTogglePref { it.copy(showMaia2 = !it.showMaia2) } }
+                        StudioChip("SF", state.prefs.showStockfish, ComposeColor(0xFF2563EB)) { onTogglePref { it.copy(showStockfish = !it.showStockfish) } }
+                        StudioChip("Top-3", state.showMultiPv, ComposeColor(0xFF0284C7), onToggleMultiPv)
+                        StudioChip("Badges", state.showMoveBadges, ComposeColor(0xFF81B64C), onToggleMoveBadges)
+                        StudioChip("Threat", state.prefs.showThreatArrow, ComposeColor(0xFFDC2626)) { onTogglePref { it.copy(showThreatArrow = !it.showThreatArrow) } }
+                        StudioChip("Hang", state.prefs.showHangingPieces, ComposeColor(0xFFEA580C)) { onTogglePref { it.copy(showHangingPieces = !it.showHangingPieces) } }
+                        StudioChip("Tags", state.prefs.showEvalTags, ComposeColor(0xFF475569)) { onTogglePref { it.copy(showEvalTags = !it.showEvalTags) } }
+                        StudioChip("Eval Bar", state.prefs.showEvalBar, ComposeColor(0xFF475569)) { onTogglePref { it.copy(showEvalBar = !it.showEvalBar) } }
+                        StudioChip("Dots", state.prefs.stealthDotMode, ComposeColor(0xFF7C3AED)) { onTogglePref { it.copy(stealthDotMode = !it.stealthDotMode) } }
+                    }
+
+                    // Review % & Copy PGN Actions
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = onShowReview,
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = ComposeColor(0xFF0F766E),
+                                contentColor = ComposeColor.White
+                            ),
+                            modifier = Modifier.weight(1f).height(36.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp)
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Review %", fontSize = 12.sp)
+                        }
+                        FilledTonalButton(
+                            onClick = onCopyPgn,
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = ComposeColor(0xFF3730A3),
+                                contentColor = ComposeColor.White
+                            ),
+                            modifier = Modifier.weight(1f).height(36.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp)
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Copy PGN", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StudioChip(
+    label: String,
+    active: Boolean,
+    activeColor: ComposeColor,
+    onClick: () -> Unit
+) {
+    FilterChip(
+        selected = active,
+        onClick = onClick,
+        label = { Text(label, fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+        colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = activeColor,
+            selectedLabelColor = ComposeColor.White,
+            containerColor = ComposeColor(0xFF1E293B),
+            labelColor = ComposeColor(0xFF94A3B8)
+        ),
+        border = FilterChipDefaults.filterChipBorder(
+            enabled = true,
+            selected = active,
+            borderColor = ComposeColor(0xFF334155),
+            selectedBorderColor = ComposeColor.White.copy(alpha = 0.35f)
+        ),
+        modifier = Modifier.height(32.dp)
+    )
+}
+
+@Composable
+private fun StudioSlider(
+    label: String,
+    accent: ComposeColor,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    steps: Int,
+    onValueChange: (Float) -> Unit,
+    onFinished: () -> Unit
+) {
+    Column {
+        Text(
+            text = label,
+            color = accent,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Slider(
+            value = value.coerceIn(range.start, range.endInclusive),
+            onValueChange = onValueChange,
+            onValueChangeFinished = onFinished,
+            valueRange = range,
+            steps = steps,
+            colors = SliderDefaults.colors(
+                thumbColor = accent,
+                activeTrackColor = accent,
+                inactiveTrackColor = ComposeColor(0xFF1E293B)
+            ),
+            modifier = Modifier.height(28.dp)
+        )
+    }
+}
+
 /**
- * MaiaOverlay v13.0 Pro Canvas:
- * - Authentic Chess.com / Lichess animated Evaluation Bar with Points & Center Balance Tick.
- * - Colorful Chess.com-style Move Classification Badges (!!, !, B, ★, ✓, ?!, ?, ??).
- * - Multi-PV Top-3 Arrows (Main + 2 Alternatives), Threat Arrow, & Hanging Piece Rings.
+ * MaiaOverlay v13.1 Canvas:
+ * - Always-visible Chess.com / Lichess animated Evaluation Bar with Points & Center Tick.
+ * - Pre-Move Quality Badges on recommended arrows BEFORE you play (★ Best, ✓ Good, ?! Risky).
+ * - Post-Move Chess.com-style colored circular badges (!!, !, B, ★, ✓, ?!, ?, ??).
+ * - Multi-PV Top-3 Arrows, Threat Arrow, & Hanging Piece Rings.
  */
 private class WebBoardArrowView(context: Context) : View(context) {
     private var boardRect = Rect()
@@ -1548,7 +1529,7 @@ private class WebBoardArrowView(context: Context) : View(context) {
     private var showMultiPv = true
     private var liveBadge: LiveMoveBadge? = null
     private var hangingSquares: Set<Int> = emptySet()
-    private var speedLabel: String = "Auto"
+    private var sideIsWhite: Boolean = true
 
     private var animatedEvalRatio: Float = 0.5f
     private var evalAnimator: ValueAnimator? = null
@@ -1588,12 +1569,12 @@ private class WebBoardArrowView(context: Context) : View(context) {
     }
     private val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.argb(232, 15, 23, 42)
+        color = Color.argb(236, 15, 23, 42)
     }
     private val badgeBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 2f
-        color = Color.argb(180, 71, 85, 105)
+        color = Color.argb(190, 71, 85, 105)
     }
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -1624,7 +1605,6 @@ private class WebBoardArrowView(context: Context) : View(context) {
         style = Paint.Style.FILL
         color = Color.argb(45, 239, 68, 68)
     }
-    // Authentic Chess.com / Lichess Evaluation Bar Paints
     private val evalBlackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = Color.parseColor("#403D39")
@@ -1669,14 +1649,14 @@ private class WebBoardArrowView(context: Context) : View(context) {
         multiPv: Boolean,
         moveBadge: LiveMoveBadge?,
         hanging: Set<Int>,
-        speedLabel: String
+        sideIsWhite: Boolean
     ) {
         analysis = res
         prefs = p
         showMultiPv = multiPv
         liveBadge = moveBadge
         hangingSquares = hanging
-        this.speedLabel = speedLabel
+        this.sideIsWhite = sideIsWhite
 
         val targetRatio = computeWhiteEvalRatio(res.evalWhiteCp, res.evalWhiteMate)
         if (abs(targetRatio - animatedEvalRatio) > 0.005f) {
@@ -1702,8 +1682,8 @@ private class WebBoardArrowView(context: Context) : View(context) {
         val sqH = boardRect.height() / 8f
         val sqSize = minOf(sqW, sqH)
 
-        // 1. Chess.com / Lichess style Evaluation Bar
-        if (prefs.showEvalBar && (analysis.evalWhiteCp != null || analysis.evalWhiteMate != null)) {
+        // 1. Always-visible Chess.com / Lichess animated Evaluation Bar
+        if (prefs.showEvalBar) {
             drawChessComLichessEvalBar(canvas, sqSize)
         }
 
@@ -1712,19 +1692,21 @@ private class WebBoardArrowView(context: Context) : View(context) {
             drawHangingHighlights(canvas, sqW, sqH)
         }
 
-        // 3. Opponent Threat Arrow (crimson dashed)
+        // 3. Opponent Threat Arrow
         if (prefs.showThreatArrow && analysis.threatMove != null && !prefs.stealthDotMode) {
             drawThreatArrow(canvas, analysis.threatMove!!, sqSize)
         }
 
-        // 4. Multi-PV Alternative Arrows (#2, #3) underneath primary arrows
+        // 4. Multi-PV Alternative Arrows (#2, #3) with Pre-Move Quality Tags
         if (showMultiPv && prefs.showStockfish && !prefs.stealthDotMode && analysis.altStockfishMoves.isNotEmpty()) {
+            val bestCp = analysis.evalWhiteCp
             analysis.altStockfishMoves.forEachIndexed { idx, altRec ->
-                drawAlternativeArrow(canvas, altRec, sqSize, rankIndex = idx + 2)
+                val tier = classifyPreMoveAlt(bestCp, altRec.centipawns)
+                drawAlternativeArrow(canvas, altRec, sqSize, idx + 2, tier)
             }
         }
 
-        // 5. Primary Recommendations (Maia 1, Maia 2, Stockfish Best)
+        // 5. Primary Recommendations (Maia 1, Maia 2, Stockfish Best) with Pre-Move Badges
         val recs = analysis.activeRecommendations(
             showMaia1 = prefs.showMaia1,
             showMaia2 = prefs.showMaia2,
@@ -1751,14 +1733,24 @@ private class WebBoardArrowView(context: Context) : View(context) {
                 }
 
                 if (prefs.showEvalTags) {
-                    drawGroupBadge(canvas, tx, ty, sqSize, group)
+                    drawPreMoveGroupBadge(canvas, tx, ty, sqSize, group)
                 }
             }
         }
 
-        // 6. Colorful Chess.com-style Move Classification Badge on last moved square corner
+        // 6. Post-Move Colorful Classification Badge on last moved square corner
         liveBadge?.let { badge ->
             drawMoveClassificationBadge(canvas, badge, sqW, sqH)
+        }
+    }
+
+    private fun classifyPreMoveAlt(bestCp: Int?, altCp: Int?): MoveBadgeTier {
+        if (bestCp == null || altCp == null) return MoveBadgeTier.GOOD
+        val diff = if (sideIsWhite) (bestCp - altCp) else (altCp - bestCp)
+        return when {
+            diff <= 45 -> MoveBadgeTier.GOOD
+            diff <= 120 -> MoveBadgeTier.INACCURACY
+            else -> MoveBadgeTier.MISTAKE
         }
     }
 
@@ -1771,24 +1763,20 @@ private class WebBoardArrowView(context: Context) : View(context) {
         val (row, col) = ChessBoard.squareToVisualRowCol(badge.targetSquare, isFlipped)
         val sqLeft = boardRect.left + col * sqW
         val sqTop = boardRect.top + row * sqH
-        val radius = (minOf(sqW, sqH) * 0.21f).coerceIn(11f, 22f)
+        val radius = (minOf(sqW, sqH) * 0.20f).coerceIn(11f, 21f)
 
-        // Top-right corner of the destination square (Chess.com style)
         val cx = (sqLeft + sqW - radius * 0.65f).coerceAtMost(width - radius - 2f)
         val cy = (sqTop + radius * 0.65f).coerceAtLeast(radius + 2f)
 
-        // Subtle shadow
         dotPaint.color = Color.argb(120, 0, 0, 0)
         canvas.drawCircle(cx, cy + 2.5f, radius + 1.5f, dotPaint)
 
-        // Vibrant tier fill + crisp white border
         moveBadgeFillPaint.color = Color.parseColor(badge.tier.colorHex)
         canvas.drawCircle(cx, cy, radius, moveBadgeFillPaint)
         canvas.drawCircle(cx, cy, radius, moveBadgeRingPaint)
 
-        // Symbol centered inside badge
         val sym = badge.tier.symbol
-        moveBadgeSymbolPaint.textSize = if (sym.length >= 2) radius * 1.02f else radius * 1.22f
+        moveBadgeSymbolPaint.textSize = if (sym.length >= 2) radius * 1.0f else radius * 1.2f
         val textY = cy + moveBadgeSymbolPaint.textSize * 0.36f
         canvas.drawText(sym, cx, textY, moveBadgeSymbolPaint)
     }
@@ -1806,11 +1794,9 @@ private class WebBoardArrowView(context: Context) : View(context) {
         val barH = barBottom - barTop
         val corner = 6f
 
-        // Black charcoal background
         evalRect.set(barLeft, barTop, barLeft + barW, barBottom)
         canvas.drawRoundRect(evalRect, corner, corner, evalBlackPaint)
 
-        // White advantage fill (clipped smoothly)
         val whiteH = (barH * animatedEvalRatio).coerceIn(barW * 0.7f, barH - barW * 0.7f)
         canvas.save()
         val clipPath = Path().apply { addRoundRect(evalRect, corner, corner, Path.Direction.CW) }
@@ -1820,15 +1806,12 @@ private class WebBoardArrowView(context: Context) : View(context) {
         } else {
             canvas.drawRect(barLeft, barTop, barLeft + barW, barTop + whiteH, evalWhitePaint)
         }
-        // Center 0.0 equilibrium tick line
         val midY = barTop + barH * 0.5f
         canvas.drawLine(barLeft + 2f, midY, barLeft + barW - 2f, midY, evalTickPaint)
         canvas.restore()
 
-        // Outer border
         canvas.drawRoundRect(evalRect, corner, corner, evalBorderPaint)
 
-        // Score label pinned to winning end (Chess.com / Lichess convention)
         val scoreLabel = formatBarEvalLabel()
         evalTextPaint.textSize = (barW * 0.42f).coerceIn(9f, 13f)
         val whiteBetter = animatedEvalRatio >= 0.5f
@@ -1886,7 +1869,8 @@ private class WebBoardArrowView(context: Context) : View(context) {
         canvas: Canvas,
         rec: EngineMoveRecommendation,
         sqSize: Float,
-        rankIndex: Int
+        rankIndex: Int,
+        tier: MoveBadgeTier
     ) {
         val (fx, fy) = squareCenter(rec.move.from)
         val (tx, ty) = squareCenter(rec.move.to)
@@ -1894,8 +1878,9 @@ private class WebBoardArrowView(context: Context) : View(context) {
         val cosA = cos(angle).toFloat()
         val sinA = sin(angle).toFloat()
 
-        val alpha = if (rankIndex == 2) 125 else 85
-        val altColor = Color.argb(alpha, 147, 197, 253) // Soft Sky Blue
+        val tierColor = Color.parseColor(tier.colorHex)
+        val alpha = if (rankIndex == 2) 135 else 95
+        val altColor = Color.argb(alpha, Color.red(tierColor), Color.green(tierColor), Color.blue(tierColor))
         val shaftW = (sqSize * 0.082f).coerceIn(4f, 12f)
         val headLen = (sqSize * 0.25f).coerceIn(12f, 30f)
         val headHalfW = (sqSize * 0.14f).coerceIn(7f, 18f)
@@ -1910,6 +1895,21 @@ private class WebBoardArrowView(context: Context) : View(context) {
             shaftPaint
         )
         drawChevronHead(canvas, tx, ty, cosA, sinA, headLen, headHalfW, altColor, withShadow = false)
+
+        if (prefs.showEvalTags) {
+            val tag = "${tier.symbol} ${rec.tagText}"
+            badgeTextPaint.textSize = (sqSize * 0.17f).coerceIn(13f, 21f)
+            val tw = badgeTextPaint.measureText(tag)
+            val padH = sqSize * 0.10f
+            val padV = sqSize * 0.06f
+            val pillW = tw + padH * 2f
+            val pillH = badgeTextPaint.textSize + padV * 2f
+            val cx = tx.coerceIn(boardRect.left + pillW / 2f + 2f, (boardRect.right - pillW / 2f - 2f).coerceAtLeast(boardRect.left + pillW / 2f))
+            val cy = (ty + sqSize * 0.36f).coerceAtMost(boardRect.bottom - pillH / 2f - 2f)
+            val rect = RectF(cx - pillW / 2f, cy - pillH / 2f, cx + pillW / 2f, cy + pillH / 2f)
+            canvas.drawRoundRect(rect, pillH / 2f, pillH / 2f, badgeBgPaint)
+            canvas.drawText(tag, rect.left + padH, cy + badgeTextPaint.textSize * 0.34f, badgeTextPaint)
+        }
     }
 
     private fun colorForEngine(source: EngineSource): Int = when (source) {
@@ -2072,21 +2072,23 @@ private class WebBoardArrowView(context: Context) : View(context) {
         }
     }
 
-    private fun drawGroupBadge(
+    private fun drawPreMoveGroupBadge(
         canvas: Canvas,
         tx: Float,
         ty: Float,
         sqSize: Float,
         group: List<EngineMoveRecommendation>
     ) {
-        badgeTextPaint.textSize = (sqSize * 0.20f).coerceIn(15f, 26f)
+        val hasSf = group.any { it.source == EngineSource.STOCKFISH }
+        val prefix = if (hasSf) "★ " else ""
+        badgeTextPaint.textSize = (sqSize * 0.20f).coerceIn(15f, 25f)
         val dotR = (badgeTextPaint.textSize * 0.26f).coerceIn(4f, 7f)
         val itemGap = sqSize * 0.10f
         val dotTextGap = dotR * 1.4f
         val padH = sqSize * 0.14f
         val padV = sqSize * 0.09f
 
-        var contentW = 0f
+        var contentW = if (prefix.isNotEmpty()) badgeTextPaint.measureText(prefix) else 0f
         group.forEachIndexed { i, rec ->
             contentW += dotR * 2f + dotTextGap + badgeTextPaint.measureText(rec.tagText)
             if (i < group.lastIndex) contentW += itemGap
@@ -2099,10 +2101,17 @@ private class WebBoardArrowView(context: Context) : View(context) {
 
         val rect = RectF(cx - pillW / 2f, cy - pillH / 2f, cx + pillW / 2f, cy + pillH / 2f)
         canvas.drawRoundRect(rect, pillH / 2f, pillH / 2f, badgeBgPaint)
+        badgeBorderPaint.color = if (hasSf) Color.parseColor("#81B64C") else Color.argb(190, 71, 85, 105)
         canvas.drawRoundRect(rect, pillH / 2f, pillH / 2f, badgeBorderPaint)
 
         var x = rect.left + padH
         val textBaseline = cy + badgeTextPaint.textSize * 0.34f
+        if (prefix.isNotEmpty()) {
+            badgeTextPaint.color = Color.parseColor("#81B64C")
+            canvas.drawText(prefix, x, textBaseline, badgeTextPaint)
+            x += badgeTextPaint.measureText(prefix)
+            badgeTextPaint.color = Color.WHITE
+        }
         group.forEachIndexed { i, rec ->
             dotPaint.color = colorForEngine(rec.source)
             canvas.drawCircle(x + dotR, cy, dotR, dotPaint)
@@ -2114,11 +2123,8 @@ private class WebBoardArrowView(context: Context) : View(context) {
     }
 
     private fun computeWhiteEvalRatio(cp: Int?, mate: Int?): Float {
-        if (mate != null) {
-            return if (mate > 0) 0.96f else 0.04f
-        }
+        if (mate != null) return if (mate > 0) 0.96f else 0.04f
         if (cp == null) return 0.5f
-        // Smooth Lichess/Chess.com logistic win-chance curve
         val win = 0.5 + 0.5 * (2.0 / (1.0 + exp(-0.00368208 * cp)) - 1.0)
         return win.toFloat().coerceIn(0.04f, 0.96f)
     }
