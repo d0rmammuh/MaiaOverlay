@@ -185,7 +185,7 @@ class WebChessActivity : ComponentActivity() {
         lifecycleScope.launch {
             engineCoordinator.analysisResult.collect { res ->
                 arrowCanvas.updateAnalysis(res, currentPrefs)
-                evalText.text = res.formattedEval()
+                evalText.text = formatEvalText(res)
             }
         }
 
@@ -264,6 +264,16 @@ class WebChessActivity : ComponentActivity() {
             }
             setOnClickListener { onClick() }
         }
+    }
+
+    private fun formatEvalText(res: AnalysisResult): String {
+        val mate = res.evalWhiteMate
+        if (mate != null) {
+            return if (mate > 0) "M$mate" else "-M${abs(mate)}"
+        }
+        val cp = res.evalWhiteCp ?: return res.stockfish?.tagText ?: "0.0"
+        val pawns = cp / 100.0
+        return if (pawns >= 0) String.format("+%.1f", pawns) else String.format("%.1f", pawns)
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
@@ -468,10 +478,11 @@ private class WebBoardArrowView(context: Context) : View(context) {
         super.onDraw(canvas)
         if (boardRect.width() < 80 || boardRect.height() < 80) return
 
-        val recs = ArrayList<EngineMoveRecommendation>(3)
-        if (prefs.showStockfish) analysis.stockfishBest?.let { recs.add(it) }
-        if (prefs.showMaia2) analysis.maiaElo2?.let { recs.add(it) }
-        if (prefs.showMaia1) analysis.maiaElo1?.let { recs.add(it) }
+        val recs = analysis.activeRecommendations(
+            showMaia1 = prefs.showMaia1,
+            showMaia2 = prefs.showMaia2,
+            showStockfish = prefs.showStockfish
+        ).asReversed()
 
         val grouped = recs.groupBy { "${it.move.from.index}_${it.move.to.index}" }
         for ((_, group) in grouped) {
