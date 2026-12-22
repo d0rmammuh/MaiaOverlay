@@ -58,6 +58,8 @@ class Maia3Engine : AutoCloseable {
     private var policyOutputName: String = "logits_move"
 
     val isLoaded: Boolean get() = session != null
+    var modelSummary: String = "Unloaded"
+        private set
 
     suspend fun loadModel(modelFile: File): Boolean = mutex.withLock {
         if (!modelFile.exists()) return@withLock false
@@ -76,6 +78,7 @@ class Maia3Engine : AutoCloseable {
             ortEnv = env
             session = newSession
             loadedModelPath = modelFile.absolutePath
+            modelSummary = "tokens[1,64,$tokenChannels] • out=$policyOutputName"
             Log.i(
                 TAG,
                 "Loaded Maia-3 ONNX: tokens=$tokenInputName(C=$tokenChannels), " +

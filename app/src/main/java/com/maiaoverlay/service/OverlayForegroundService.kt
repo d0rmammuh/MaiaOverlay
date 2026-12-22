@@ -323,7 +323,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
                 if (ocrRes != null) {
                     val synced = boardTracker.syncToExactBoard(ocrRes.board, ocrRes.allBoardsFromStart)
                     gameReview.reset()
-                    ocrRes.appliedMoves.forEach { gameReview.recordMove(it.toUci()) }
+                    ocrRes.allMovesUci.forEach { gameReview.recordMove(it) }
                     controlBubble.updateState(
                         prefs = currentPrefs,
                         paused = isPaused.get(),
@@ -373,9 +373,11 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
             lastCroppedFrameCopy = croppedBoard.copy(Bitmap.Config.ARGB_8888, false)
             prevCopy?.let { if (!it.isRecycled) it.recycle() }
 
-            // Single authoritative owner: when MoveListOcrSync sees the Chess.com/Lichess move list,
-            // don't let pixel-diff vision race or overwrite boardTracker!
-            if (!pieceClassifier.isReady && moveListOcrSync.hasDetectedMoveList) {
+            // Dual-Engine Watchdog (v8.0):
+            // OCR owns boardTracker ONLY while actively healthy (seen within 1800ms & panel clear).
+            // Whenever OCR is scrolled mid-game, blocked by the panel, or misses a figurine,
+            // ZeroModelVisionTracker seamlessly takes over so the overlay NEVER freezes!
+            if (!pieceClassifier.isReady && moveListOcrSync.isHealthy(1800L)) {
                 return
             }
 
@@ -433,7 +435,12 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
                 }
 
                 is BoardUpdateResult.ForceSynced -> {
-                    controlBubble.updateState(currentPrefs, isPaused.get(), update.board.sideToMove)
+                    controlBubble.updateState(
+                        prefs = currentPrefs,
+                        paused = isPaused.get(),
+                        turn = update.board.sideToMove,
+                        opening = formatPanelBadge()
+                    )
                     engineCoordinator.analyzePosition(update.board, update.history, currentPrefs)
                 }
 
@@ -519,7 +526,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
                     lastMovedByColor = synced.board.sideToMove.opposite()
                     pendingBlunderCheck = true
                     gameReview.reset()
-                    syncRes.appliedMoves.forEach { gameReview.recordMove(it.toUci()) }
+                    syncRes.allMovesUci.forEach { gameReview.recordMove(it) }
 
                     controlBubble.updateState(
                         prefs = currentPrefs,
@@ -594,13 +601,13 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
 
     private fun formatPanelBadge(): String {
         val op = OpeningBook.lookup(gameReview.getUciMoves())
-        val ocr = moveListOcrSync.lastStatusText
-        return when {
-            moveListOcrSync.needsScrollToMoveOne -> "OCR: Scroll move list to 1. once"
-            op != null && moveListOcrSync.hasDetectedMoveList -> "$ocr • $op"
-            op != null -> op
-            else -> ocr
+        val ocrHealthy = moveListOcrSync.isHealthy(1800L)
+        val status = when {
+            ocrHealthy -> moveListOcrSync.lastStatusText
+            moveListOcrSync.needsScrollToMoveOne -> "VISION • Scroll 1. to lock OCR"
+            else -> "VISION • Live Tracking"
         }
+        return if (op != null) "$status • $op" else status
     }
 
     private fun renderArrowOverlay() {

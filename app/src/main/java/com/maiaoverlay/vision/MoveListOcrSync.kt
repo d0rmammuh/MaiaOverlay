@@ -2,6 +2,7 @@ package com.maiaoverlay.vision
 
 import android.graphics.Bitmap
 import android.graphics.Rect
+import android.os.SystemClock
 import android.util.Log
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
@@ -19,6 +20,7 @@ data class OcrSyncResult(
     val board: ChessBoard,
     val appliedMoves: List<Move>,
     val allBoardsFromStart: List<ChessBoard>,
+    val allMovesUci: List<String>,
     val moveCountPlies: Int,
     val lastMoveSanHint: String,
     val matchedMoveNumbers: Int
@@ -72,12 +74,22 @@ class MoveListOcrSync : AutoCloseable {
     var lastStatusText: String = "OCR: Scanning..."
         private set
 
+    @Volatile
+    var lastHealthyOcrMs: Long = 0L
+        private set
+
+    fun isHealthy(maxAgeMs: Long = 1800L): Boolean {
+        val last = lastHealthyOcrMs
+        return last > 0L && (SystemClock.elapsedRealtime() - last) <= maxAgeMs && !needsScrollToMoveOne
+    }
+
     fun reset() {
         gameBoardsByPly.clear()
         gameBoardsByPly.add(ChessBoard.startingPosition())
         gameMovesUci.clear()
         needsScrollToMoveOne = false
         hasDetectedMoveList = false
+        lastHealthyOcrMs = 0L
         lastStatusText = "OCR: Waiting for move 1."
     }
 
@@ -197,8 +209,8 @@ class MoveListOcrSync : AutoCloseable {
             }
         }
 
-        val numOnlyRegex = Regex("""^(\d{1,3})\.?$""")
-        val mergedNumMoveRegex = Regex("""^(\d{1,3})\.([A-Za-z0-9=+#x×-]+)$""")
+        val numOnlyRegex = Regex("""^([\dlI]{1,3})[.,):;]?$""")
+        val mergedNumMoveRegex = Regex("""^([\dlI]{1,3})[.,):;]([A-Za-z0-9=+#x×-]+)$""")
         val dedup = LinkedHashMap<Int, ParsedMoveRow>()
 
         for (line in lines) {
@@ -214,11 +226,11 @@ class MoveListOcrSync : AutoCloseable {
 
             when {
                 onlyMatch != null -> {
-                    moveNum = onlyMatch.groupValues[1].toIntOrNull() ?: continue
+                    moveNum = onlyMatch.groupValues[1].replace("l", "1").replace("I", "1").toIntOrNull() ?: continue
                     moveTokensRaw = line.drop(1)
                 }
                 mergedMatch != null -> {
-                    moveNum = mergedMatch.groupValues[1].toIntOrNull() ?: continue
+                    moveNum = mergedMatch.groupValues[1].replace("l", "1").replace("I", "1").toIntOrNull() ?: continue
                     val wTok = OcrToken(mergedMatch.groupValues[2], line.first().box)
                     moveTokensRaw = listOf(wTok) + line.drop(1)
                 }
@@ -330,6 +342,7 @@ class MoveListOcrSync : AutoCloseable {
             }
         }
 
+        lastHealthyOcrMs = SystemClock.elapsedRealtime()
         if (prevTopFen == newTopFen) {
             lastStatusText = "OCR ✓ $lastSan"
             return null
@@ -345,6 +358,7 @@ class MoveListOcrSync : AutoCloseable {
             board = board,
             appliedMoves = appliedMoves,
             allBoardsFromStart = baseBoards.toList(),
+            allMovesUci = baseMoves.toList(),
             moveCountPlies = newPlyCount,
             lastMoveSanHint = lastSan,
             matchedMoveNumbers = matchedRows
