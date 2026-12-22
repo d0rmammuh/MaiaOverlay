@@ -22,6 +22,7 @@ import android.widget.SeekBar
 import android.widget.TextView
 import com.maiaoverlay.chess.Color as ChessColor
 import com.maiaoverlay.data.OverlayPreferences
+import com.maiaoverlay.data.SpeedPreset
 import com.maiaoverlay.engine.AnalysisResult
 import kotlin.math.abs
 
@@ -31,24 +32,30 @@ interface FloatingBubbleCallbacks {
     fun onSwitchTurn()
     fun onForceSyncFen()
     fun onAutoDetectBoard()
+    fun onSpeedPresetSelected(preset: SpeedPreset)
     fun onEloChanged(elo1: Int, elo2: Int)
     fun onArrowVisibilityChanged(
         showMaia1: Boolean,
         showMaia2: Boolean,
         showStockfish: Boolean,
         showEvalBar: Boolean,
-        showThreatArrow: Boolean
+        showThreatArrow: Boolean,
+        showHangingPieces: Boolean,
+        stealthDotMode: Boolean
     )
+    fun onCopyPgn()
+    fun onShowReviewSummary()
     fun onRecalibrate()
     fun onResetGame()
     fun onStopOverlay()
 }
 
 /**
- * Draggable edge-snapping live HUD pill + fully draggable translucent control panel.
- * - Single tap on bubble: opens/closes the draggable control panel
- * - Double tap on bubble: instant Pause / Resume
- * - Drag the top header bar of the expanded panel to reposition it anywhere on screen
+ * Draggable edge-snapping live HUD pill + fully draggable v3.0 control panel featuring:
+ * - Opening book badge & Blunder alert indicator
+ * - Speed preset pills (Auto / Bullet / Blitz / Rapid)
+ * - Stealth Mini-Dot & Hanging Piece toggles
+ * - Game Review & Copy PGN buttons
  */
 class FloatingControlBubble(
     private val context: Context,
@@ -72,10 +79,13 @@ class FloatingControlBubble(
     private var isPaused: Boolean = false
     private var activeTurn: ChessColor = ChessColor.WHITE
     private var lastAnalysis: AnalysisResult = AnalysisResult()
+    private var openingName: String? = null
+    private var blunderAlertActive: Boolean = false
 
     private var pauseBtn: Button? = null
     private var flipBtn: Button? = null
     private var turnBtn: Button? = null
+    private var openingLabel: TextView? = null
     private var elo1Label: TextView? = null
     private var elo2Label: TextView? = null
 
@@ -84,12 +94,14 @@ class FloatingControlBubble(
         prefs: OverlayPreferences,
         paused: Boolean,
         turn: ChessColor,
-        analysis: AnalysisResult = AnalysisResult()
+        analysis: AnalysisResult = AnalysisResult(),
+        opening: String? = null
     ) {
         currentPrefs = prefs
         isPaused = paused
         activeTurn = turn
         lastAnalysis = analysis
+        openingName = opening
         if (isBubbleAttached) {
             refreshUi()
             return
@@ -99,7 +111,7 @@ class FloatingControlBubble(
         val bubble = TextView(context).apply {
             text = formatBubbleText()
             setTextColor(Color.WHITE)
-            textSize = 12.5f
+            textSize = 12f
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             gravity = Gravity.CENTER
             setPadding(dp(12), dp(8), dp(12), dp(8))
@@ -116,23 +128,19 @@ class FloatingControlBubble(
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = screenW - dp(120)
-            y = dp(140)
+            x = screenW - dp(130)
+            y = dp(135)
         }
 
-        var startX = 0
-        var startY = 0
-        var downRawX = 0f
-        var downRawY = 0f
+        var startX = 0; var startY = 0
+        var downRawX = 0f; var downRawY = 0f
         var moved = false
 
         bubble.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    startX = params.x
-                    startY = params.y
-                    downRawX = event.rawX
-                    downRawY = event.rawY
+                    startX = params.x; startY = params.y
+                    downRawX = event.rawX; downRawY = event.rawY
                     moved = false
                     true
                 }
@@ -177,12 +185,16 @@ class FloatingControlBubble(
         prefs: OverlayPreferences,
         paused: Boolean,
         turn: ChessColor,
-        analysis: AnalysisResult = lastAnalysis
+        analysis: AnalysisResult = lastAnalysis,
+        opening: String? = openingName,
+        blunderAlert: Boolean = blunderAlertActive
     ) {
         currentPrefs = prefs
         isPaused = paused
         activeTurn = turn
         lastAnalysis = analysis
+        openingName = opening
+        blunderAlertActive = blunderAlert
         refreshUi()
     }
 
@@ -208,7 +220,7 @@ class FloatingControlBubble(
     private fun openPanel() {
         if (isPanelOpen) return
         val (screenW, screenH) = getScreenDimensions()
-        val panelW = dp(286)
+        val panelW = dp(304)
 
         val params = WindowManager.LayoutParams(
             panelW,
@@ -220,14 +232,14 @@ class FloatingControlBubble(
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = if (savedPanelX >= 0) {
-                savedPanelX.coerceIn(dp(8), (screenW - panelW - dp(8)).coerceAtLeast(dp(8)))
+                savedPanelX.coerceIn(dp(6), (screenW - panelW - dp(6)).coerceAtLeast(dp(6)))
             } else {
-                ((screenW - panelW) / 2).coerceAtLeast(dp(8))
+                ((screenW - panelW) / 2).coerceAtLeast(dp(6))
             }
             y = if (savedPanelY >= 0) {
-                savedPanelY.coerceIn(dp(32), (screenH - dp(240)).coerceAtLeast(dp(32)))
+                savedPanelY.coerceIn(dp(28), (screenH - dp(260)).coerceAtLeast(dp(28)))
             } else {
-                (screenH / 4).coerceAtLeast(dp(48))
+                (screenH / 5).coerceAtLeast(dp(40))
             }
         }
 
@@ -251,6 +263,7 @@ class FloatingControlBubble(
         pauseBtn = null
         flipBtn = null
         turnBtn = null
+        openingLabel = null
         elo1Label = null
         elo2Label = null
         isPanelOpen = false
@@ -260,22 +273,18 @@ class FloatingControlBubble(
     private fun buildControlPanel(params: WindowManager.LayoutParams): LinearLayout {
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(10), dp(14), dp(12))
+            setPadding(dp(12), dp(10), dp(12), dp(12))
             background = GradientDrawable().apply {
-                setColor(Color.argb(240, 15, 23, 42))
+                setColor(Color.argb(242, 15, 23, 42))
                 cornerRadius = dp(18).toFloat()
                 setStroke(dp(1), Color.argb(150, 100, 116, 139))
             }
         }
 
-        // Draggable header bar — user can move the panel anywhere on screen!
-        val header = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(2), 0, dp(6))
-        }
+        // Draggable Header Bar
+        val header = horizontalRow().apply { setPadding(0, dp(2), 0, dp(4)) }
         val title = TextView(context).apply {
-            text = "⋮⋮ MaiaOverlay Controls"
+            text = "⋮⋮ MaiaOverlay v3.0"
             setTextColor(Color.WHITE)
             textSize = 13.5f
             typeface = Typeface.DEFAULT_BOLD
@@ -285,17 +294,13 @@ class FloatingControlBubble(
         header.addView(title)
         header.addView(closeX)
 
-        var dragStartX = 0
-        var dragStartY = 0
-        var touchDownX = 0f
-        var touchDownY = 0f
+        var dragStartX = 0; var dragStartY = 0
+        var touchDownX = 0f; var touchDownY = 0f
         header.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    dragStartX = params.x
-                    dragStartY = params.y
-                    touchDownX = event.rawX
-                    touchDownY = event.rawY
+                    dragStartX = params.x; dragStartY = params.y
+                    touchDownX = event.rawX; touchDownY = event.rawY
                     true
                 }
 
@@ -305,8 +310,7 @@ class FloatingControlBubble(
                         .coerceIn(dp(4), (sw - params.width - dp(4)).coerceAtLeast(dp(4)))
                     params.y = (dragStartY + (event.rawY - touchDownY).toInt())
                         .coerceIn(dp(24), (sh - dp(120)).coerceAtLeast(dp(24)))
-                    savedPanelX = params.x
-                    savedPanelY = params.y
+                    savedPanelX = params.x; savedPanelY = params.y
                     try {
                         windowManager.updateViewLayout(root, params)
                     } catch (_: Exception) {
@@ -317,13 +321,39 @@ class FloatingControlBubble(
                 else -> false
             }
         }
-
         root.addView(header)
-        root.addView(vSpacer(dp(4)))
 
-        // Row 1: Pause/Resume & Auto-Detect Board
+        // Opening Book Badge
+        val opLabel = TextView(context).apply {
+            text = openingName ?: "Opening: Starting / Unknown"
+            setTextColor(Color.parseColor("#38BDF8"))
+            textSize = 11f
+            setPadding(0, 0, 0, dp(6))
+        }
+        openingLabel = opLabel
+        root.addView(opLabel)
+
+        // Speed Preset Pills: Auto / Bullet / Blitz / Rapid
+        val speedRow = horizontalRow()
+        SpeedPreset.entries.forEachIndexed { idx, preset ->
+            val selected = currentPrefs.speedPreset == preset
+            val btn = miniButton(
+                preset.shortLabel,
+                if (selected) Color.parseColor("#0EA5E9") else Color.parseColor("#1E293B")
+            ) {
+                callbacks.onSpeedPresetSelected(preset)
+                closePanel()
+                openPanel()
+            }
+            speedRow.addView(btn, weightParams())
+            if (idx < SpeedPreset.entries.lastIndex) speedRow.addView(hSpacer(dp(4)))
+        }
+        root.addView(speedRow)
+        root.addView(vSpacer(dp(6)))
+
+        // Row 1: Pause/Resume & Auto-Detect
         val row1 = horizontalRow()
-        val pBtn = miniButton(if (isPaused) "Resume" else "Pause", Color.parseColor("#0EA5E9")) {
+        val pBtn = miniButton(if (isPaused) "Resume" else "Pause", Color.parseColor("#0284C7")) {
             callbacks.onTogglePause()
         }
         pauseBtn = pBtn
@@ -332,12 +362,12 @@ class FloatingControlBubble(
             callbacks.onAutoDetectBoard()
         }
         row1.addView(pBtn, weightParams())
-        row1.addView(hSpacer(dp(6)))
+        row1.addView(hSpacer(dp(5)))
         row1.addView(autoBtn, weightParams())
         root.addView(row1)
-        root.addView(vSpacer(dp(6)))
+        root.addView(vSpacer(dp(5)))
 
-        // Row 2: Flip Board, Switch Turn & Force Sync FEN
+        // Row 2: Flip, Turn, Sync FEN
         val row2 = horizontalRow()
         val fBtn = miniButton(if (currentPrefs.isBoardFlipped) "Flip: B" else "Flip: W", Color.parseColor("#475569")) {
             callbacks.onFlipBoard()
@@ -351,18 +381,18 @@ class FloatingControlBubble(
             callbacks.onForceSyncFen()
         }
         row2.addView(fBtn, weightParams())
-        row2.addView(hSpacer(dp(5)))
+        row2.addView(hSpacer(dp(4)))
         row2.addView(tBtn, weightParams())
-        row2.addView(hSpacer(dp(5)))
+        row2.addView(hSpacer(dp(4)))
         row2.addView(syncBtn, weightParams())
         root.addView(row2)
-        root.addView(vSpacer(dp(8)))
+        root.addView(vSpacer(dp(6)))
 
-        // Maia ELO 1 slider
+        // Maia ELO Sliders
         val e1Label = TextView(context).apply {
             text = "Maia ELO 1 (Green): ${currentPrefs.maiaElo1}"
             setTextColor(ArrowOverlayView.COLOR_MAIA_1)
-            textSize = 12f
+            textSize = 11.5f
             typeface = Typeface.DEFAULT_BOLD
         }
         elo1Label = e1Label
@@ -383,11 +413,10 @@ class FloatingControlBubble(
         root.addView(e1Label)
         root.addView(e1Seek)
 
-        // Maia ELO 2 slider
         val e2Label = TextView(context).apply {
             text = "Maia ELO 2 (Orange): ${currentPrefs.maiaElo2}"
             setTextColor(ArrowOverlayView.COLOR_MAIA_2)
-            textSize = 12f
+            textSize = 11.5f
             typeface = Typeface.DEFAULT_BOLD
         }
         elo2Label = e2Label
@@ -407,14 +436,15 @@ class FloatingControlBubble(
         }
         root.addView(e2Label)
         root.addView(e2Seek)
-        root.addView(vSpacer(dp(4)))
 
-        // Visibility checkboxes (M1, M2, SF + Eval Bar, Threat)
+        // Visibility checkboxes
         val cbMaia1 = styledCheckbox("M1", currentPrefs.showMaia1, ArrowOverlayView.COLOR_MAIA_1)
         val cbMaia2 = styledCheckbox("M2", currentPrefs.showMaia2, ArrowOverlayView.COLOR_MAIA_2)
         val cbSf = styledCheckbox("SF", currentPrefs.showStockfish, ArrowOverlayView.COLOR_STOCKFISH)
         val cbEval = styledCheckbox("Eval", currentPrefs.showEvalBar, Color.parseColor("#E2E8F0"))
         val cbThreat = styledCheckbox("Threat", currentPrefs.showThreatArrow, Color.parseColor("#EF4444"))
+        val cbHang = styledCheckbox("Hang", currentPrefs.showHangingPieces, Color.parseColor("#F59E0B"))
+        val cbDot = styledCheckbox("Dots", currentPrefs.stealthDotMode, Color.parseColor("#A78BFA"))
 
         val onToggleChange = { _: View ->
             callbacks.onArrowVisibilityChanged(
@@ -422,46 +452,55 @@ class FloatingControlBubble(
                 cbMaia2.isChecked,
                 cbSf.isChecked,
                 cbEval.isChecked,
-                cbThreat.isChecked
+                cbThreat.isChecked,
+                cbHang.isChecked,
+                cbDot.isChecked
             )
         }
-        cbMaia1.setOnClickListener(onToggleChange)
-        cbMaia2.setOnClickListener(onToggleChange)
-        cbSf.setOnClickListener(onToggleChange)
-        cbEval.setOnClickListener(onToggleChange)
-        cbThreat.setOnClickListener(onToggleChange)
+        listOf(cbMaia1, cbMaia2, cbSf, cbEval, cbThreat, cbHang, cbDot).forEach {
+            it.setOnClickListener(onToggleChange)
+        }
 
-        val toggleRow1 = horizontalRow().apply {
+        root.addView(horizontalRow().apply {
             addView(cbMaia1, weightParams())
             addView(cbMaia2, weightParams())
             addView(cbSf, weightParams())
-        }
-        val toggleRow2 = horizontalRow().apply {
             addView(cbEval, weightParams())
+        })
+        root.addView(horizontalRow().apply {
             addView(cbThreat, weightParams())
-        }
-        root.addView(toggleRow1)
-        root.addView(toggleRow2)
-        root.addView(vSpacer(dp(6)))
+            addView(cbHang, weightParams())
+            addView(cbDot, weightParams())
+        })
+        root.addView(vSpacer(dp(5)))
 
-        // Row 3: Calibrate, Reset, Stop
+        // Game Review & Copy PGN row
+        val reviewRow = horizontalRow()
+        reviewRow.addView(
+            miniButton("Review %", Color.parseColor("#0F766E")) { callbacks.onShowReviewSummary() },
+            weightParams()
+        )
+        reviewRow.addView(hSpacer(dp(5)))
+        reviewRow.addView(
+            miniButton("Copy PGN", Color.parseColor("#4338CA")) { callbacks.onCopyPgn() },
+            weightParams()
+        )
+        root.addView(reviewRow)
+        root.addView(vSpacer(dp(5)))
+
+        // Footer: Calibrate, Reset, Stop
         val row3 = horizontalRow()
-        val calBtn = miniButton("Calibrate", Color.parseColor("#334155")) {
-            closePanel()
-            callbacks.onRecalibrate()
-        }
-        val resetBtn = miniButton("Reset", Color.parseColor("#334155")) {
+        row3.addView(miniButton("Calibrate", Color.parseColor("#334155")) {
+            closePanel(); callbacks.onRecalibrate()
+        }, weightParams())
+        row3.addView(hSpacer(dp(5)))
+        row3.addView(miniButton("Reset", Color.parseColor("#334155")) {
             callbacks.onResetGame()
-        }
-        val stopBtn = miniButton("Stop", Color.parseColor("#DC2626")) {
-            closePanel()
-            callbacks.onStopOverlay()
-        }
-        row3.addView(calBtn, weightParams())
-        row3.addView(hSpacer(dp(6)))
-        row3.addView(resetBtn, weightParams())
-        row3.addView(hSpacer(dp(6)))
-        row3.addView(stopBtn, weightParams())
+        }, weightParams())
+        row3.addView(hSpacer(dp(5)))
+        row3.addView(miniButton("Stop", Color.parseColor("#DC2626")) {
+            closePanel(); callbacks.onStopOverlay()
+        }, weightParams())
         root.addView(row3)
 
         return root
@@ -474,6 +513,7 @@ class FloatingControlBubble(
             pauseBtn?.text = if (isPaused) "Resume" else "Pause"
             flipBtn?.text = if (currentPrefs.isBoardFlipped) "Flip: B" else "Flip: W"
             turnBtn?.text = "Turn: ${if (activeTurn == ChessColor.WHITE) "W" else "B"}"
+            openingLabel?.text = openingName ?: "Opening: Starting / Unknown"
             elo1Label?.text = "Maia ELO 1 (Green): ${currentPrefs.maiaElo1}"
             elo2Label?.text = "Maia ELO 2 (Orange): ${currentPrefs.maiaElo2}"
         }
@@ -481,6 +521,7 @@ class FloatingControlBubble(
 
     private fun formatBubbleText(): String {
         if (isPaused) return "⏸ PAUSED"
+        if (blunderAlertActive) return "⚠ BLUNDER!"
         val modeIcon = if (lastAnalysis.usedCloud) "☁" else "⚡"
         val turnChar = if (activeTurn == ChessColor.WHITE) "W" else "B"
         val evalTag = lastAnalysis.stockfish?.tagText ?: lastAnalysis.maia1?.tagText
@@ -488,25 +529,23 @@ class FloatingControlBubble(
     }
 
     private fun createBubbleBackground(paused: Boolean): GradientDrawable {
+        val stroke = when {
+            paused -> Color.parseColor("#94A3B8")
+            blunderAlertActive -> Color.parseColor("#EF4444")
+            lastAnalysis.usedCloud -> Color.parseColor("#38BDF8")
+            else -> ArrowOverlayView.COLOR_MAIA_1
+        }
         return GradientDrawable().apply {
             setColor(if (paused) Color.argb(225, 71, 85, 105) else Color.argb(232, 15, 23, 42))
             cornerRadius = dp(24).toFloat()
-            setStroke(
-                dp(2),
-                if (paused) Color.parseColor("#94A3B8")
-                else if (lastAnalysis.usedCloud) Color.parseColor("#38BDF8")
-                else ArrowOverlayView.COLOR_MAIA_1
-            )
+            setStroke(dp(2), stroke)
         }
     }
 
     private fun snapBubbleToEdge(view: View, params: WindowManager.LayoutParams) {
         val (screenW, _) = getScreenDimensions()
-        val targetX = if (params.x + view.width / 2 < screenW / 2) {
-            dp(8)
-        } else {
-            (screenW - view.width - dp(8)).coerceAtLeast(dp(8))
-        }
+        val targetX = if (params.x + view.width / 2 < screenW / 2) dp(8)
+        else (screenW - view.width - dp(8)).coerceAtLeast(dp(8))
         ValueAnimator.ofInt(params.x, targetX).apply {
             duration = 180L
             interpolator = DecelerateInterpolator()
@@ -522,32 +561,29 @@ class FloatingControlBubble(
         }
     }
 
-    private fun styledCheckbox(label: String, checked: Boolean, textColor: Int): CheckBox {
-        return CheckBox(context).apply {
+    private fun styledCheckbox(label: String, checked: Boolean, textColor: Int): CheckBox =
+        CheckBox(context).apply {
             text = label
             isChecked = checked
             setTextColor(textColor)
-            textSize = 11.5f
+            textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
         }
-    }
 
-    private fun miniButton(label: String, bgColor: Int, onClick: () -> Unit): Button {
-        return Button(context).apply {
+    private fun miniButton(label: String, bgColor: Int, onClick: () -> Unit): Button =
+        Button(context).apply {
             text = label
             setTextColor(Color.WHITE)
-            textSize = 11.5f
+            textSize = 11f
             isAllCaps = false
-            setPadding(dp(8), dp(6), dp(8), dp(6))
-            minHeight = 0
-            minimumHeight = 0
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            minHeight = 0; minimumHeight = 0
             background = GradientDrawable().apply {
                 setColor(bgColor)
                 cornerRadius = dp(10).toFloat()
             }
             setOnClickListener { onClick() }
         }
-    }
 
     private fun horizontalRow(): LinearLayout = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL

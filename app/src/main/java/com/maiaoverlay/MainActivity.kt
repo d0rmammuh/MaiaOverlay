@@ -72,6 +72,7 @@ import com.maiaoverlay.assets.ModelType
 import com.maiaoverlay.data.EngineMode
 import com.maiaoverlay.data.OverlayPreferences
 import com.maiaoverlay.data.PreferencesRepository
+import com.maiaoverlay.data.SpeedPreset
 import com.maiaoverlay.service.OverlayForegroundService
 import kotlinx.coroutines.launch
 
@@ -275,9 +276,9 @@ private fun MainDashboardScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text("MaiaOverlay v2.0", fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                        Text("MaiaOverlay v3.0", fontWeight = FontWeight.Bold, fontSize = 20.sp)
                         Text(
-                            "Hybrid Cloud + Offline Chess Overlay Analyzer",
+                            "Clean-Baseline Vision • Hybrid Cloud + Offline Analyzer",
                             fontSize = 12.sp,
                             color = Color(0xFF94A3B8)
                         )
@@ -366,7 +367,39 @@ private fun MainDashboardScreen(
                 )
             }
 
-            // 4. Model & Vision Assets Card
+            // 4. Game Speed Preset (Auto Bullet / Blitz / Rapid)
+            SectionCard("Game Speed Mode") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SpeedPreset.entries.forEach { preset ->
+                        FilterChip(
+                            selected = prefs.speedPreset == preset,
+                            onClick = { onSavePrefs { it.setSpeedPreset(preset) } },
+                            label = {
+                                Text(
+                                    text = preset.shortLabel,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = when (prefs.speedPreset) {
+                        SpeedPreset.AUTO -> "Auto detects game pace from move speed and switches between Bullet, Blitz, and Rapid timing."
+                        SpeedPreset.BULLET -> "Bullet (1–2m): 150ms polling, ultra-fast engine response for instant lines."
+                        SpeedPreset.BLITZ -> "Blitz (3–5m): 220ms polling, balanced speed and tactical depth."
+                        SpeedPreset.RAPID -> "Rapid (10m+): 380ms polling, deeper Stockfish search for accuracy."
+                    },
+                    fontSize = 12.sp,
+                    color = Color(0xFF94A3B8)
+                )
+            }
+
+            // 5. Model & Vision Assets Card
             SectionCard("Models, Vision & Engines") {
                 AssetStatusRow(
                     entry = maiaStatus,
@@ -380,7 +413,7 @@ private fun MainDashboardScreen(
                         note = if (classifierStatus.isPresent) {
                             classifierStatus.note
                         } else {
-                            "Built-in Zero-Model Vision ACTIVE (optional .onnx override)"
+                            "Built-in Clean-Baseline Zero-Model Vision ACTIVE (no .onnx needed)"
                         }
                     ),
                     accent = Color(0xFFF97316),
@@ -449,7 +482,7 @@ private fun MainDashboardScreen(
                 }
             }
 
-            // 5. Engine Configuration Card
+            // 6. Engine Configuration Card
             SectionCard("Engine Configuration") {
                 EloSliderRow(
                     label = "Maia-3 ELO 1 (Green Arrow)",
@@ -528,8 +561,8 @@ private fun MainDashboardScreen(
                 }
             }
 
-            // 6. Overlay & Visuals Card
-            SectionCard("Overlay & Visuals") {
+            // 7. Overlay & Visuals Card
+            SectionCard("Overlay & Tactical Visuals") {
                 Text(
                     "Capture Polling Interval: ${prefs.pollingIntervalMs} ms",
                     fontSize = 13.sp,
@@ -538,10 +571,10 @@ private fun MainDashboardScreen(
                 Slider(
                     value = prefs.pollingIntervalMs.toFloat(),
                     onValueChange = { v ->
-                        val snapped = ((v / 50f).toInt() * 50).coerceIn(200, 1200)
+                        val snapped = ((v / 30f).toInt() * 30).coerceIn(120, 1200)
                         scope.launch { onSavePrefs { it.setPollingIntervalMs(snapped) } }
                     },
-                    valueRange = 200f..1200f
+                    valueRange = 120f..1200f
                 )
 
                 Text(
@@ -569,6 +602,15 @@ private fun MainDashboardScreen(
                 }
                 ToggleRow("Show Opponent Threat Arrow (Red Dashed)", prefs.showThreatArrow) { checked ->
                     onSavePrefs { it.setArrowVisibility(showThreatArrow = checked) }
+                }
+                ToggleRow("Highlight Hanging / Unprotected Pieces", prefs.showHangingPieces) { checked ->
+                    onSavePrefs { it.setArrowVisibility(showHangingPieces = checked) }
+                }
+                ToggleRow("Stealth Mini-Dot Mode (Hide Arrows)", prefs.stealthDotMode) { checked ->
+                    onSavePrefs { it.setArrowVisibility(stealthDotMode = checked) }
+                }
+                ToggleRow("Blunder Guard Haptic Vibration", prefs.blunderVibrationEnabled) { checked ->
+                    onSavePrefs { it.setArrowVisibility(blunderVibrationEnabled = checked) }
                 }
                 ToggleRow("Show Probability / Eval Tags", prefs.showEvalTags) { checked ->
                     onSavePrefs { it.setArrowVisibility(showEvalTags = checked) }

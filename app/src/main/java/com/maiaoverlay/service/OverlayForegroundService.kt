@@ -5,6 +5,8 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -13,15 +15,23 @@ import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.util.Log
+import android.view.View
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.maiaoverlay.MainActivity
 import com.maiaoverlay.R
 import com.maiaoverlay.assets.ModelManager
 import com.maiaoverlay.capture.ScreenCaptureManager
+import com.maiaoverlay.chess.GameReviewTracker
+import com.maiaoverlay.chess.OpeningBook
+import com.maiaoverlay.chess.TacticalScanner
 import com.maiaoverlay.data.OverlayPreferences
 import com.maiaoverlay.data.PreferencesRepository
+import com.maiaoverlay.data.SpeedPreset
 import com.maiaoverlay.engine.AnalysisResult
 import com.maiaoverlay.engine.EngineCoordinator
 import com.maiaoverlay.overlay.ArrowOverlayView
@@ -47,11 +57,12 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Foreground service (`foregroundServiceType="mediaProjection"`) orchestrating:
- * - Stabilized Hybrid Vision (ZeroModel occupancy tracker with overlay-arrow exclusion + optional ONNX)
- * - 2-stage Auto-Detect Board + Portrait/Landscape automatic rotation recovery
- * - Hybrid Cloud + Offline EngineCoordinator (Maia-3 + Cloud/Local Stockfish)
- * - Smooth Animated ArrowOverlayView + Draggable FloatingControlBubble
+ * MaiaOverlay v3.0 Foreground Service orchestrating:
+ * - Zero-contamination clean baseline captures (hides arrowOverlay for 1 frame before learning)
+ * - Arrow-masked ZeroModelVisionTracker + optional ONNX classifier
+ * - Auto-adaptive Bullet / Blitz / Rapid speed pacing
+ * - Offline ECO Opening Book, Blunder Guard + Haptic Vibration, Tactical Hanging Piece scanner
+ * - Live Game Review, Accuracy % & PGN Export
  */
 class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
 
@@ -62,6 +73,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
     private lateinit var pieceClassifier: OnnxPieceClassifier
     private lateinit var zeroModelVision: ZeroModelVisionTracker
     private lateinit var boardTracker: BoardStateTracker
+    private lateinit var gameReview: GameReviewTracker
     private lateinit var engineCoordinator: EngineCoordinator
     private lateinit var captureManager: ScreenCaptureManager
 
@@ -76,6 +88,11 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
 
     @Volatile
     private var lastCroppedFrameCopy: Bitmap? = null
+    private var lastMoveTimestampMs: Long = 0L
+    private var lastMovedByColor = com.maiaoverlay.chess.Color.WHITE
+    private var pendingBlunderCheck = false
+    private var blunderAlertClearJob: kotlinx.coroutines.Job? = null
+    private var blunderAlertActive = false
 
     override fun onCreate() {
         super.onCreate()
@@ -84,6 +101,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
         pieceClassifier = OnnxPieceClassifier()
         zeroModelVision = ZeroModelVisionTracker()
         boardTracker = BoardStateTracker()
+        gameReview = GameReviewTracker()
         engineCoordinator = EngineCoordinator(applicationContext, modelManager, serviceScope)
 
         arrowOverlay = ArrowOverlayView(this)
@@ -114,16 +132,12 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
 
             ACTION_START -> {
                 promoteToForeground(paused = false)
-
                 val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Int.MIN_VALUE)
                 val dataIntent = extractProjectionData(intent)
-
                 if (resultCode == Int.MIN_VALUE || dataIntent == null) {
-                    Log.e(TAG, "Missing MediaProjection resultCode or data Intent")
                     stopOverlayService()
                     return START_NOT_STICKY
                 }
-
                 startPipeline(resultCode, dataIntent)
                 return START_STICKY
             }
@@ -138,19 +152,15 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         if (!_isRunning.value) return
-
         serviceScope.launch {
             delay(250L)
             val rotated = captureManager.handleOrientationChange()
             if (rotated && !isCalibrating.get()) {
-                arrowOverlay.visibility = android.view.View.INVISIBLE
-                delay(120L)
-                val detected = detectBoardOnScreen()
-                arrowOverlay.visibility = android.view.View.VISIBLE
+                val detected = captureAndAutoDetectClean()
                 if (detected != null) {
                     prefsRepo.saveBoardCalibration(detected, currentPrefs.isBoardFlipped)
                     captureManager.updateBoardRect(detected)
-                    zeroModelVision.reset()
+                    captureCleanBaselineAndAnalyze()
                     showToast("Board auto-aligned after rotation")
                 }
             }
@@ -160,13 +170,15 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
     private fun startPipeline(resultCode: Int, dataIntent: Intent) {
         serviceScope.launch {
             currentPrefs = prefsRepo.preferencesFlow.first()
+            applySpeedPresetToPipeline(currentPrefs.speedPreset)
 
             arrowOverlay.attach()
             controlBubble.attach(
                 prefs = currentPrefs,
                 paused = isPaused.get(),
                 turn = boardTracker.getCurrentBoard().sideToMove,
-                analysis = engineCoordinator.analysisResult.value
+                analysis = engineCoordinator.analysisResult.value,
+                opening = OpeningBook.lookup(gameReview.getUciMoves())
             )
 
             val classifierReady = withContext(Dispatchers.IO) {
@@ -174,10 +186,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
                 modelManager.getPieceClassifierFile()?.let { pieceClassifier.loadModel(it) } ?: false
             }
             val (maiaReady, sfReady) = engineCoordinator.initializeEngines()
-            Log.i(
-                TAG,
-                "Pipeline v2.1 ready: onnxClassifier=$classifierReady, maia3=$maiaReady, localSf=$sfReady"
-            )
+            Log.i(TAG, "v3.0 ready: onnx=$classifierReady, maia3=$maiaReady, sf=$sfReady")
 
             val started = captureManager.startCapture(
                 resultCode = resultCode,
@@ -196,11 +205,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
             if (!currentPrefs.isCalibrated) {
                 openCalibrationOverlay()
             } else {
-                engineCoordinator.analyzePosition(
-                    board = boardTracker.getCurrentBoard(),
-                    history = boardTracker.getRecentHistory(),
-                    prefs = currentPrefs
-                )
+                captureCleanBaselineAndAnalyze()
             }
         }
     }
@@ -212,18 +217,20 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
                     prefs.maiaElo2 != currentPrefs.maiaElo2 ||
                     prefs.engineMode != currentPrefs.engineMode
                 val intervalChanged = prefs.pollingIntervalMs != currentPrefs.pollingIntervalMs
+                val speedChanged = prefs.speedPreset != currentPrefs.speedPreset
                 currentPrefs = prefs
 
-                if (intervalChanged) {
-                    captureManager.updatePollingInterval(prefs.pollingIntervalMs.toLong())
-                }
+                if (speedChanged) applySpeedPresetToPipeline(prefs.speedPreset)
+                if (intervalChanged) captureManager.updatePollingInterval(prefs.pollingIntervalMs.toLong())
 
                 renderArrowOverlay()
                 controlBubble.updateState(
                     prefs = prefs,
                     paused = isPaused.get(),
                     turn = boardTracker.getCurrentBoard().sideToMove,
-                    analysis = engineCoordinator.analysisResult.value
+                    analysis = engineCoordinator.analysisResult.value,
+                    opening = OpeningBook.lookup(gameReview.getUciMoves()),
+                    blunderAlert = blunderAlertActive
                 )
 
                 if (reanalyzeNeeded && _isRunning.value && !isPaused.get()) {
@@ -238,28 +245,74 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
 
         serviceScope.launch {
             engineCoordinator.analysisResult.collect { result ->
-                updateIgnoredArrowSquares(result)
+                // Blunder Guard check once Stockfish evaluation arrives
+                val cp = result.evalWhiteCp
+                if (pendingBlunderCheck && cp != null && !result.isAnalyzing) {
+                    pendingBlunderCheck = false
+                    val isBlunder = gameReview.recordEvalAfterMove(cp, lastMovedByColor)
+                    if (isBlunder && currentPrefs.blunderVibrationEnabled) {
+                        triggerBlunderAlert()
+                    }
+                }
+
                 renderArrowOverlay()
                 controlBubble.updateState(
                     prefs = currentPrefs,
                     paused = isPaused.get(),
                     turn = boardTracker.getCurrentBoard().sideToMove,
-                    analysis = result
+                    analysis = result,
+                    opening = OpeningBook.lookup(gameReview.getUciMoves()),
+                    blunderAlert = blunderAlertActive
                 )
             }
         }
     }
 
     /**
-     * Excludes squares currently covered by our own drawn arrows from false occupancy flips.
+     * CRITICAL FIX for frozen-after-move-1 bug:
+     * Temporarily hides arrowOverlay for 1 frame (~70ms) so the reference baseline
+     * stored inside ZeroModelVisionTracker NEVER contains our own drawn arrows!
      */
-    private fun updateIgnoredArrowSquares(result: AnalysisResult) {
-        val ignored = HashSet<Int>(8)
-        result.maia1?.move?.let { ignored.add(it.from.index); ignored.add(it.to.index) }
-        result.maia2?.move?.let { ignored.add(it.from.index); ignored.add(it.to.index) }
-        result.stockfish?.move?.let { ignored.add(it.from.index); ignored.add(it.to.index) }
-        result.threatMove?.let { ignored.add(it.from.index); ignored.add(it.to.index) }
-        zeroModelVision.setIgnoredOverlaySquares(ignored)
+    private fun captureCleanBaselineAndAnalyze() {
+        serviceScope.launch {
+            arrowOverlay.visibility = View.INVISIBLE
+            delay(80L)
+            val cleanFull = captureManager.captureFullScreenBitmap()
+            arrowOverlay.visibility = View.VISIBLE
+
+            if (cleanFull != null) {
+                try {
+                    val r = currentPrefs.boardRect()
+                    val cl = r.left.coerceIn(0, cleanFull.width - 1)
+                    val ct = r.top.coerceIn(0, cleanFull.height - 1)
+                    val cw = r.width().coerceAtLeast(32).coerceAtMost(cleanFull.width - cl)
+                    val ch = r.height().coerceAtLeast(32).coerceAtMost(cleanFull.height - ct)
+                    val cleanCrop = Bitmap.createBitmap(cleanFull, cl, ct, cw, ch)
+                    try {
+                        zeroModelVision.learnTemplates(
+                            cleanCrop,
+                            boardTracker.getCurrentBoard(),
+                            currentPrefs.isBoardFlipped
+                        )
+                        val prev = lastCroppedFrameCopy
+                        lastCroppedFrameCopy = cleanCrop.copy(Bitmap.Config.ARGB_8888, false)
+                        prev?.let { if (!it.isRecycled) it.recycle() }
+                    } finally {
+                        cleanCrop.recycle()
+                    }
+                } finally {
+                    cleanFull.recycle()
+                }
+            }
+
+            if (!isPaused.get()) {
+                engineCoordinator.analyzePosition(
+                    board = boardTracker.getCurrentBoard(),
+                    history = boardTracker.getRecentHistory(),
+                    prefs = currentPrefs
+                )
+            }
+        }
     }
 
     private suspend fun handleStableBoardFrame(croppedBoard: Bitmap) {
@@ -288,61 +341,116 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
 
             when (update) {
                 is BoardUpdateResult.Transitioned -> {
-                    Log.d(TAG, "Confirmed legal move: ${update.appliedMoves.joinToString { it.toUci() }}")
-                    controlBubble.updateState(currentPrefs, isPaused.get(), update.board.sideToMove)
+                    val now = SystemClock.elapsedRealtime()
+                    if (currentPrefs.speedPreset == SpeedPreset.AUTO && lastMoveTimestampMs > 0L) {
+                        val delta = now - lastMoveTimestampMs
+                        val adaptiveInterval = when {
+                            delta < 2500L -> SpeedPreset.BULLET.pollingMs
+                            delta < 6500L -> SpeedPreset.BLITZ.pollingMs
+                            else -> SpeedPreset.RAPID.pollingMs
+                        }
+                        captureManager.updatePollingInterval(adaptiveInterval.toLong())
+                        zeroModelVision.setConfirmFrames(if (delta < 4000L) 1 else 2)
+                    }
+                    lastMoveTimestampMs = now
+
+                    lastMovedByColor = update.board.sideToMove.opposite()
+                    pendingBlunderCheck = true
+                    update.appliedMoves.forEach { gameReview.recordMove(it.toUci()) }
+
+                    controlBubble.updateState(
+                        prefs = currentPrefs,
+                        paused = isPaused.get(),
+                        turn = update.board.sideToMove,
+                        opening = OpeningBook.lookup(gameReview.getUciMoves())
+                    )
                     engineCoordinator.analyzePosition(update.board, update.history, currentPrefs)
                 }
 
                 is BoardUpdateResult.ResetToStart -> {
-                    zeroModelVision.learnTemplates(croppedBoard, update.board, currentPrefs.isBoardFlipped)
-                    controlBubble.updateState(currentPrefs, isPaused.get(), update.board.sideToMove)
-                    engineCoordinator.analyzePosition(update.board, update.history, currentPrefs)
+                    gameReview.reset()
+                    lastMoveTimestampMs = 0L
+                    captureCleanBaselineAndAnalyze()
                 }
 
                 is BoardUpdateResult.ForceSynced -> {
-                    zeroModelVision.learnTemplates(croppedBoard, update.board, currentPrefs.isBoardFlipped)
                     controlBubble.updateState(currentPrefs, isPaused.get(), update.board.sideToMove)
                     engineCoordinator.analyzePosition(update.board, update.history, currentPrefs)
                 }
 
                 BoardUpdateResult.Unchanged -> Unit
-                is BoardUpdateResult.RejectedNoise -> {
-                    Log.v(TAG, "Rejected noisy frame: ${update.reason}")
-                }
+                is BoardUpdateResult.RejectedNoise -> Unit
             }
         } finally {
-            if (!croppedBoard.isRecycled) {
-                croppedBoard.recycle()
-            }
+            if (!croppedBoard.isRecycled) croppedBoard.recycle()
         }
     }
 
-    private suspend fun detectBoardOnScreen(): Rect? = withContext(Dispatchers.Default) {
-        val full = captureManager.captureFullScreenBitmap() ?: return@withContext null
+    private fun applySpeedPresetToPipeline(preset: SpeedPreset) {
+        captureManager.updatePollingInterval(preset.pollingMs.toLong())
+        zeroModelVision.setConfirmFrames(if (preset == SpeedPreset.RAPID) 2 else 1)
+    }
+
+    private fun triggerBlunderAlert() {
+        blunderAlertActive = true
         try {
-            BoardAutoDetector.detectBoardRect(full)
-        } finally {
-            if (!full.isRecycled) full.recycle()
+            val vibrator = getSystemService(Vibrator::class.java)
+            vibrator?.vibrate(VibrationEffect.createOneShot(90L, VibrationEffect.DEFAULT_AMPLITUDE))
+        } catch (_: Exception) {
         }
+        blunderAlertClearJob?.cancel()
+        blunderAlertClearJob = serviceScope.launch {
+            delay(2200L)
+            blunderAlertActive = false
+            controlBubble.updateState(
+                prefs = currentPrefs,
+                paused = isPaused.get(),
+                turn = boardTracker.getCurrentBoard().sideToMove,
+                blunderAlert = false
+            )
+        }
+    }
+
+    private suspend fun captureAndAutoDetectClean(): Rect? {
+        arrowOverlay.visibility = View.INVISIBLE
+        delay(120L)
+        val detected = withContext(Dispatchers.Default) {
+            val full = captureManager.captureFullScreenBitmap() ?: return@withContext null
+            try {
+                BoardAutoDetector.detectBoardRect(full)
+            } finally {
+                if (!full.isRecycled) full.recycle()
+            }
+        }
+        arrowOverlay.visibility = View.VISIBLE
+        return detected
     }
 
     private fun runAutoDetectForCalibration(onResult: (Rect?) -> Unit) {
         serviceScope.launch {
             calibrationOverlay.setVisibleForCapture(false)
-            delay(180L)
-            val detected = detectBoardOnScreen()
-            calibrationOverlay.setVisibleForCapture(true)
-            if (detected != null) {
-                showToast("Board snapped! Adjust if needed & tap Lock")
-            } else {
-                showToast("Board not found — drag corners manually")
+            delay(160L)
+            val detected = withContext(Dispatchers.Default) {
+                val full = captureManager.captureFullScreenBitmap() ?: return@withContext null
+                try {
+                    BoardAutoDetector.detectBoardRect(full)
+                } finally {
+                    if (!full.isRecycled) full.recycle()
+                }
             }
+            calibrationOverlay.setVisibleForCapture(true)
+            showToast(if (detected != null) "Board snapped! Tap Lock" else "Board not found — drag corners")
             onResult(detected)
         }
     }
 
     private fun renderArrowOverlay() {
         val prefs = currentPrefs
+        val hanging = if (prefs.showHangingPieces && !isPaused.get()) {
+            TacticalScanner.findHangingOpponentSquares(boardTracker.getCurrentBoard())
+        } else {
+            emptySet()
+        }
         arrowOverlay.updateState(
             boardRect = prefs.boardRect(),
             isFlipped = prefs.isBoardFlipped,
@@ -353,6 +461,9 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
             showEvalTags = prefs.showEvalTags,
             showEvalBar = prefs.showEvalBar && !isPaused.get(),
             showThreatArrow = prefs.showThreatArrow && !isPaused.get(),
+            showHangingPieces = prefs.showHangingPieces && !isPaused.get(),
+            stealthDotMode = prefs.stealthDotMode,
+            hangingSquares = hanging,
             analysisResult = engineCoordinator.analysisResult.value
         )
     }
@@ -371,14 +482,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
             prefsRepo.saveBoardCalibration(rect, flipped)
             captureManager.updateBoardRect(rect)
             captureManager.setPaused(isPaused.get())
-            if (!isPaused.get()) {
-                captureManager.requestImmediateFrame()
-                engineCoordinator.analyzePosition(
-                    board = boardTracker.getCurrentBoard(),
-                    history = boardTracker.getRecentHistory(),
-                    prefs = currentPrefs
-                )
-            }
+            captureCleanBaselineAndAnalyze()
         }
     }
 
@@ -393,11 +497,8 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
         val nextPaused = !isPaused.get()
         isPaused.set(nextPaused)
         captureManager.setPaused(nextPaused)
-        if (nextPaused) {
-            engineCoordinator.clearAnalysis()
-        } else {
-            captureManager.requestImmediateFrame()
-        }
+        if (nextPaused) engineCoordinator.clearAnalysis()
+        else captureCleanBaselineAndAnalyze()
         promoteToForeground(paused = nextPaused)
         controlBubble.updateState(currentPrefs, nextPaused, boardTracker.getCurrentBoard().sideToMove)
         renderArrowOverlay()
@@ -405,35 +506,33 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
 
     override fun onAutoDetectBoard() {
         serviceScope.launch {
-            arrowOverlay.visibility = android.view.View.INVISIBLE
-            delay(160L)
-            val detected = detectBoardOnScreen()
-            arrowOverlay.visibility = android.view.View.VISIBLE
-
+            val detected = captureAndAutoDetectClean()
             if (detected != null) {
                 zeroModelVision.reset()
                 prefsRepo.saveBoardCalibration(detected, currentPrefs.isBoardFlipped)
                 captureManager.updateBoardRect(detected)
                 showToast("Board auto-detected & locked!")
-                engineCoordinator.analyzePosition(
-                    board = boardTracker.getCurrentBoard(),
-                    history = boardTracker.getRecentHistory(),
-                    prefs = currentPrefs
-                )
+                captureCleanBaselineAndAnalyze()
             } else {
-                showToast("Auto-detect couldn't find board — opening manual grid")
+                showToast("Auto-detect missed — opening manual grid")
                 openCalibrationOverlay()
             }
         }
     }
 
+    override fun onSpeedPresetSelected(preset: SpeedPreset) {
+        serviceScope.launch {
+            prefsRepo.setSpeedPreset(preset)
+            applySpeedPresetToPipeline(preset)
+            showToast("Speed Mode: ${preset.shortLabel}")
+        }
+    }
+
     override fun onFlipBoard() {
         serviceScope.launch {
-            val nextFlipped = !currentPrefs.isBoardFlipped
+            prefsRepo.setBoardFlipped(!currentPrefs.isBoardFlipped)
             zeroModelVision.reset()
-            prefsRepo.setBoardFlipped(nextFlipped)
-            captureManager.resetDebounceState()
-            captureManager.requestImmediateFrame()
+            captureCleanBaselineAndAnalyze()
         }
     }
 
@@ -446,55 +545,12 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
     }
 
     override fun onForceSyncFen() {
-        serviceScope.launch {
-            val frame = lastCroppedFrameCopy
-            if (frame == null || frame.isRecycled) {
-                captureManager.requestImmediateFrame()
-                showToast("Capturing board frame — tap Sync FEN again")
-                return@launch
-            }
-
-            val result = withContext(Dispatchers.Default) {
-                if (pieceClassifier.isReady) {
-                    val mat = pieceClassifier.recognizeBoard(frame)
-                    if (mat != null) {
-                        boardTracker.forceSyncFromMatrix(mat, currentPrefs.isBoardFlipped, boardTracker.getCurrentBoard().sideToMove)
-                    } else {
-                        BoardUpdateResult.RejectedNoise("Classifier returned empty grid")
-                    }
-                } else {
-                    val mat = zeroModelVision.recognizeWithTemplates(frame, currentPrefs.isBoardFlipped)
-                    if (mat != null) {
-                        boardTracker.forceSyncFromMatrix(mat, currentPrefs.isBoardFlipped, boardTracker.getCurrentBoard().sideToMove)
-                    } else {
-                        zeroModelVision.learnTemplates(frame, boardTracker.getCurrentBoard(), currentPrefs.isBoardFlipped)
-                        BoardUpdateResult.ForceSynced(boardTracker.getCurrentBoard(), boardTracker.getRecentHistory())
-                    }
-                }
-            }
-
-            when (result) {
-                is BoardUpdateResult.ForceSynced -> {
-                    showToast("Board synced (${result.board.sideToMove.name.lowercase()} to move)")
-                    controlBubble.updateState(currentPrefs, isPaused.get(), result.board.sideToMove)
-                    if (!isPaused.get()) {
-                        engineCoordinator.analyzePosition(result.board, result.history, currentPrefs)
-                    }
-                }
-
-                is BoardUpdateResult.RejectedNoise -> {
-                    showToast("Sync note: ${result.reason}")
-                }
-
-                else -> Unit
-            }
-        }
+        captureCleanBaselineAndAnalyze()
+        showToast("Board re-synced cleanly")
     }
 
     override fun onEloChanged(elo1: Int, elo2: Int) {
-        serviceScope.launch {
-            prefsRepo.setMaiaElos(elo1, elo2)
-        }
+        serviceScope.launch { prefsRepo.setMaiaElos(elo1, elo2) }
     }
 
     override fun onArrowVisibilityChanged(
@@ -502,7 +558,9 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
         showMaia2: Boolean,
         showStockfish: Boolean,
         showEvalBar: Boolean,
-        showThreatArrow: Boolean
+        showThreatArrow: Boolean,
+        showHangingPieces: Boolean,
+        stealthDotMode: Boolean
     ) {
         serviceScope.launch {
             prefsRepo.setArrowVisibility(
@@ -510,42 +568,47 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
                 showMaia2 = showMaia2,
                 showStockfish = showStockfish,
                 showEvalBar = showEvalBar,
-                showThreatArrow = showThreatArrow
+                showThreatArrow = showThreatArrow,
+                showHangingPieces = showHangingPieces,
+                stealthDotMode = stealthDotMode
             )
         }
     }
 
-    override fun onRecalibrate() {
-        openCalibrationOverlay()
+    override fun onCopyPgn() {
+        val pgn = gameReview.exportPgn()
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("MaiaOverlay PGN", pgn))
+        showToast("PGN copied (${gameReview.getUciMoves().size} plies)")
     }
+
+    override fun onShowReviewSummary() {
+        val s = gameReview.summary()
+        showToast(
+            "Accuracy: ${s.estimatedAccuracyPct}% | Best:${s.best} Good:${s.good} " +
+                "Inacc:${s.inaccuracy} Mist:${s.mistake} Blun:${s.blunder}"
+        )
+    }
+
+    override fun onRecalibrate() = openCalibrationOverlay()
 
     override fun onResetGame() {
         val reset = boardTracker.reset()
+        gameReview.reset()
         zeroModelVision.reset()
-        captureManager.resetDebounceState()
-        captureManager.requestImmediateFrame()
-        controlBubble.updateState(currentPrefs, isPaused.get(), reset.board.sideToMove)
-        if (!isPaused.get()) {
-            engineCoordinator.analyzePosition(reset.board, reset.history, currentPrefs)
-        }
-        showToast("Game state reset to starting position")
+        lastMoveTimestampMs = 0L
+        captureCleanBaselineAndAnalyze()
+        controlBubble.updateState(currentPrefs, isPaused.get(), reset.board.sideToMove, opening = null)
+        showToast("Game reset to starting position")
     }
 
-    override fun onStopOverlay() {
-        stopOverlayService()
-    }
-
-    // --- Foreground Notification & Lifecycle ---
+    override fun onStopOverlay() = stopOverlayService()
 
     private fun promoteToForeground(paused: Boolean) {
         ensureNotificationChannel()
         val notification = buildNotification(paused)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-            )
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
@@ -554,55 +617,44 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
     private fun ensureNotificationChannel() {
         val manager = getSystemService(NotificationManager::class.java)
         if (manager.getNotificationChannel(CHANNEL_ID) != null) return
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            getString(R.string.notification_channel_name),
-            NotificationManager.IMPORTANCE_LOW
-        ).apply {
-            description = getString(R.string.notification_channel_description)
-            setShowBadge(false)
-        }
-        manager.createNotificationChannel(channel)
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, getString(R.string.notification_channel_name), NotificationManager.IMPORTANCE_LOW).apply {
+                description = getString(R.string.notification_channel_description)
+                setShowBadge(false)
+            }
+        )
     }
 
     private fun buildNotification(paused: Boolean): Notification {
         val openAppIntent = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java),
+            this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val stopIntent = PendingIntent.getService(
-            this,
-            1,
-            Intent(this, OverlayForegroundService::class.java).apply { action = ACTION_STOP },
+            this, 1, Intent(this, OverlayForegroundService::class.java).apply { action = ACTION_STOP },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification_chess)
             .setContentTitle(getString(R.string.notification_title))
-            .setContentText(
-                if (paused) getString(R.string.notification_paused)
-                else getString(R.string.notification_text)
-            )
+            .setContentText(if (paused) getString(R.string.notification_paused) else getString(R.string.notification_text))
             .setOngoing(true)
             .setContentIntent(openAppIntent)
             .addAction(0, "Stop Overlay", stopIntent)
             .build()
     }
 
-    private fun extractProjectionData(intent: Intent): Intent? {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    private fun extractProjectionData(intent: Intent): Intent? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
         } else {
             @Suppress("DEPRECATION")
             intent.getParcelableExtra(EXTRA_RESULT_DATA)
         }
-    }
 
     private fun stopOverlayService() {
         _isRunning.value = false
+        blunderAlertClearJob?.cancel()
         captureManager.close()
         calibrationOverlay.dismiss()
         controlBubble.detach()
@@ -616,11 +668,12 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
     }
 
     private fun showToast(msg: String) {
-        Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).show()
+        Toast.makeText(applicationContext, msg, Toast.LENGTH_LONG).show()
     }
 
     override fun onDestroy() {
         _isRunning.value = false
+        blunderAlertClearJob?.cancel()
         captureManager.close()
         calibrationOverlay.dismiss()
         controlBubble.detach()
@@ -639,7 +692,6 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
         private const val TAG = "OverlayFgService"
         private const val CHANNEL_ID = "maia_overlay_channel"
         private const val NOTIFICATION_ID = 3041
-
         const val ACTION_START = "com.maiaoverlay.action.START"
         const val ACTION_STOP = "com.maiaoverlay.action.STOP"
         const val EXTRA_RESULT_CODE = "extra_result_code"
@@ -649,19 +701,15 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
 
         fun start(context: Context, resultCode: Int, data: Intent) {
-            val intent = Intent(context, OverlayForegroundService::class.java).apply {
+            context.startForegroundService(Intent(context, OverlayForegroundService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_RESULT_CODE, resultCode)
                 putExtra(EXTRA_RESULT_DATA, data)
-            }
-            context.startForegroundService(intent)
+            })
         }
 
         fun stop(context: Context) {
-            val intent = Intent(context, OverlayForegroundService::class.java).apply {
-                action = ACTION_STOP
-            }
-            context.startService(intent)
+            context.startService(Intent(context, OverlayForegroundService::class.java).apply { action = ACTION_STOP })
         }
     }
 }

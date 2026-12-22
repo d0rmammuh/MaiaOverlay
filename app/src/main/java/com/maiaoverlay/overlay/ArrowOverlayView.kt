@@ -31,10 +31,11 @@ import kotlin.math.sin
 
 /**
  * Full-screen transparent, non-touchable Canvas overlay featuring:
- * - Smooth animated move arrows for Maia ELO 1 (Green), Maia ELO 2 (Orange), Stockfish (Blue)
+ * - Smooth animated move arrows OR Stealth Mini-Dot mode
  * - Smart overlap handling (parallel shafts + combined multi-color destination badges)
  * - Live animated Evaluation Bar along the chessboard edge
  * - Optional dashed red Opponent Threat arrow
+ * - Optional Hanging / Unprotected Piece highlight borders
  */
 class ArrowOverlayView(context: Context) : View(context) {
 
@@ -50,9 +51,11 @@ class ArrowOverlayView(context: Context) : View(context) {
     private var showEvalTags: Boolean = true
     private var showEvalBar: Boolean = true
     private var showThreatArrow: Boolean = false
+    private var showHangingPieces: Boolean = true
+    private var stealthDotMode: Boolean = false
+    private var hangingSquares: Set<Int> = emptySet()
     private var analysisResult: AnalysisResult = AnalysisResult()
 
-    // Smooth animation state
     private var arrowAnimProgress: Float = 1f
     private var arrowAnimator: ValueAnimator? = null
     private var lastAnimatedKey: String = ""
@@ -70,6 +73,13 @@ class ArrowOverlayView(context: Context) : View(context) {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         pathEffect = DashPathEffect(floatArrayOf(18f, 12f), 0f)
+    }
+
+    private val hangingBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 4f
+        color = Color.argb(190, 239, 68, 68)
+        pathEffect = DashPathEffect(floatArrayOf(10f, 8f), 0f)
     }
 
     private val headPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -126,6 +136,7 @@ class ArrowOverlayView(context: Context) : View(context) {
     private val arrowHeadPath = Path()
     private val badgeRect = RectF()
     private val evalRect = RectF()
+    private val squareRect = RectF()
 
     fun attach() {
         if (isAttached) return
@@ -170,6 +181,9 @@ class ArrowOverlayView(context: Context) : View(context) {
         showEvalTags: Boolean,
         showEvalBar: Boolean,
         showThreatArrow: Boolean,
+        showHangingPieces: Boolean,
+        stealthDotMode: Boolean,
+        hangingSquares: Set<Int>,
         analysisResult: AnalysisResult
     ) {
         this.boardRect = Rect(boardRect)
@@ -181,6 +195,9 @@ class ArrowOverlayView(context: Context) : View(context) {
         this.showEvalTags = showEvalTags
         this.showEvalBar = showEvalBar
         this.showThreatArrow = showThreatArrow
+        this.showHangingPieces = showHangingPieces
+        this.stealthDotMode = stealthDotMode
+        this.hangingSquares = hangingSquares
         this.analysisResult = analysisResult
 
         val key = "${analysisResult.fen}|${analysisResult.maia1?.move?.toUci()}|" +
@@ -201,8 +218,8 @@ class ArrowOverlayView(context: Context) : View(context) {
     private fun animateArrowsIn() {
         post {
             arrowAnimator?.cancel()
-            arrowAnimator = ValueAnimator.ofFloat(0.25f, 1f).apply {
-                duration = 200L
+            arrowAnimator = ValueAnimator.ofFloat(0.35f, 1f).apply {
+                duration = 160L
                 interpolator = DecelerateInterpolator()
                 addUpdateListener { anim ->
                     arrowAnimProgress = anim.animatedValue as Float
@@ -217,7 +234,7 @@ class ArrowOverlayView(context: Context) : View(context) {
         post {
             evalBarAnimator?.cancel()
             evalBarAnimator = ValueAnimator.ofFloat(evalWhiteRatio, targetRatio).apply {
-                duration = 280L
+                duration = 260L
                 interpolator = DecelerateInterpolator()
                 addUpdateListener { anim ->
                     evalWhiteRatio = anim.animatedValue as Float
@@ -241,14 +258,19 @@ class ArrowOverlayView(context: Context) : View(context) {
             drawEvaluationBar(canvas, minSq)
         }
 
-        // 2. Optional dashed red Opponent Threat arrow (drawn underneath primary arrows)
-        if (showThreatArrow) {
+        // 2. Tactical Hanging / Unprotected Piece highlights
+        if (showHangingPieces && hangingSquares.isNotEmpty()) {
+            drawHangingHighlights(canvas, sqW, sqH)
+        }
+
+        // 3. Optional dashed red Opponent Threat arrow
+        if (showThreatArrow && !stealthDotMode) {
             analysisResult.threatMove?.let { threat ->
                 drawThreatArrow(canvas, threat, sqW, sqH, minSq)
             }
         }
 
-        // 3. Simultaneous 3-engine arrows with smart overlap handling
+        // 4. Simultaneous 3-engine recommendations (Arrows OR Stealth Mini-Dots)
         val recs = analysisResult.activeRecommendations(showMaia1, showMaia2, showStockfish)
         if (recs.isEmpty()) return
 
@@ -260,6 +282,11 @@ class ArrowOverlayView(context: Context) : View(context) {
             val (startX, startY) = squareCenter(baseMove.from.index, sqW, sqH)
             val (endX, endY) = squareCenter(baseMove.to.index, sqW, sqH)
 
+            if (stealthDotMode) {
+                drawStealthDots(canvas, endX, endY, minSq, group)
+                continue
+            }
+
             val dx = endX - startX
             val dy = endY - startY
             val dist = hypot(dx, dy)
@@ -269,7 +296,6 @@ class ArrowOverlayView(context: Context) : View(context) {
             val perpY = dx / dist
             val parallelGap = minSq * 0.14f
 
-            // Animate shaft growth smoothly from start -> end
             val animEndX = startX + dx * arrowAnimProgress
             val animEndY = startY + dy * arrowAnimProgress
 
@@ -294,22 +320,47 @@ class ArrowOverlayView(context: Context) : View(context) {
                 )
             }
 
-            if (showEvalTags && arrowAnimProgress > 0.75f) {
-                drawDestinationBadge(
-                    canvas = canvas,
-                    centerX = endX,
-                    centerY = endY,
-                    squareSize = minSq,
-                    recs = group
-                )
+            if (showEvalTags && arrowAnimProgress > 0.72f) {
+                drawDestinationBadge(canvas, endX, endY, minSq, group)
             }
+        }
+    }
+
+    private fun drawHangingHighlights(canvas: Canvas, sqW: Float, sqH: Float) {
+        val pad = 4f
+        for (sqIdx in hangingSquares) {
+            val (row, col) = ChessBoard.squareToVisualRowCol(Square(sqIdx), isFlipped)
+            val l = boardRect.left + col * sqW + pad
+            val t = boardRect.top + row * sqH + pad
+            squareRect.set(l, t, l + sqW - pad * 2f, t + sqH - pad * 2f)
+            canvas.drawRoundRect(squareRect, 8f, 8f, hangingBorderPaint)
+        }
+    }
+
+    private fun drawStealthDots(
+        canvas: Canvas,
+        endX: Float,
+        endY: Float,
+        squareSize: Float,
+        recs: List<EngineMoveRecommendation>
+    ) {
+        val r = (squareSize * 0.10f).coerceIn(7f, 13f)
+        val spacing = r * 2.4f
+        val startX = endX - ((recs.size - 1) * spacing) / 2f
+        val alpha = (arrowOpacity * 240).toInt().coerceIn(80, 255)
+        recs.forEachIndexed { idx, rec ->
+            val cx = startX + idx * spacing
+            dotPaint.color = Color.argb(alpha, 15, 23, 42)
+            canvas.drawCircle(cx, endY, r + 2.5f, dotPaint)
+            val c = colorForEngine(rec.source)
+            dotPaint.color = Color.argb(alpha, Color.red(c), Color.green(c), Color.blue(c))
+            canvas.drawCircle(cx, endY, r, dotPaint)
         }
     }
 
     private fun drawEvaluationBar(canvas: Canvas, squareSize: Float) {
         val barW = (squareSize * 0.22f).coerceIn(14f, 26f)
         val gap = 6f
-        // Place bar on left edge if space allows, otherwise right edge
         val barLeft = if (boardRect.left - barW - gap >= 4f) {
             boardRect.left - barW - gap
         } else {
@@ -323,7 +374,6 @@ class ArrowOverlayView(context: Context) : View(context) {
         evalRect.set(barLeft, barTop, barLeft + barW, barBottom)
         canvas.drawRoundRect(evalRect, radius, radius, evalDarkPaint)
 
-        // White's portion sits at bottom when White is at bottom (!isFlipped), or at top when flipped
         val whiteH = (barH * evalWhiteRatio).coerceIn(barW, barH - barW)
         if (!isFlipped) {
             evalRect.set(barLeft, barBottom - whiteH, barLeft + barW, barBottom)
@@ -335,7 +385,6 @@ class ArrowOverlayView(context: Context) : View(context) {
         evalRect.set(barLeft, barTop, barLeft + barW, barBottom)
         canvas.drawRoundRect(evalRect, radius, radius, evalBorderPaint)
 
-        // Compact numeric eval label at advantaged end
         val label = analysisResult.stockfish?.tagText ?: return
         evalTextPaint.textSize = (barW * 0.56f).coerceIn(10f, 16f)
         val whiteBetter = evalWhiteRatio >= 0.5f
