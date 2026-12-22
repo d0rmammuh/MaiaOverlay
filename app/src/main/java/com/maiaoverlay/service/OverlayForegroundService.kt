@@ -80,6 +80,8 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
     private var lastA11ySyncMs: Long = 0L
     @Volatile
     private var lastA11ySan: String = ""
+    private val a11yBoardsByPly = ArrayList<com.maiaoverlay.chess.ChessBoard>().apply { add(com.maiaoverlay.chess.ChessBoard.startingPosition()) }
+    private val a11yMovesUci = ArrayList<String>()
     private lateinit var moveListOcrSync: MoveListOcrSync
     private var ocrLoopJob: kotlinx.coroutines.Job? = null
     private lateinit var boardTracker: BoardStateTracker
@@ -227,18 +229,44 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
 
     private fun observePreferencesAndAnalysis() {
         serviceScope.launch {
-            ChessMoveAccessibilityService.latestSnapshot.collect { snap ->
-                if (snap == null || !_isRunning.value || isPaused.get() || isCalibrating.get()) return@collect
-                lastA11ySyncMs = snap.timestampMs
-                lastA11ySan = snap.lastMoveSan
+            ChessMoveAccessibilityService.latestRows.collect { rawSnap ->
+                if (rawSnap == null || !_isRunning.value || isPaused.get() || isCalibrating.get()) return@collect
+
+                val solved = withContext(Dispatchers.Default) {
+                    val full = captureManager.captureFullScreenBitmap()
+                    val liveScan = if (full != null) {
+                        try {
+                            boardSight.scanBoard(full, currentPrefs.boardRect(), currentPrefs.isBoardFlipped)
+                        } finally {
+                            if (!full.isRecycled) full.recycle()
+                        }
+                    } else null
+
+                    ChessMoveAccessibilityService.solveRowsWithBoardSight(
+                        rows = rawSnap.rows,
+                        knownBoardsByPly = a11yBoardsByPly.toList(),
+                        knownMovesUci = a11yMovesUci.toList(),
+                        liveScan = liveScan,
+                        boardSight = boardSight,
+                        timestampMs = rawSnap.timestampMs
+                    )
+                } ?: return@collect
+
+                a11yBoardsByPly.clear()
+                a11yBoardsByPly.addAll(solved.allBoardsFromStart)
+                a11yMovesUci.clear()
+                a11yMovesUci.addAll(solved.allMovesUci)
+
+                lastA11ySyncMs = solved.timestampMs
+                lastA11ySan = solved.lastMoveSan
 
                 val curFen = boardTracker.getCurrentBoard().toFen()
-                if (snap.board.toFen() != curFen) {
-                    val synced = boardTracker.syncToExactBoard(snap.board, snap.allBoardsFromStart)
+                if (solved.board.toFen() != curFen) {
+                    val synced = boardTracker.syncToExactBoard(solved.board, solved.allBoardsFromStart)
                     lastMovedByColor = synced.board.sideToMove.opposite()
                     pendingBlunderCheck = true
                     gameReview.reset()
-                    snap.allMovesUci.forEach { gameReview.recordMove(it) }
+                    solved.allMovesUci.forEach { gameReview.recordMove(it) }
                     lastBoardSightScore = 64
 
                     controlBubble.updateState(
@@ -366,9 +394,42 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
                 }
             }
 
-            if (!isPaused.get()) {
+            // Mid-game startup guard (v11.2):
+            // Never flash fake Move-1 (e2->e4) arrows when started 10-15+ moves into a game!
+            val curBoard = boardTracker.getCurrentBoard()
+            val isStillAtStartPos = curBoard.toFen() == com.maiaoverlay.chess.ChessBoard.START_FEN
+            var looksMidGame = false
+            if (isStillAtStartPos) {
+                val checkFull = captureManager.captureFullScreenBitmap()
+                if (checkFull != null) {
+                    try {
+                        val scan = boardSight.scanBoard(checkFull, currentPrefs.boardRect(), currentPrefs.isBoardFlipped)
+                        if (scan != null) {
+                            val startMm = boardSight.countHardMismatches(curBoard, scan)
+                            if (startMm >= 4) {
+                                looksMidGame = true
+                                lastBoardSightScore = 64 - startMm
+                            }
+                        }
+                    } finally {
+                        if (!checkFull.isRecycled) checkFull.recycle()
+                    }
+                }
+            }
+
+            if (looksMidGame) {
+                // Clear stale move-1 arrows & trigger hands-free Accessibility scroll to Move 1.
+                engineCoordinator.clearAnalysis()
+                ChessMoveAccessibilityService.requestMidGameAutoScroll()
+                controlBubble.updateState(
+                    prefs = currentPrefs,
+                    paused = isPaused.get(),
+                    turn = curBoard.sideToMove,
+                    opening = "Mid-game detected • Syncing..."
+                )
+            } else if (!isPaused.get()) {
                 engineCoordinator.analyzePosition(
-                    board = boardTracker.getCurrentBoard(),
+                    board = curBoard,
                     history = boardTracker.getRecentHistory(),
                     prefs = currentPrefs
                 )
@@ -438,6 +499,9 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
         ChessMoveAccessibilityService.clearSnapshot()
         lastA11ySyncMs = 0L
         lastA11ySan = ""
+        a11yBoardsByPly.clear()
+        a11yBoardsByPly.add(com.maiaoverlay.chess.ChessBoard.startingPosition())
+        a11yMovesUci.clear()
                     midGameScrollHintShown = false
                     lastMoveTimestampMs = 0L
                     controlBubble.updateState(
@@ -511,6 +575,9 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
         ChessMoveAccessibilityService.clearSnapshot()
         lastA11ySyncMs = 0L
         lastA11ySan = ""
+        a11yBoardsByPly.clear()
+        a11yBoardsByPly.add(com.maiaoverlay.chess.ChessBoard.startingPosition())
+        a11yMovesUci.clear()
                 midGameScrollHintShown = false
                 lastMoveTimestampMs = 0L
                 engineCoordinator.analyzePosition(update.board, update.history, currentPrefs)
@@ -865,6 +932,9 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
         ChessMoveAccessibilityService.clearSnapshot()
         lastA11ySyncMs = 0L
         lastA11ySan = ""
+        a11yBoardsByPly.clear()
+        a11yBoardsByPly.add(com.maiaoverlay.chess.ChessBoard.startingPosition())
+        a11yMovesUci.clear()
         midGameScrollHintShown = false
         lastMoveTimestampMs = 0L
         captureCleanBaselineAndAnalyze()
