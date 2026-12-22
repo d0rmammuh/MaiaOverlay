@@ -73,6 +73,7 @@ import com.maiaoverlay.data.EngineMode
 import com.maiaoverlay.data.OverlayPreferences
 import com.maiaoverlay.data.PreferencesRepository
 import com.maiaoverlay.data.SpeedPreset
+import com.maiaoverlay.service.ChessMoveAccessibilityService
 import com.maiaoverlay.service.OverlayForegroundService
 import kotlinx.coroutines.launch
 
@@ -151,11 +152,13 @@ class MainActivity : ComponentActivity() {
                 )
                 val modelStatus by modelManager.status.collectAsStateWithLifecycle()
                 val isServiceRunning by OverlayForegroundService.isRunning.collectAsStateWithLifecycle()
+                val isA11yConnected by ChessMoveAccessibilityService.isConnected.collectAsStateWithLifecycle()
 
                 MainDashboardScreen(
                     prefs = prefs,
                     hasOverlayPermission = hasOverlayPermission.value,
                     hasNotificationPermission = hasNotificationPermission.value,
+                    hasAccessibilityPermission = isA11yConnected,
                     isServiceRunning = isServiceRunning,
                     maiaStatus = modelStatus.maia3,
                     classifierStatus = modelStatus.pieceClassifier,
@@ -163,6 +166,7 @@ class MainActivity : ComponentActivity() {
                     downloadProgress = downloadProgress.floatValue,
                     onRequestOverlayPermission = ::requestOverlayPermission,
                     onRequestNotificationPermission = ::requestNotificationPermission,
+                    onRequestAccessibilityPermission = ::openAccessibilitySettings,
                     onImportModel = ::launchModelPicker,
                     onDownloadModel = ::downloadModelFromUrl,
                     onSavePrefs = { block -> lifecycleScope.launch { block(prefsRepo) } },
@@ -202,6 +206,14 @@ class MainActivity : ComponentActivity() {
     private fun requestNotificationPermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    private fun openAccessibilitySettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        } catch (_: Exception) {
+            Toast.makeText(this, "Open Android Settings > Accessibility > MaiaOverlay Move Reader", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -253,6 +265,7 @@ private fun MainDashboardScreen(
     prefs: OverlayPreferences,
     hasOverlayPermission: Boolean,
     hasNotificationPermission: Boolean,
+    hasAccessibilityPermission: Boolean,
     isServiceRunning: Boolean,
     maiaStatus: AssetEntryStatus,
     classifierStatus: AssetEntryStatus,
@@ -260,6 +273,7 @@ private fun MainDashboardScreen(
     downloadProgress: Float,
     onRequestOverlayPermission: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
+    onRequestAccessibilityPermission: () -> Unit,
     onImportModel: (ModelType) -> Unit,
     onDownloadModel: (String, ModelType) -> Unit,
     onSavePrefs: (suspend (PreferencesRepository) -> Unit) -> Unit,
@@ -276,9 +290,9 @@ private fun MainDashboardScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text("MaiaOverlay v9.0", fontWeight = FontWeight.Bold, fontSize = 21.sp, letterSpacing = (-0.2).sp)
+                        Text("MaiaOverlay v11.0", fontWeight = FontWeight.Bold, fontSize = 21.sp, letterSpacing = (-0.2).sp)
                         Text(
-                            "ML Kit Move-List OCR • Hybrid Cloud + Offline Analyzer",
+                            "Direct Accessibility Move Reader • BoardSight • Hybrid Analyzer",
                             fontSize = 12.sp,
                             color = Color(0xFF94A3B8)
                         )
@@ -333,6 +347,13 @@ private fun MainDashboardScreen(
                     granted = hasNotificationPermission,
                     actionText = "Allow",
                     onClick = onRequestNotificationPermission
+                )
+                Spacer(Modifier.height(8.dp))
+                PermissionRow(
+                    title = "Direct Move Reader (Accessibility — Chess.com / Lichess)",
+                    granted = hasAccessibilityPermission,
+                    actionText = "Enable",
+                    onClick = onRequestAccessibilityPermission
                 )
             }
 

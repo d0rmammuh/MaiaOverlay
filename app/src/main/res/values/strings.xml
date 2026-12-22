@@ -5,4 +5,5 @@
     <string name="notification_title">MaiaOverlay Active</string>
     <string name="notification_text">Analyzing chessboard in real time</string>
     <string name="notification_paused">Overlay paused — tap bubble to resume</string>
+    <string name="accessibility_service_description">Reads the live chess move list from Chess.com and Lichess so MaiaOverlay can track moves instantaneously without OCR errors.</string>
 </resources>

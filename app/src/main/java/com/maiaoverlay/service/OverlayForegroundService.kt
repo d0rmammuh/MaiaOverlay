@@ -76,6 +76,10 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
     private lateinit var boardSight: BoardSightEngine
     @Volatile
     private var lastBoardSightScore: Int = 64
+    @Volatile
+    private var lastA11ySyncMs: Long = 0L
+    @Volatile
+    private var lastA11ySan: String = ""
     private lateinit var moveListOcrSync: MoveListOcrSync
     private var ocrLoopJob: kotlinx.coroutines.Job? = null
     private lateinit var boardTracker: BoardStateTracker
@@ -223,6 +227,32 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
 
     private fun observePreferencesAndAnalysis() {
         serviceScope.launch {
+            ChessMoveAccessibilityService.latestSnapshot.collect { snap ->
+                if (snap == null || !_isRunning.value || isPaused.get() || isCalibrating.get()) return@collect
+                lastA11ySyncMs = snap.timestampMs
+                lastA11ySan = snap.lastMoveSan
+
+                val curFen = boardTracker.getCurrentBoard().toFen()
+                if (snap.board.toFen() != curFen) {
+                    val synced = boardTracker.syncToExactBoard(snap.board, snap.allBoardsFromStart)
+                    lastMovedByColor = synced.board.sideToMove.opposite()
+                    pendingBlunderCheck = true
+                    gameReview.reset()
+                    snap.allMovesUci.forEach { gameReview.recordMove(it) }
+                    lastBoardSightScore = 64
+
+                    controlBubble.updateState(
+                        prefs = currentPrefs,
+                        paused = isPaused.get(),
+                        turn = synced.board.sideToMove,
+                        opening = formatPanelBadge()
+                    )
+                    engineCoordinator.analyzePosition(synced.board, synced.history, currentPrefs)
+                }
+            }
+        }
+
+        serviceScope.launch {
             prefsRepo.preferencesFlow.collect { prefs ->
                 val reanalyzeNeeded = prefs.maiaElo1 != currentPrefs.maiaElo1 ||
                     prefs.maiaElo2 != currentPrefs.maiaElo2 ||
@@ -313,7 +343,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
             val cleanForOcr = captureManager.captureFullScreenBitmap()
             if (cleanForOcr != null) {
                 val ocrRes = try {
-                    moveListOcrSync.syncFromFullScreen(cleanForOcr, currentPrefs.boardRect(), currentPrefs.isBoardFlipped, controlBubble.getPanelScreenRect())
+                    moveListOcrSync.syncFromFullScreen(cleanForOcr, currentPrefs.boardRect(), currentPrefs.isBoardFlipped, controlBubble.getPanelScreenRect(), boardTracker.getCurrentBoard().toFen())
                 } catch (_: Exception) {
                     null
                 } finally {
@@ -405,6 +435,9 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
                     val reset = boardTracker.reset()
                     gameReview.reset()
                     moveListOcrSync.reset()
+        ChessMoveAccessibilityService.clearSnapshot()
+        lastA11ySyncMs = 0L
+        lastA11ySan = ""
                     midGameScrollHintShown = false
                     lastMoveTimestampMs = 0L
                     controlBubble.updateState(
@@ -455,7 +488,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
                         else -> SpeedPreset.RAPID.pollingMs
                     }
                     captureManager.updatePollingInterval(adaptiveInterval.toLong())
-                    boardSight.setConfirmFrames(if (delta < 4000L) 1 else 2)
+                    boardSight.setConfirmFrames(1)
                 }
                 lastMoveTimestampMs = now
 
@@ -475,6 +508,9 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
             is BoardUpdateResult.ResetToStart -> {
                 gameReview.reset()
                 moveListOcrSync.reset()
+        ChessMoveAccessibilityService.clearSnapshot()
+        lastA11ySyncMs = 0L
+        lastA11ySan = ""
                 midGameScrollHintShown = false
                 lastMoveTimestampMs = 0L
                 engineCoordinator.analyzePosition(update.board, update.history, currentPrefs)
@@ -536,66 +572,67 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
                 }
                 delay(interval)
                 if (!_isRunning.value || isPaused.get() || isCalibrating.get()) continue
+                if (SystemClock.elapsedRealtime() - lastA11ySyncMs < 2500L && lastA11ySyncMs > 0L) continue
 
                 val full = captureManager.captureFullScreenBitmap() ?: continue
-                val syncRes = try {
-                    moveListOcrSync.syncFromFullScreen(full, currentPrefs.boardRect(), currentPrefs.isBoardFlipped, controlBubble.getPanelScreenRect())
-                } catch (e: Exception) {
-                    Log.d(TAG, "OCR sync skipped: ${e.message}")
-                    null
-                } finally {
-                    if (!full.isRecycled) full.recycle()
-                }
-
-                if (syncRes == null && moveListOcrSync.needsScrollToMoveOne) {
-                    controlBubble.updateState(
-                        prefs = currentPrefs,
-                        paused = isPaused.get(),
-                        turn = boardTracker.getCurrentBoard().sideToMove,
-                        opening = formatPanelBadge()
-                    )
-                }
-
-                if (syncRes != null) {
-                    // Verify OCR candidate against live 64-square BoardSight scan before committing!
-                    val verifyFull = captureManager.captureFullScreenBitmap()
-                    val liveScan = if (verifyFull != null) {
-                        try {
-                            boardSight.scanBoard(verifyFull, currentPrefs.boardRect(), currentPrefs.isBoardFlipped)
-                        } finally {
-                            if (!verifyFull.isRecycled) verifyFull.recycle()
-                        }
-                    } else null
-
+                try {
                     val curBoard = boardTracker.getCurrentBoard()
-                    val ocrAllowed = if (liveScan != null) {
-                        val ocrMm = boardSight.countHardMismatches(syncRes.board, liveScan)
-                        val curMm = boardSight.countHardMismatches(curBoard, liveScan)
-                        if (ocrMm <= 2 && (ocrMm < curMm || (ocrMm <= 1 && syncRes.board.toFen() != curBoard.toFen()))) {
-                            lastBoardSightScore = 64 - ocrMm
-                            true
-                        } else {
-                            false
-                        }
-                    } else {
-                        syncRes.board.toFen() != curBoard.toFen()
+                    val syncRes = try {
+                        moveListOcrSync.syncFromFullScreen(
+                            fullScreen = full,
+                            boardRect = currentPrefs.boardRect(),
+                            isFlipped = currentPrefs.isBoardFlipped,
+                            panelExcludeRect = controlBubble.getPanelScreenRect(),
+                            currentTrackerFen = curBoard.toFen()
+                        )
+                    } catch (e: Exception) {
+                        Log.d(TAG, "OCR sync skipped: ${e.message}")
+                        null
                     }
 
-                    if (ocrAllowed) {
-                        val synced = boardTracker.syncToExactBoard(syncRes.board, syncRes.allBoardsFromStart)
-                        lastMovedByColor = synced.board.sideToMove.opposite()
-                        pendingBlunderCheck = true
-                        gameReview.reset()
-                        syncRes.allMovesUci.forEach { gameReview.recordMove(it) }
-
+                    if (syncRes == null && moveListOcrSync.needsScrollToMoveOne) {
                         controlBubble.updateState(
                             prefs = currentPrefs,
                             paused = isPaused.get(),
-                            turn = synced.board.sideToMove,
+                            turn = curBoard.sideToMove,
                             opening = formatPanelBadge()
                         )
-                        engineCoordinator.analyzePosition(synced.board, synced.history, currentPrefs)
                     }
+
+                    if (syncRes != null) {
+                        // Verify OCR candidate on the EXACT SAME `full` frame (zero extra capture!)
+                        val liveScan = boardSight.scanBoard(full, currentPrefs.boardRect(), currentPrefs.isBoardFlipped)
+                        val ocrAllowed = if (liveScan != null) {
+                            val ocrMm = boardSight.countHardMismatches(syncRes.board, liveScan)
+                            val curMm = boardSight.countHardMismatches(curBoard, liveScan)
+                            if (ocrMm <= 6 && (ocrMm < curMm || (ocrMm <= 3 && syncRes.board.toFen() != curBoard.toFen()))) {
+                                lastBoardSightScore = 64 - ocrMm
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            syncRes.board.toFen() != curBoard.toFen()
+                        }
+
+                        if (ocrAllowed) {
+                            val synced = boardTracker.syncToExactBoard(syncRes.board, syncRes.allBoardsFromStart)
+                            lastMovedByColor = synced.board.sideToMove.opposite()
+                            pendingBlunderCheck = true
+                            gameReview.reset()
+                            syncRes.allMovesUci.forEach { gameReview.recordMove(it) }
+
+                            controlBubble.updateState(
+                                prefs = currentPrefs,
+                                paused = isPaused.get(),
+                                turn = synced.board.sideToMove,
+                                opening = formatPanelBadge()
+                            )
+                            engineCoordinator.analyzePosition(synced.board, synced.history, currentPrefs)
+                        }
+                    }
+                } finally {
+                    if (!full.isRecycled) full.recycle()
                 }
             }
         }
@@ -603,7 +640,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
 
     private fun applySpeedPresetToPipeline(preset: SpeedPreset) {
         captureManager.updatePollingInterval(preset.pollingMs.toLong())
-        boardSight.setConfirmFrames(if (preset == SpeedPreset.RAPID) 2 else 1)
+        boardSight.setConfirmFrames(1)
     }
 
     private fun triggerBlunderAlert() {
@@ -661,8 +698,10 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
 
     private fun formatPanelBadge(): String {
         val op = OpeningBook.lookup(gameReview.getUciMoves())
+        val a11yActive = lastA11ySyncMs > 0L && (SystemClock.elapsedRealtime() - lastA11ySyncMs) < 8000L
         val score = lastBoardSightScore
         val status = when {
+            a11yActive && lastA11ySan.isNotEmpty() -> "A11y ✓ $lastA11ySan"
             score >= 62 -> "BoardSight $score/64 ✓"
             moveListOcrSync.needsScrollToMoveOne -> "Sync $score/64 • Scroll 1."
             else -> "Sync $score/64 • Recovering..."
@@ -823,6 +862,9 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
         gameReview.reset()
         boardSight.reset()
         moveListOcrSync.reset()
+        ChessMoveAccessibilityService.clearSnapshot()
+        lastA11ySyncMs = 0L
+        lastA11ySan = ""
         midGameScrollHintShown = false
         lastMoveTimestampMs = 0L
         captureCleanBaselineAndAnalyze()

@@ -108,7 +108,8 @@ class MoveListOcrSync : AutoCloseable {
         fullScreen: Bitmap,
         boardRect: Rect,
         isFlipped: Boolean = false,
-        panelExcludeRect: Rect? = null
+        panelExcludeRect: Rect? = null,
+        currentTrackerFen: String? = null
     ): OcrSyncResult? {
         val region = computeMoveListRegion(fullScreen.width, fullScreen.height, boardRect) ?: return null
         val crop = try {
@@ -157,7 +158,7 @@ class MoveListOcrSync : AutoCloseable {
 
         val boardHighlightScores = computeBoardHighlightScores(fullScreen, boardRect, isFlipped)
         hasDetectedMoveList = true
-        return reconstructBoardFromRows(rows, boardHighlightScores)
+        return reconstructBoardFromRows(rows, boardHighlightScores, currentTrackerFen)
     }
 
     /**
@@ -419,7 +420,7 @@ class MoveListOcrSync : AutoCloseable {
         return Regex("""[a-h][1-8]""").containsMatchIn(t)
     }
 
-    private fun reconstructBoardFromRows(rows: List<ParsedMoveRow>, boardHighlightScores: FloatArray?): OcrSyncResult? {
+    private fun reconstructBoardFromRows(rows: List<ParsedMoveRow>, boardHighlightScores: FloatArray?, currentTrackerFen: String?): OcrSyncResult? {
         if (rows.isEmpty()) return null
 
         // Always prefer anchoring from move 1 if present; otherwise anchor from earliest known ply
@@ -508,7 +509,13 @@ class MoveListOcrSync : AutoCloseable {
         }
 
         lastHealthyOcrMs = SystemClock.elapsedRealtime()
-        if (prevTopFen == newTopFen) {
+        // Never silence OCR if the live boardTracker has a DIFFERENT FEN than what OCR reconstructed!
+        val alreadySyncedInTracker = if (currentTrackerFen != null) {
+            currentTrackerFen == newTopFen
+        } else {
+            prevTopFen == newTopFen
+        }
+        if (alreadySyncedInTracker) {
             lastStatusText = "OCR ✓ $lastSan"
             return null
         }

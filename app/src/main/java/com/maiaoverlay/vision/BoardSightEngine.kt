@@ -60,7 +60,7 @@ class BoardSightEngine {
 
     private var pendingMoveKey: String? = null
     private var pendingMoveCount: Int = 0
-    private var requiredConfirmFrames: Int = 2
+    private var requiredConfirmFrames: Int = 1
 
     fun setConfirmFrames(frames: Int) {
         requiredConfirmFrames = frames.coerceIn(1, 3)
@@ -197,7 +197,7 @@ class BoardSightEngine {
                     if (lum < 108f && distBg > 42f) {
                         darkInk++
                         strongAchromaticFg++
-                    } else if (lum > 210f && sat < 0.16f && (distBg > 26f || (b > 224 && abs(r - b) < 16))) {
+                    } else if (lum > 202f && sat < 0.18f && (distBg > 20f || (b > 218 && abs(r - b) < 20))) {
                         brightWhite++
                         strongAchromaticFg++
                     } else if (distBg > 82f && sat < 0.24f) {
@@ -222,7 +222,7 @@ class BoardSightEngine {
                 sBgLum < 195f && whiteRatio >= 0.075f && whiteRatio >= darkRatio * 0.55f -> SquareOccupancy.WHITE
 
                 // White piece on light/cream square (thin dark outline + bright white core)
-                sBgLum >= 195f && darkRatio in 0.045f..0.24f && (whiteRatio >= 0.08f || darkRatio < 0.19f) -> SquareOccupancy.WHITE
+                sBgLum >= 190f && darkRatio in 0.035f..0.26f && (whiteRatio >= 0.06f || darkRatio < 0.21f) -> SquareOccupancy.WHITE
 
                 // Fallback tie-breaker when foreground is clearly present
                 whiteRatio > darkRatio * 1.25f && whiteRatio >= 0.07f -> SquareOccupancy.WHITE
@@ -321,7 +321,7 @@ class BoardSightEngine {
         // 2. Check if board reset to starting position (New Game)
         val startBoard = ChessBoard.startingPosition()
         val startMismatches = countHardMismatches(startBoard, scan)
-        if (startMismatches <= 1 && currentMismatches >= 2 && currentBoard.toFen() != startBoard.toFen()) {
+        if (startMismatches <= 3 && startMismatches <= currentMismatches - 2 && currentBoard.toFen() != startBoard.toFen()) {
             if (confirmCandidate("RESET_START")) {
                 return BoardSightDecision.ResetToStart(64 - startMismatches, scan)
             }
@@ -333,7 +333,7 @@ class BoardSightEngine {
             for (idx in history.size - 2 downTo max(0, history.size - 6)) {
                 val histBoard = history[idx]
                 val histMismatches = countHardMismatches(histBoard, scan)
-                if (histMismatches <= 1 && histMismatches < currentMismatches) {
+                if (histMismatches <= 3 && histMismatches <= currentMismatches - 2) {
                     if (confirmCandidate("REWIND_$idx")) {
                         return BoardSightDecision.RewindToHistory(histBoard, idx, 64 - histMismatches, scan)
                     }
@@ -359,10 +359,12 @@ class BoardSightEngine {
             }
         }
 
-        if (best1Move != null && best1Mismatches <= 1 && best1Mismatches < currentMismatches) {
+        // Accept 1-ply move whenever it strictly improves match AND achieves >= 59/64 (<= 5 mismatches)
+        val improvedEnough1 = best1Mismatches <= currentMismatches - 2 ||
+            (best1Mismatches == currentMismatches - 1 && best1TieScore >= 0.14f)
+        if (best1Move != null && best1Mismatches <= 5 && improvedEnough1) {
             val key = "1:${best1Move.toUci()}"
-            // Instant commit if 0 mismatches AND highlighted, otherwise confirm over N frames
-            val instant = best1Mismatches == 0 && best1TieScore >= 0.20f
+            val instant = best1Mismatches <= 2 || best1TieScore >= 0.16f
             if (instant || confirmCandidate(key)) {
                 return BoardSightDecision.DetectedMoves(listOf(best1Move), 64 - best1Mismatches, scan)
             }
@@ -382,7 +384,7 @@ class BoardSightEngine {
                 for (m2 in legal2) {
                     val after2 = after1.applyMove(m2)
                     val mm = countHardMismatches(after2, scan)
-                    if (mm <= 1) {
+                    if (mm <= 4 && mm < currentMismatches) {
                         val hlBonus = scan.highlightScores[m2.from.index] + scan.highlightScores[m2.to.index]
                         if (mm < best2Mismatches || (mm == best2Mismatches && hlBonus > best2TieScore)) {
                             best2Mismatches = mm
@@ -393,7 +395,7 @@ class BoardSightEngine {
                 }
             }
 
-            if (best2Pair != null && best2Mismatches <= 1 && best2Mismatches < currentMismatches) {
+            if (best2Pair != null && best2Mismatches <= 4 && best2Mismatches <= currentMismatches - 2) {
                 val key = "2:${best2Pair[0].toUci()}_${best2Pair[1].toUci()}"
                 if (confirmCandidate(key)) {
                     return BoardSightDecision.DetectedMoves(best2Pair, 64 - best2Mismatches, scan)

@@ -45,6 +45,8 @@ class ScreenCaptureManager(
         context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
     private val readerLock = Any()
+    private val frameCacheLock = Any()
+    private var cachedFullFrame: Bitmap? = null
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
@@ -129,6 +131,10 @@ class ScreenCaptureManager(
             virtualDisplay = display
         }
 
+        synchronized(frameCacheLock) {
+            cachedFullFrame?.let { if (!it.isRecycled) it.recycle() }
+            cachedFullFrame = null
+        }
         resetDebounceState()
         startPollingLoop()
         Log.i(TAG, "Screen capture started (${screenWidth}x${screenHeight} @ ${screenDensityDpi}dpi)")
@@ -173,6 +179,23 @@ class ScreenCaptureManager(
      * Caller MUST recycle the returned Bitmap.
      */
     fun captureFullScreenBitmap(): Bitmap? {
+        val fresh = acquireFreshFullBitmapFromReader()
+        synchronized(frameCacheLock) {
+            if (fresh != null) {
+                val old = cachedFullFrame
+                cachedFullFrame = fresh
+                if (old != null && !old.isRecycled) old.recycle()
+            }
+            val cached = cachedFullFrame
+            return if (cached != null && !cached.isRecycled) {
+                cached.copy(Bitmap.Config.ARGB_8888, false)
+            } else {
+                null
+            }
+        }
+    }
+
+    private fun acquireFreshFullBitmapFromReader(): Bitmap? {
         synchronized(readerLock) {
             val reader = imageReader ?: return null
             val image = try {
@@ -294,6 +317,12 @@ class ScreenCaptureManager(
                     val diffFromEmitted = computeMse(emittedSig, signature)
                     if (diffFromEmitted < CHANGE_MSE_THRESHOLD) {
                         pendingSignature = null
+                        // Gentle 1200ms heartbeat so downstream trackers never starve on a static board
+                        if (now - lastProcessedAt.get() >= 1200L) {
+                            lastProcessedAt.set(now)
+                            handedOff = true
+                            onStableBoardFrame(cropped)
+                        }
                         continue
                     }
 
@@ -318,35 +347,19 @@ class ScreenCaptureManager(
     }
 
     private fun acquireCroppedBoardBitmap(): Bitmap? {
-        synchronized(readerLock) {
-            val reader = imageReader ?: return null
-            val image: Image = reader.acquireLatestImage() ?: return null
-            return image.use { img ->
-                val plane = img.planes.firstOrNull() ?: return null
-                val buffer = plane.buffer
-                val pixelStride = plane.pixelStride
-                val rowStride = plane.rowStride
-                val rowPadding = rowStride - pixelStride * img.width
-                val fullWidth = img.width + rowPadding / pixelStride
-
-                val fullBitmap = Bitmap.createBitmap(fullWidth, img.height, Bitmap.Config.ARGB_8888)
-                try {
-                    fullBitmap.copyPixelsFromBuffer(buffer)
-
-                    val rect = boardRect
-                    val cropLeft = rect.left.coerceIn(0, img.width - 1)
-                    val cropTop = rect.top.coerceIn(0, img.height - 1)
-                    val cropRight = rect.right.coerceIn(cropLeft + 1, img.width)
-                    val cropBottom = rect.bottom.coerceIn(cropTop + 1, img.height)
-                    val cropW = cropRight - cropLeft
-                    val cropH = cropBottom - cropTop
-
-                    if (cropW < 32 || cropH < 32) return null
-                    Bitmap.createBitmap(fullBitmap, cropLeft, cropTop, cropW, cropH)
-                } finally {
-                    fullBitmap.recycle()
-                }
-            }
+        val fullBitmap = captureFullScreenBitmap() ?: return null
+        return try {
+            val rect = boardRect
+            val cropLeft = rect.left.coerceIn(0, fullBitmap.width - 1)
+            val cropTop = rect.top.coerceIn(0, fullBitmap.height - 1)
+            val cropRight = rect.right.coerceIn(cropLeft + 1, fullBitmap.width)
+            val cropBottom = rect.bottom.coerceIn(cropTop + 1, fullBitmap.height)
+            val cropW = cropRight - cropLeft
+            val cropH = cropBottom - cropTop
+            if (cropW < 32 || cropH < 32) null
+            else Bitmap.createBitmap(fullBitmap, cropLeft, cropTop, cropW, cropH)
+        } finally {
+            if (!fullBitmap.isRecycled) fullBitmap.recycle()
         }
     }
 
