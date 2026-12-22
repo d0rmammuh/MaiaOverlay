@@ -251,6 +251,7 @@ private data class WebHudUiState(
     val zenMode: Boolean = false,
     val continuationLine: String? = null,
     val autoMatchOppElo: Boolean = true,
+    val oppEloOffset: Int = 100,
     val opponentBlunderBanner: String? = null,
     val openingBookStrip: String? = null
 )
@@ -296,6 +297,7 @@ class WebChessActivity : ComponentActivity() {
     @Volatile private var adBlockEnabled: Boolean = true
     @Volatile private var zenMode: Boolean = false
     @Volatile private var autoMatchOppElo: Boolean = true
+    @Volatile private var oppEloOffset: Int = 100
     private var lastAutoMatchedOppRating: Int? = null
     private var lastOpeningExplorerFen: String = ""
     private var lowClockAlerted: Boolean = false
@@ -328,6 +330,7 @@ class WebChessActivity : ComponentActivity() {
     private var prevEvalWhiteCp: Int? = null
     private var activeMoveBadge: LiveMoveBadge? = null
     private var hangingSquares: Set<Int> = emptySet()
+    private var dangerSquares: Set<Int> = emptySet()
     private var tacticalMotifs: List<TacticalMotif> = emptyList()
 
     private val historyBuffer = ArrayDeque<ChessBoard>()
@@ -340,15 +343,21 @@ class WebChessActivity : ComponentActivity() {
         window.statusBarColor = Color.parseColor("#0B1120")
 
         prefsRepo = PreferencesRepository(applicationContext)
-        arrowPalette = loadArrowPalette()
-        hudState = hudState.copy(palette = arrowPalette, adBlockEnabled = adBlockEnabled, zenMode = zenMode, autoMatchOppElo = autoMatchOppElo)
-        modelManager = ModelManager(applicationContext)
-        engineCoordinator = EngineCoordinator(applicationContext, modelManager, lifecycleScope)
-
         val studioSp = getSharedPreferences("maia_studio_lite", Context.MODE_PRIVATE)
         adBlockEnabled = studioSp.getBoolean("ad_block", true)
         zenMode = studioSp.getBoolean("zen_mode", false)
         autoMatchOppElo = studioSp.getBoolean("auto_match_elo", true)
+        oppEloOffset = studioSp.getInt("opp_elo_offset", 100)
+        arrowPalette = loadArrowPalette()
+        hudState = hudState.copy(
+            palette = arrowPalette,
+            adBlockEnabled = adBlockEnabled,
+            zenMode = zenMode,
+            autoMatchOppElo = autoMatchOppElo,
+            oppEloOffset = oppEloOffset
+        )
+        modelManager = ModelManager(applicationContext)
+        engineCoordinator = EngineCoordinator(applicationContext, modelManager, lifecycleScope)
         val savedUrl = studioSp.getString("last_url", URL_CHESS_COM) ?: URL_CHESS_COM
         val startUrl = intent.getStringExtra(EXTRA_START_URL) ?: savedUrl
 
@@ -439,6 +448,7 @@ class WebChessActivity : ComponentActivity() {
                             pushCanvasState()
                         },
                         onToggleAutoMatchElo = { toggleAutoMatchElo() },
+                        onSelectOppEloOffset = { offset -> setOppEloOffset(offset) },
                         onApplyOppAutoElo = { applyOpponentAutoElo() },
                         onSelectSpeed = { selectSpeedPreset(it) },
                         onToggleTurnOverride = { cycleTurnOverride() },
@@ -544,13 +554,23 @@ class WebChessActivity : ComponentActivity() {
 
     private fun applyOpponentAutoElo(silent: Boolean = false) {
         val opp = hudState.opponentRating ?: return
-        val elo1 = (((opp + 100) / 50) * 50).coerceIn(600, 2600)
-        val elo2 = (((opp + 250) / 50) * 50).coerceIn(600, 2600)
+        val elo1 = (((opp + oppEloOffset) / 50) * 50).coerceIn(600, 2600)
+        val elo2 = (((opp + oppEloOffset + 150) / 50) * 50).coerceIn(600, 2600)
         currentPrefs = currentPrefs.copy(maiaElo1 = elo1, maiaElo2 = elo2)
         hudState = hudState.copy(prefs = currentPrefs)
         saveElosAndReanalyze()
         if (!silent) {
-            Toast.makeText(this, "Auto ELO: Maia $elo1 / $elo2 (vs $opp)", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Auto ELO (+$oppEloOffset): Maia $elo1 / $elo2", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun setOppEloOffset(offset: Int) {
+        oppEloOffset = offset.coerceIn(0, 500)
+        getSharedPreferences("maia_studio_lite", Context.MODE_PRIVATE).edit()
+            .putInt("opp_elo_offset", oppEloOffset).apply()
+        hudState = hudState.copy(oppEloOffset = oppEloOffset)
+        if (autoMatchOppElo && hudState.opponentRating != null) {
+            applyOpponentAutoElo(silent = true)
         }
     }
 
@@ -687,6 +707,10 @@ class WebChessActivity : ComponentActivity() {
                 val colHex = if (trapped) "#EF4444" else humanColors[idx.coerceAtMost(2)]
                 list.add(PreMovePreviewItem(label, tier, rec.tagText, colHex))
             }
+            // Also show Stockfish Best Move pill alongside Maia when Stockfish line is enabled
+            if (currentPrefs.showStockfish && bestSf != null && maiaTop.take(3).none { it.move == bestSf.move }) {
+                list.add(PreMovePreviewItem("★ SF ${bestSf.move.toUci()}", MoveBadgeTier.BEST, bestSf.tagText, arrowPalette.stockfishHex))
+            }
             return list to safetyNote
         }
 
@@ -754,6 +778,25 @@ class WebChessActivity : ComponentActivity() {
     }
 
     private fun pushCanvasState() {
+        // Combine attacked-piece danger squares with engine threat capture target
+        val combinedDanger = buildSet {
+            addAll(dangerSquares)
+            val threat = lastAnalysis.threatMove
+            val board = lastBoard
+            if (threat != null && board != null) {
+                val victim = board.pieceAtIndex(threat.to.index)
+                if (victim != null && victim.color == board.sideToMove) {
+                    add(threat.to.index)
+                }
+            }
+        }
+        // On-board alert banner (Mate > Opp Blunder > Human Trap)
+        val (alertText, alertKind) = when {
+            hudState.mateBanner != null -> hudState.mateBanner to 1
+            hudState.opponentBlunderBanner != null -> hudState.opponentBlunderBanner to 2
+            hudState.safetyGuardNote != null && hudState.safetyGuardNote!!.startsWith("⚠") -> hudState.safetyGuardNote to 3
+            else -> null to 0
+        }
         arrowCanvas.updateVisualState(
             res = lastAnalysis,
             p = currentPrefs,
@@ -761,9 +804,12 @@ class WebChessActivity : ComponentActivity() {
             multiPv = hudState.showMultiPv,
             moveBadge = if (hudState.showMoveBadges) activeMoveBadge else null,
             hanging = hangingSquares,
+            danger = combinedDanger,
             motifs = if (hudState.showTactics) tacticalMotifs else emptyList(),
             sideIsWhite = lastBoard?.sideToMove != com.maiaoverlay.chess.Color.BLACK,
-            palette = arrowPalette
+            palette = arrowPalette,
+            alertText = alertText,
+            alertKind = alertKind
         )
     }
 
@@ -776,6 +822,7 @@ class WebChessActivity : ComponentActivity() {
         prevEvalWhiteCp = null
         pendingBadgeEval = false
         hangingSquares = emptySet()
+        dangerSquares = emptySet()
         tacticalMotifs = emptyList()
         historyBuffer.clear()
         gameReview.reset()
@@ -811,6 +858,7 @@ class WebChessActivity : ComponentActivity() {
         val effective = next?.let { base.withSideToMove(it) } ?: base
         lastBoard = effective
         hangingSquares = TacticalScanner.findHangingOpponentSquares(effective)
+        dangerSquares = TacticalScanner.findDangerFriendlySquares(effective)
         tacticalMotifs = TacticalScanner.findTacticalMotifs(effective)
         updateArrowCanvasVisibility()
         pushCanvasState()
@@ -1219,6 +1267,7 @@ class WebChessActivity : ComponentActivity() {
                     lastFen = fen
                     lastBoard = parsed
                     hangingSquares = TacticalScanner.findHangingOpponentSquares(parsed)
+                    dangerSquares = TacticalScanner.findDangerFriendlySquares(parsed)
                     tacticalMotifs = TacticalScanner.findTacticalMotifs(parsed)
                     historyBuffer.addLast(parsed)
                     while (historyBuffer.size > 16) historyBuffer.removeFirst()
@@ -1559,6 +1608,7 @@ private fun WebStudioHudOverlay(
     onTogglePanel: () -> Unit,
     onTogglePureStockfish: () -> Unit,
     onToggleAutoMatchElo: () -> Unit,
+    onSelectOppEloOffset: (Int) -> Unit,
     onApplyOppAutoElo: () -> Unit,
     onSelectSpeed: (SpeedPreset) -> Unit,
     onToggleTurnOverride: () -> Unit,
@@ -1634,27 +1684,7 @@ private fun WebStudioHudOverlay(
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
-            // Forced Mate or Silent Blunder Guard Banner
-            val bannerText = state.mateBanner ?: state.opponentBlunderBanner ?: state.safetyGuardNote
-            if (bannerText != null && state.arrowsEnabled) {
-                val isMate = state.mateBanner != null
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (isMate) ComposeColor(0xE67C2D12) else ComposeColor(0xE60F172A),
-                    border = BorderStroke(
-                        1.dp,
-                        if (isMate) ComposeColor(0xFFFB923C) else ComposeColor(0xFF34D399).copy(alpha = 0.6f)
-                    )
-                ) {
-                    Text(
-                        text = bannerText,
-                        color = ComposeColor.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
-                }
-            }
+            // Critical alerts (Mate, Opp Blunder, Human Trap) now render directly on-board for instant visibility
 
             // 3-Move Continuation Line Pill
             if (state.continuationLine != null && state.arrowsEnabled) {
@@ -1861,7 +1891,7 @@ private fun WebStudioHudOverlay(
                         }
                         Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
                             Text(
-                                text = "Maia Studio v16.1",
+                                text = "Maia Studio v16.2",
                                 color = ComposeColor.White,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold
@@ -1959,9 +1989,45 @@ private fun WebStudioHudOverlay(
                                 border = BorderStroke(1.dp, ComposeColor(0xFF1E293B)),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
-                                    val oppSub = if (state.opponentRating != null) " (${state.opponentRating} +100)" else " (+100)"
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    val oppSub = if (state.opponentRating != null) {
+                                        " (${state.opponentRating} +${state.oppEloOffset})"
+                                    } else {
+                                        " (+${state.oppEloOffset})"
+                                    }
                                     StudioToggleRow("Auto-Match Opp ELO$oppSub", state.autoMatchOppElo, onToggleAutoMatchElo)
+                                    if (state.autoMatchOppElo) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            listOf(0, 50, 100, 200, 300, 400).forEach { offset ->
+                                                val selected = state.oppEloOffset == offset
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = if (selected) ComposeColor(0xFF059669) else ComposeColor(0xFF1E293B),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .clickable { onSelectOppEloOffset(offset) }
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier.padding(vertical = 5.dp),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Text(
+                                                            text = "+$offset",
+                                                            color = if (selected) ComposeColor.White else ComposeColor(0xFF94A3B8),
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.Bold
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
@@ -2123,7 +2189,10 @@ private fun WebStudioHudOverlay(
                                 onFinished = onDepthCommit
                             )
                             HorizontalDivider(color = ComposeColor(0xFF1E293B))
-                            StudioToggleRow("Pure Stockfish Study Mode", state.pureStockfishMode, onTogglePureStockfish)
+                            StudioToggleRow("Show Stockfish Best Line", state.prefs.showStockfish) {
+                                onTogglePref { it.copy(showStockfish = !it.showStockfish) }
+                            }
+                            StudioToggleRow("Stockfish Only Mode (Hide Maia)", state.pureStockfishMode, onTogglePureStockfish)
                             FilledTonalButton(
                                 onClick = onImportMaiaModel,
                                 colors = ButtonDefaults.filledTonalButtonColors(
@@ -2197,7 +2266,7 @@ private fun WebStudioHudOverlay(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "MaiaOverlay v16.1 • Made by @Dormammuh",
+                            text = "MaiaOverlay v16.2 • Made by @Dormammuh",
                             color = ComposeColor(0xFF64748B),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Medium
@@ -2621,12 +2690,17 @@ private class WebBoardArrowView(context: Context) : View(context) {
     private var showMultiPv = true
     private var liveBadge: LiveMoveBadge? = null
     private var hangingSquares: Set<Int> = emptySet()
+    private var dangerSquares: Set<Int> = emptySet()
     private var tacticalMotifs: List<TacticalMotif> = emptyList()
     private var sideIsWhite: Boolean = true
     private var palette: ArrowColorPalette = ArrowColorPalette()
+    private var boardAlertText: String? = null
+    private var boardAlertKind: Int = 0
 
     private var animatedEvalRatio: Float = 0.5f
     private var evalAnimator: ValueAnimator? = null
+    private var dangerPulsePhase: Float = 1.0f
+    private var dangerPulseAnimator: ValueAnimator? = null
 
     private val arrowPath = Path()
     private val headPath = Path()
@@ -2693,6 +2767,29 @@ private class WebBoardArrowView(context: Context) : View(context) {
         style = Paint.Style.FILL
         color = Color.argb(45, 239, 68, 68)
     }
+    private val dangerFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.argb(65, 220, 38, 38)
+    }
+    private val dangerBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 6f
+        color = Color.parseColor("#EF4444")
+    }
+    private val alertBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val alertBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2.5f
+    }
+    private val alertTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.create("sans-serif", Typeface.BOLD)
+    }
+    private val alertShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.argb(115, 0, 0, 0)
+    }
     private val evalBlackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = Color.parseColor("#403D39")
@@ -2731,6 +2828,13 @@ private class WebBoardArrowView(context: Context) : View(context) {
         }
     }
 
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        evalAnimator?.cancel()
+        dangerPulseAnimator?.cancel()
+        dangerPulseAnimator = null
+    }
+
     fun updateVisualState(
         res: AnalysisResult,
         p: OverlayPreferences,
@@ -2738,9 +2842,12 @@ private class WebBoardArrowView(context: Context) : View(context) {
         multiPv: Boolean,
         moveBadge: LiveMoveBadge?,
         hanging: Set<Int>,
+        danger: Set<Int>,
         motifs: List<TacticalMotif>,
         sideIsWhite: Boolean,
-        palette: ArrowColorPalette
+        palette: ArrowColorPalette,
+        alertText: String?,
+        alertKind: Int
     ) {
         this.palette = palette
         analysis = res
@@ -2749,8 +2856,31 @@ private class WebBoardArrowView(context: Context) : View(context) {
         showMultiPv = multiPv
         liveBadge = moveBadge
         hangingSquares = hanging
+        dangerSquares = danger
         tacticalMotifs = motifs
         this.sideIsWhite = sideIsWhite
+        boardAlertText = alertText
+        boardAlertKind = alertKind
+
+        if (p.showHangingPieces && danger.isNotEmpty()) {
+            if (dangerPulseAnimator == null || dangerPulseAnimator?.isRunning != true) {
+                dangerPulseAnimator?.cancel()
+                dangerPulseAnimator = ValueAnimator.ofFloat(0.38f, 1.0f).apply {
+                    duration = 680L
+                    repeatMode = ValueAnimator.REVERSE
+                    repeatCount = ValueAnimator.INFINITE
+                    addUpdateListener {
+                        dangerPulsePhase = it.animatedValue as Float
+                        invalidate()
+                    }
+                    start()
+                }
+            }
+        } else {
+            dangerPulseAnimator?.cancel()
+            dangerPulseAnimator = null
+            dangerPulsePhase = 1.0f
+        }
 
         val targetRatio = computeWhiteEvalRatio(res.evalWhiteCp, res.evalWhiteMate)
         if (abs(targetRatio - animatedEvalRatio) > 0.005f) {
@@ -2778,6 +2908,7 @@ private class WebBoardArrowView(context: Context) : View(context) {
 
         if (prefs.showEvalBar) drawChessComLichessEvalBar(canvas, sqSize)
         if (prefs.showHangingPieces && hangingSquares.isNotEmpty()) drawHangingHighlights(canvas, sqW, sqH)
+        if (prefs.showHangingPieces && dangerSquares.isNotEmpty()) drawDangerSquarePulses(canvas, sqW, sqH)
         if (prefs.showThreatArrow && analysis.threatMove != null && !prefs.stealthDotMode) {
             drawThreatArrow(canvas, analysis.threatMove!!, sqSize)
         }
@@ -2816,7 +2947,21 @@ private class WebBoardArrowView(context: Context) : View(context) {
                         else -> "M${rank + 1}"
                     }
                     val pillColor = if (isTrap) Color.parseColor("#EF4444") else arrowCol
-                    drawSingleTagPill(canvas, tx, ty, sqSize, "$prefix ${rec.tagText}", pillColor, isSfAgree)
+                    drawSingleTagPill(canvas, tx, ty, sqSize, "$prefix ${rec.tagText}", pillColor, isSfAgree, isTrap)
+                }
+            }
+            // Also draw Stockfish Best Move arrow alongside Maia whenever Stockfish line is enabled and differs
+            val sfRec = analysis.stockfish
+            if (prefs.showStockfish && sfRec != null && top.none { it.move == sfRec.move }) {
+                val (stx, sty) = squareCenter(sfRec.move.to)
+                if (prefs.stealthDotMode) {
+                    drawStealthDots(canvas, stx, sty, sqSize, listOf(sfRec))
+                } else {
+                    val sfCol = Color.parseColor(palette.stockfishHex)
+                    drawCustomArrow(canvas, sfRec.move, sfCol, 0f, sqSize, 0.92f, 0.88f)
+                    if (prefs.showEvalTags) {
+                        drawSingleTagPill(canvas, stx, sty, sqSize, "★ SF ${sfRec.tagText}", sfCol, true, false)
+                    }
                 }
             }
         } else {
@@ -2859,6 +3004,12 @@ private class WebBoardArrowView(context: Context) : View(context) {
         // Post-Move Colorful Classification Badge
         liveBadge?.let { badge ->
             drawMoveClassificationBadge(canvas, badge, sqW, sqH)
+        }
+
+        // On-Board Floating Alert Pill (Human Trap / Opponent Blunder / Forced Mate)
+        val alertMsg = boardAlertText
+        if (alertMsg != null && boardAlertKind > 0) {
+            drawBoardAlertPill(canvas, alertMsg, boardAlertKind, sqSize)
         }
     }
 
@@ -2967,6 +3118,60 @@ private class WebBoardArrowView(context: Context) : View(context) {
         }
     }
 
+    private fun drawDangerSquarePulses(canvas: Canvas, sqW: Float, sqH: Float) {
+        val pad = 3.5f
+        dangerFillPaint.alpha = (42 + 48 * dangerPulsePhase).toInt().coerceIn(30, 100)
+        dangerBorderPaint.alpha = (135 + 120 * dangerPulsePhase).toInt().coerceIn(120, 255)
+        dangerBorderPaint.strokeWidth = (sqW * 0.068f).coerceIn(4f, 8f)
+        for (sqIdx in dangerSquares) {
+            val (row, col) = ChessBoard.squareToVisualRowCol(Square(sqIdx), isFlipped)
+            val l = boardRect.left + col * sqW + pad
+            val t = boardRect.top + row * sqH + pad
+            squareRect.set(l, t, l + sqW - pad * 2f, t + sqH - pad * 2f)
+            canvas.drawRoundRect(squareRect, 10f, 10f, dangerFillPaint)
+            canvas.drawRoundRect(squareRect, 10f, 10f, dangerBorderPaint)
+        }
+    }
+
+    private fun drawBoardAlertPill(canvas: Canvas, text: String, kind: Int, sqSize: Float) {
+        alertTextPaint.textSize = (sqSize * 0.22f).coerceIn(16f, 28f)
+        val maxW = boardRect.width() * 0.88f
+        var display = text
+        while (alertTextPaint.measureText(display) > maxW - sqSize * 0.5f && display.length > 14) {
+            display = display.dropLast(2) + "…"
+        }
+        val tw = alertTextPaint.measureText(display)
+        val padH = (sqSize * 0.24f).coerceIn(14f, 26f)
+        val padV = (sqSize * 0.11f).coerceIn(7f, 13f)
+        val pillW = (tw + padH * 2f).coerceAtMost(maxW)
+        val pillH = alertTextPaint.textSize + padV * 2f
+        val cx = boardRect.left + boardRect.width() / 2f
+        val top = boardRect.top + (sqSize * 0.14f).coerceIn(8f, 18f)
+        val rect = RectF(cx - pillW / 2f, top, cx + pillW / 2f, top + pillH)
+        val shadowRect = RectF(rect.left, rect.top + 4f, rect.right, rect.bottom + 4f)
+        val radius = pillH / 2f
+
+        when (kind) {
+            1 -> { // Forced Mate
+                alertBgPaint.color = Color.argb(238, 154, 52, 18)
+                alertBorderPaint.color = Color.parseColor("#FB923C")
+            }
+            2 -> { // Opponent Blunder
+                alertBgPaint.color = Color.argb(240, 185, 28, 28)
+                alertBorderPaint.color = Color.parseColor("#FACC15")
+            }
+            else -> { // Human Trap
+                alertBgPaint.color = Color.argb(240, 153, 27, 27)
+                alertBorderPaint.color = Color.parseColor("#FCA5A5")
+            }
+        }
+        canvas.drawRoundRect(shadowRect, radius, radius, alertShadowPaint)
+        canvas.drawRoundRect(rect, radius, radius, alertBgPaint)
+        canvas.drawRoundRect(rect, radius, radius, alertBorderPaint)
+        val textY = rect.centerY() + alertTextPaint.textSize * 0.34f
+        canvas.drawText(display, cx, textY, alertTextPaint)
+    }
+
     private fun drawThreatArrow(canvas: Canvas, move: Move, sqSize: Float) {
         val (sx, sy) = squareCenter(move.from)
         val (ex, ey) = squareCenter(move.to)
@@ -3014,7 +3219,8 @@ private class WebBoardArrowView(context: Context) : View(context) {
         sqSize: Float,
         text: String,
         dotColor: Int,
-        highlightBorder: Boolean
+        highlightBorder: Boolean,
+        isDangerFill: Boolean = false
     ) {
         badgeTextPaint.textSize = (sqSize * 0.18f).coerceIn(13f, 22f)
         val tw = badgeTextPaint.measureText(text)
@@ -3025,8 +3231,15 @@ private class WebBoardArrowView(context: Context) : View(context) {
         val cx = tx.coerceIn(boardRect.left + pillW / 2f + 2f, (boardRect.right - pillW / 2f - 2f).coerceAtLeast(boardRect.left + pillW / 2f))
         val cy = (ty - sqSize * 0.45f).coerceIn(boardRect.top + pillH / 2f + 2f, boardRect.bottom - pillH / 2f - 2f)
         val rect = RectF(cx - pillW / 2f, cy - pillH / 2f, cx + pillW / 2f, cy + pillH / 2f)
+        val prevBg = badgeBgPaint.color
+        if (isDangerFill) badgeBgPaint.color = Color.argb(242, 220, 38, 38)
         canvas.drawRoundRect(rect, pillH / 2f, pillH / 2f, badgeBgPaint)
-        badgeBorderPaint.color = if (highlightBorder) Color.parseColor("#81B64C") else dotColor
+        badgeBgPaint.color = prevBg
+        badgeBorderPaint.color = when {
+            isDangerFill -> Color.parseColor("#FCA5A5")
+            highlightBorder -> Color.parseColor("#81B64C")
+            else -> dotColor
+        }
         canvas.drawRoundRect(rect, pillH / 2f, pillH / 2f, badgeBorderPaint)
         badgeTextPaint.color = Color.WHITE
         canvas.drawText(text, rect.left + padH, cy + badgeTextPaint.textSize * 0.34f, badgeTextPaint)
