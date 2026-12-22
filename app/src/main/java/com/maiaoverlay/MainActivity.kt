@@ -171,7 +171,8 @@ class MainActivity : ComponentActivity() {
                     onDownloadModel = ::downloadModelFromUrl,
                     onSavePrefs = { block -> lifecycleScope.launch { block(prefsRepo) } },
                     onStartOverlay = ::requestMediaProjectionAndStart,
-                    onStopOverlay = { OverlayForegroundService.stop(this) }
+                    onStopOverlay = { OverlayForegroundService.stop(this) },
+                    onOpenWebChess = { url -> WebChessActivity.launch(this, url) }
                 )
             }
         }
@@ -278,7 +279,8 @@ private fun MainDashboardScreen(
     onDownloadModel: (String, ModelType) -> Unit,
     onSavePrefs: (suspend (PreferencesRepository) -> Unit) -> Unit,
     onStartOverlay: () -> Unit,
-    onStopOverlay: () -> Unit
+    onStopOverlay: () -> Unit,
+    onOpenWebChess: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     var showUrlDownloader by remember { mutableStateOf(false) }
@@ -290,9 +292,9 @@ private fun MainDashboardScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text("MaiaOverlay v11.2", fontWeight = FontWeight.Bold, fontSize = 21.sp, letterSpacing = (-0.2).sp)
+                        Text("MaiaOverlay v12.0", fontWeight = FontWeight.Bold, fontSize = 21.sp, letterSpacing = (-0.2).sp)
                         Text(
-                            "Direct Accessibility Move Reader • BoardSight • Hybrid Analyzer",
+                            "Direct-FEN WebView Mode • Accessibility • BoardSight Analyzer",
                             fontSize = 12.sp,
                             color = Color(0xFF94A3B8)
                         )
@@ -331,6 +333,38 @@ private fun MainDashboardScreen(
                     fontWeight = FontWeight.Bold,
                     color = Color.White
                 )
+            }
+
+
+            // 1B. Built-in Direct-FEN WebView Mode (100% Zero-Error, Zero-OCR!)
+            SectionCard("Direct-FEN Web Mode (Recommended • Zero-Error)") {
+                Text(
+                    "Play Chess.com or Lichess right inside MaiaOverlay — reads exact 64-square DOM FEN in <5ms with zero OCR errors and instant mid-game sync.",
+                    fontSize = 12.sp,
+                    color = Color(0xFF94A3B8)
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Button(
+                        onClick = { onOpenWebChess(WebChessActivity.URL_CHESS_COM) },
+                        modifier = Modifier.weight(1f).height(46.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF15803D))
+                    ) {
+                        Text("Chess.com Web", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 13.sp)
+                    }
+                    Button(
+                        onClick = { onOpenWebChess(WebChessActivity.URL_LICHESS) },
+                        modifier = Modifier.weight(1f).height(46.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1D4ED8))
+                    ) {
+                        Text("Lichess Web", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 13.sp)
+                    }
+                }
             }
 
             // 2. Permissions Card

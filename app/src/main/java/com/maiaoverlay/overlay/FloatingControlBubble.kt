@@ -307,7 +307,7 @@ class FloatingControlBubble(
             typeface = titleTypeface
         }
         val subtitle = TextView(context).apply {
-            text = "v11.2 • Mid-Game Auto-Sync"
+            text = "v12.0 • Direct-FEN + A11y"
             setTextColor(Color.parseColor("#94A3B8"))
             textSize = 10.5f
             typeface = bodyTypeface

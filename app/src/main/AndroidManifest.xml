@@ -38,6 +38,12 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".WebChessActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:exported="false"
+            android:theme="@style/Theme.MaiaOverlay" />
+
         <service
             android:name=".service.OverlayForegroundService"
             android:enabled="true"
