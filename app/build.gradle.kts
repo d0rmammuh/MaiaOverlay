@@ -89,6 +89,9 @@ dependencies {
     // ONNX Runtime Mobile (Maia-3 + 13-class piece classifier)
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
 
+    // Offline ML Kit OCR for reading Chess.com / Lichess move lists
+    implementation("com.google.mlkit:text-recognition:16.0.1")
+
     // Unit testing
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")

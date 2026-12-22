@@ -52,7 +52,7 @@ interface FloatingBubbleCallbacks {
 }
 
 /**
- * MaiaOverlay v5.0 Floating HUD Pill & Modern Obsidian-Glass Control Panel.
+ * MaiaOverlay v6.1 Floating HUD Pill & Modern Obsidian-Glass Control Panel.
  */
 class FloatingControlBubble(
     private val context: Context,
@@ -297,7 +297,7 @@ class FloatingControlBubble(
             typeface = titleTypeface
         }
         val subtitle = TextView(context).apply {
-            text = "v5.0 • Zero-Stuck Vision"
+            text = "v6.1 • OCR Move-List Sync"
             setTextColor(Color.parseColor("#94A3B8"))
             textSize = 10.5f
             typeface = bodyTypeface

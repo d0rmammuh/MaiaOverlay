@@ -41,6 +41,7 @@ import com.maiaoverlay.overlay.FloatingControlBubble
 import com.maiaoverlay.vision.BoardAutoDetector
 import com.maiaoverlay.vision.BoardStateTracker
 import com.maiaoverlay.vision.BoardUpdateResult
+import com.maiaoverlay.vision.MoveListOcrSync
 import com.maiaoverlay.vision.OnnxPieceClassifier
 import com.maiaoverlay.vision.ZeroModelVisionTracker
 import kotlinx.coroutines.CoroutineScope
@@ -72,6 +73,8 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
     private lateinit var modelManager: ModelManager
     private lateinit var pieceClassifier: OnnxPieceClassifier
     private lateinit var zeroModelVision: ZeroModelVisionTracker
+    private lateinit var moveListOcrSync: MoveListOcrSync
+    private var ocrLoopJob: kotlinx.coroutines.Job? = null
     private lateinit var boardTracker: BoardStateTracker
     private lateinit var gameReview: GameReviewTracker
     private lateinit var engineCoordinator: EngineCoordinator
@@ -95,6 +98,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
     private var baselineRefreshJob: kotlinx.coroutines.Job? = null
     private val isCleaningUp = AtomicBoolean(false)
     private var blunderAlertActive = false
+    private var midGameScrollHintShown = false
 
     override fun onCreate() {
         super.onCreate()
@@ -102,6 +106,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
         modelManager = ModelManager(applicationContext)
         pieceClassifier = OnnxPieceClassifier()
         zeroModelVision = ZeroModelVisionTracker()
+        moveListOcrSync = MoveListOcrSync()
         boardTracker = BoardStateTracker()
         gameReview = GameReviewTracker()
         engineCoordinator = EngineCoordinator(applicationContext, modelManager, serviceScope)
@@ -203,6 +208,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
             }
 
             _isRunning.value = true
+            startMoveListOcrLoop()
 
             if (!currentPrefs.isCalibrated) {
                 openCalibrationOverlay()
@@ -304,6 +310,33 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
                 }
             }
 
+            // Mid-game instant catch-up: try OCR BEFORE analyzing starting position so it never flashes move 1
+            val cleanForOcr = captureManager.captureFullScreenBitmap()
+            if (cleanForOcr != null) {
+                val ocrRes = try {
+                    moveListOcrSync.syncFromFullScreen(cleanForOcr, currentPrefs.boardRect())
+                } catch (_: Exception) {
+                    null
+                } finally {
+                    if (!cleanForOcr.isRecycled) cleanForOcr.recycle()
+                }
+                if (ocrRes != null) {
+                    val synced = boardTracker.syncToExactBoard(ocrRes.board, ocrRes.allBoardsFromStart)
+                    gameReview.reset()
+                    ocrRes.appliedMoves.forEach { gameReview.recordMove(it.toUci()) }
+                    controlBubble.updateState(
+                        prefs = currentPrefs,
+                        paused = isPaused.get(),
+                        turn = synced.board.sideToMove,
+                        opening = OpeningBook.lookup(gameReview.getUciMoves())
+                    )
+                    showToast("Synced mid-game (${ocrRes.moveCountPlies} plies)")
+                } else if (moveListOcrSync.needsScrollToMoveOne && !midGameScrollHintShown) {
+                    midGameScrollHintShown = true
+                    showToast("Scroll move list to 1. once to sync mid-game")
+                }
+            }
+
             if (!isPaused.get()) {
                 engineCoordinator.analyzePosition(
                     board = boardTracker.getCurrentBoard(),
@@ -388,7 +421,8 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
 
                 is BoardUpdateResult.ResetToStart -> {
                     gameReview.reset()
-                    lastMoveTimestampMs = 0L
+                    midGameScrollHintShown = false
+        lastMoveTimestampMs = 0L
                     captureCleanBaselineAndAnalyze()
                 }
 
@@ -432,6 +466,54 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
                     }
                 } finally {
                     cleanFull.recycle()
+                }
+            }
+        }
+    }
+
+    /**
+     * Primary ground-truth sync loop (v6.0):
+     * Reads Chess.com / Lichess move list directly via offline ML Kit OCR every ~420ms.
+     * Immune to arrows, animations, themes & missed frames.
+     */
+    private fun startMoveListOcrLoop() {
+        ocrLoopJob?.cancel()
+        ocrLoopJob = serviceScope.launch(Dispatchers.Default) {
+            while (true) {
+                val interval = when (currentPrefs.speedPreset) {
+                    SpeedPreset.BULLET -> 320L
+                    SpeedPreset.BLITZ -> 420L
+                    SpeedPreset.RAPID -> 650L
+                    SpeedPreset.AUTO -> 420L
+                }
+                delay(interval)
+                if (!_isRunning.value || isPaused.get() || isCalibrating.get()) continue
+
+                val full = captureManager.captureFullScreenBitmap() ?: continue
+                val syncRes = try {
+                    moveListOcrSync.syncFromFullScreen(full, currentPrefs.boardRect())
+                } catch (e: Exception) {
+                    Log.d(TAG, "OCR sync skipped: ${e.message}")
+                    null
+                } finally {
+                    if (!full.isRecycled) full.recycle()
+                }
+
+                if (syncRes != null) {
+                    val synced = boardTracker.syncToExactBoard(syncRes.board, syncRes.allBoardsFromStart)
+                    lastMovedByColor = synced.board.sideToMove.opposite()
+                    pendingBlunderCheck = true
+                    gameReview.reset()
+                    syncRes.appliedMoves.forEach { gameReview.recordMove(it.toUci()) }
+
+                    controlBubble.updateState(
+                        prefs = currentPrefs,
+                        paused = isPaused.get(),
+                        turn = synced.board.sideToMove,
+                        opening = OpeningBook.lookup(gameReview.getUciMoves())
+                    )
+                    captureCleanBaselineAfterMove(synced.board)
+                    engineCoordinator.analyzePosition(synced.board, synced.history, currentPrefs)
                 }
             }
         }
@@ -647,6 +729,8 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
         val reset = boardTracker.reset()
         gameReview.reset()
         zeroModelVision.reset()
+        moveListOcrSync.reset()
+        midGameScrollHintShown = false
         lastMoveTimestampMs = 0L
         captureCleanBaselineAndAnalyze()
         controlBubble.updateState(currentPrefs, isPaused.get(), reset.board.sideToMove, opening = null)
@@ -706,6 +790,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
     private fun stopOverlayService() {
         if (!isCleaningUp.compareAndSet(false, true)) return
         _isRunning.value = false
+        ocrLoopJob?.cancel()
         baselineRefreshJob?.cancel()
         blunderAlertClearJob?.cancel()
         captureManager.close()
@@ -713,6 +798,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
         controlBubble.detach()
         arrowOverlay.detach()
         engineCoordinator.close()
+        moveListOcrSync.close()
         pieceClassifier.close()
         lastCroppedFrameCopy?.let { if (!it.isRecycled) it.recycle() }
         lastCroppedFrameCopy = null
@@ -734,7 +820,8 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
             controlBubble.detach()
             arrowOverlay.detach()
             engineCoordinator.close()
-            pieceClassifier.close()
+            moveListOcrSync.close()
+        pieceClassifier.close()
             lastCroppedFrameCopy?.let { if (!it.isRecycled) it.recycle() }
             lastCroppedFrameCopy = null
         }

@@ -71,6 +71,18 @@ class BoardStateTracker(
     /**
      * Commits 1 or 2 already-verified legal moves detected by ZeroModelVisionTracker.
      */
+    /**
+     * Authoritatively replaces board state & history from ground-truth Move-List OCR.
+     */
+    fun syncToExactBoard(board: ChessBoard, fullBoardsFromStart: List<ChessBoard>): BoardUpdateResult.ForceSynced = synchronized(lock) {
+        currentBoard = board
+        historyBuffer.clear()
+        val recent = fullBoardsFromStart.takeLast(MAX_HISTORY)
+        recent.forEach { historyBuffer.addLast(it) }
+        if (historyBuffer.isEmpty()) historyBuffer.addLast(board)
+        BoardUpdateResult.ForceSynced(currentBoard, historyBuffer.toList())
+    }
+
     fun applyVerifiedMoves(moves: List<Move>): BoardUpdateResult = synchronized(lock) {
         if (moves.isEmpty()) return@synchronized BoardUpdateResult.Unchanged
         var board = currentBoard
