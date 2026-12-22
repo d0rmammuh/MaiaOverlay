@@ -276,7 +276,7 @@ private fun MainDashboardScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text("MaiaOverlay v6.1", fontWeight = FontWeight.Bold, fontSize = 21.sp, letterSpacing = (-0.2).sp)
+                        Text("MaiaOverlay v7.0", fontWeight = FontWeight.Bold, fontSize = 21.sp, letterSpacing = (-0.2).sp)
                         Text(
                             "ML Kit Move-List OCR • Hybrid Cloud + Offline Analyzer",
                             fontSize = 12.sp,

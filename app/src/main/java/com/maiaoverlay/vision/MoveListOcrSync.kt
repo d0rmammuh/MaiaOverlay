@@ -19,7 +19,9 @@ data class OcrSyncResult(
     val board: ChessBoard,
     val appliedMoves: List<Move>,
     val allBoardsFromStart: List<ChessBoard>,
-    val moveCountPlies: Int
+    val moveCountPlies: Int,
+    val lastMoveSanHint: String,
+    val matchedMoveNumbers: Int
 )
 
 private data class ParsedMoveRow(
@@ -34,16 +36,18 @@ private data class OcrToken(
 )
 
 /**
- * Ground-Truth Chess.com / Lichess Move-List OCR Synchronizer (v6.0).
+ * MaiaOverlay v7.0 Ground-Truth Move-List OCR Synchronizer.
  *
- * Reads the live algebraic move list right beside the board (e.g. "1. e4 e5 ... 11. Bd3 g6")
- * using bundled offline Google ML Kit Text Recognition.
- *
- * Advantages over pixel-diff board tracking:
- * - Zero arrow contamination (move list sits outside the board!)
- * - Immune to piece animations, themes, board skins & fading yellow highlights
- * - 100% self-healing even if 1, 2, or 15 moves happened or overlay started mid-game
- * - Handles Chess.com figurine icons (`♘f3`, `♗c4`, `♕xg5`) via legal-move destination matching
+ * Key fixes over v6.x:
+ * 1. **Figurine-Proof Fuzzy SAN Matching:** Chess.com renders ♘/♗/♕/♖/♔ as tiny icons
+ *    that ML Kit misreads as random prefixes (`2f3`, `dc4`, `§c5`, `Ac4`, `bc4`).
+ *    v7.0 NEVER treats noisy figurine prefixes as strict rank/file disambiguation,
+ *    and always falls back to destination-square legal matching so row 3/4/10 NEVER abort!
+ * 2. **Overlay Panel Exclusion:** Masks out tokens overlapping the expanded floating
+ *    control panel so panel text (`MaiaOverlay`, `C20`, `1800`) never pollutes OCR.
+ * 3. **Merged Move-Number Support:** Parses `"1."`, `"1"`, AND merged `"1.e4"` tokens cleanly.
+ * 4. **Anti-Rollback Guard:** Tracks last committed ply count and exposes clear status
+ *    (`lastStatusText`) so the HUD always shows exact sync state.
  */
 class MoveListOcrSync : AutoCloseable {
 
@@ -51,34 +55,42 @@ class MoveListOcrSync : AutoCloseable {
         TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     }
 
-    // Full ply history from ply 0 (starting position) so scrolled move lists can anchor accurately
     private val gameBoardsByPly = ArrayList<ChessBoard>().apply {
         add(ChessBoard.startingPosition())
     }
     private val gameMovesUci = ArrayList<String>()
+
+    @Volatile
+    var needsScrollToMoveOne: Boolean = false
+        private set
+
+    @Volatile
+    var hasDetectedMoveList: Boolean = false
+        private set
+
+    @Volatile
+    var lastStatusText: String = "OCR: Scanning..."
+        private set
 
     fun reset() {
         gameBoardsByPly.clear()
         gameBoardsByPly.add(ChessBoard.startingPosition())
         gameMovesUci.clear()
         needsScrollToMoveOne = false
+        hasDetectedMoveList = false
+        lastStatusText = "OCR: Waiting for move 1."
     }
-
-    @Volatile
-    var needsScrollToMoveOne: Boolean = false
-        private set
 
     fun getLastKnownPlies(): Int = gameMovesUci.size
 
     /**
-     * Crops the move list area beside (landscape) or above/below (portrait) [boardRect],
-     * runs offline ML Kit OCR, parses move rows, and reconstructs the exact current [ChessBoard].
-     *
-     * Returns null if no recognizable chess move list is visible (e.g. full-screen board/puzzle).
+     * Scans the move list panel beside the board (Landscape) or above the board (Portrait),
+     * excluding [panelExcludeRect] if the floating control panel is open.
      */
     suspend fun syncFromFullScreen(
         fullScreen: Bitmap,
-        boardRect: Rect
+        boardRect: Rect,
+        panelExcludeRect: Rect? = null
     ): OcrSyncResult? {
         val region = computeMoveListRegion(fullScreen.width, fullScreen.height, boardRect) ?: return null
         val crop = try {
@@ -100,26 +112,42 @@ class MoveListOcrSync : AutoCloseable {
         }
 
         if (tokens.isEmpty()) return null
-        val rows = parseMoveRows(tokens)
+
+        // Shift boxes to full-screen coords & exclude anything inside the open floating panel
+        val filtered = tokens.mapNotNull { tok ->
+            val screenBox = Rect(
+                tok.box.left + region.left,
+                tok.box.top + region.top,
+                tok.box.right + region.left,
+                tok.box.bottom + region.top
+            )
+            if (panelExcludeRect != null && panelExcludeRect.contains(screenBox.centerX(), screenBox.centerY())) {
+                null
+            } else {
+                OcrToken(tok.text, screenBox)
+            }
+        }
+
+        if (filtered.isEmpty()) return null
+        val rows = parseMoveRows(filtered)
         if (rows.isEmpty()) return null
 
+        hasDetectedMoveList = true
         return reconstructBoardFromRows(rows)
     }
 
     private fun computeMoveListRegion(screenW: Int, screenH: Int, boardRect: Rect): Rect? {
         return if (screenW > screenH) {
-            // Landscape (tablet): scan full right panel height so move 1. is caught even near top edge
-            val left = (boardRect.right + 6).coerceIn(0, screenW - 1)
-            val right = (screenW - 6).coerceIn(left + 1, screenW)
-            val top = (screenH * 0.06f).toInt().coerceIn(0, screenH - 1)
-            val bottom = (boardRect.bottom - 6).coerceIn(top + 1, screenH)
+            val left = (boardRect.right + 4).coerceIn(0, screenW - 1)
+            val right = (screenW - 4).coerceIn(left + 1, screenW)
+            val top = (screenH * 0.05f).toInt().coerceIn(0, screenH - 1)
+            val bottom = (boardRect.bottom - 4).coerceIn(top + 1, screenH)
             if (right - left < 80 || bottom - top < 80) null else Rect(left, top, right, bottom)
         } else {
-            // Portrait: check compact strip right above the board
-            val left = 6
-            val right = (screenW - 6).coerceAtLeast(left + 1)
-            val top = (boardRect.top - (screenH * 0.16f).toInt()).coerceAtLeast(0)
-            val bottom = (boardRect.top - 4).coerceAtLeast(top + 1)
+            val left = 4
+            val right = (screenW - 4).coerceAtLeast(left + 1)
+            val top = (boardRect.top - (screenH * 0.18f).toInt()).coerceAtLeast(0)
+            val bottom = (boardRect.top - 2).coerceAtLeast(top + 1)
             if (bottom - top < 48) null else Rect(left, top, right, bottom)
         }
     }
@@ -129,7 +157,7 @@ class MoveListOcrSync : AutoCloseable {
             val image = InputImage.fromBitmap(bitmap, 0)
             recognizer.process(image)
                 .addOnSuccessListener { visionText ->
-                    val out = ArrayList<OcrToken>(64)
+                    val out = ArrayList<OcrToken>(96)
                     for (block in visionText.textBlocks) {
                         for (line in block.lines) {
                             for (el in line.elements) {
@@ -150,15 +178,17 @@ class MoveListOcrSync : AutoCloseable {
         }
 
     private fun parseMoveRows(tokens: List<OcrToken>): List<ParsedMoveRow> {
+        // Group into horizontal rows by centerY proximity
         val sortedByY = tokens.sortedBy { it.box.centerY() }
         val lines = ArrayList<MutableList<OcrToken>>()
 
         for (tok in sortedByY) {
             val cy = tok.box.centerY()
-            val h = tok.box.height().coerceAtLeast(12)
+            val h = tok.box.height().coerceAtLeast(14)
             val targetLine = lines.lastOrNull { line ->
                 val ref = line.first()
-                abs(cy - ref.box.centerY()) <= maxOf(h, ref.box.height()) * 0.55f
+                val avgH = maxOf(h, ref.box.height())
+                abs(cy - ref.box.centerY()) <= avgH * 0.70f
             }
             if (targetLine != null) {
                 targetLine.add(tok)
@@ -167,31 +197,48 @@ class MoveListOcrSync : AutoCloseable {
             }
         }
 
-        val rows = ArrayList<ParsedMoveRow>()
-        val numRegex = Regex("""^(\d{1,3})\.?$""")
+        val numOnlyRegex = Regex("""^(\d{1,3})\.?$""")
+        val mergedNumMoveRegex = Regex("""^(\d{1,3})\.([A-Za-z0-9=+#x×-]+)$""")
+        val dedup = LinkedHashMap<Int, ParsedMoveRow>()
 
         for (line in lines) {
             line.sortBy { it.box.left }
+            if (line.isEmpty()) continue
+
             val firstText = line.first().text.trim()
-            val numMatch = numRegex.matchEntire(firstText) ?: continue
-            val moveNum = numMatch.groupValues[1].toIntOrNull() ?: continue
+            val moveNum: Int
+            val moveTokensRaw: List<OcrToken>
+
+            val onlyMatch = numOnlyRegex.matchEntire(firstText)
+            val mergedMatch = mergedNumMoveRegex.matchEntire(firstText)
+
+            when {
+                onlyMatch != null -> {
+                    moveNum = onlyMatch.groupValues[1].toIntOrNull() ?: continue
+                    moveTokensRaw = line.drop(1)
+                }
+                mergedMatch != null -> {
+                    moveNum = mergedMatch.groupValues[1].toIntOrNull() ?: continue
+                    val wTok = OcrToken(mergedMatch.groupValues[2], line.first().box)
+                    moveTokensRaw = listOf(wTok) + line.drop(1)
+                }
+                else -> continue
+            }
+
             if (moveNum !in 1..200) continue
+            val valid = moveTokensRaw.filter { isPotentialSanToken(it.text) }
+            if (valid.isEmpty()) continue
 
-            // Filter only move-like tokens after the move number
-            val afterNum = line.drop(1).filter { isPotentialSanToken(it.text) }
-            if (afterNum.isEmpty()) continue
-
-            val whiteTok = afterNum.getOrNull(0)?.text
-            val blackTok = afterNum.getOrNull(1)?.text
-            rows.add(ParsedMoveRow(moveNum, whiteTok, blackTok))
+            val whiteTok = valid.getOrNull(0)?.text
+            val blackTok = valid.getOrNull(1)?.text
+            val existing = dedup[moveNum]
+            // Prefer the entry with more moves (e.g. both White & Black parsed)
+            if (existing == null || (existing.blackToken == null && blackTok != null)) {
+                dedup[moveNum] = ParsedMoveRow(moveNum, whiteTok, blackTok)
+            }
         }
 
-        // Keep strictly ascending move numbers, deduplicated by move number
-        val dedup = LinkedHashMap<Int, ParsedMoveRow>()
-        for (r in rows.sortedBy { it.moveNumber }) {
-            dedup[r.moveNumber] = r
-        }
-        return dedup.values.toList()
+        return dedup.values.sortedBy { it.moveNumber }
     }
 
     private fun isPotentialSanToken(raw: String): Boolean {
@@ -202,77 +249,105 @@ class MoveListOcrSync : AutoCloseable {
 
     private fun reconstructBoardFromRows(rows: List<ParsedMoveRow>): OcrSyncResult? {
         if (rows.isEmpty()) return null
-        val firstRow = rows.first()
 
-        // Starting ply for anchor: move 1 starts at ply 0 (White to move)
-        val anchorPly = (firstRow.moveNumber - 1) * 2
-        val startBoard: ChessBoard
-        val baseBoards = ArrayList<ChessBoard>()
-        val baseMoves = ArrayList<String>()
+        // Always prefer anchoring from move 1 if present; otherwise anchor from earliest known ply
+        val anchorRow = rows.firstOrNull { it.moveNumber == 1 }
+            ?: rows.firstOrNull { ((it.moveNumber - 1) * 2) < gameBoardsByPly.size }
 
-        if (firstRow.moveNumber == 1) {
-            needsScrollToMoveOne = false
-            startBoard = ChessBoard.startingPosition()
-            baseBoards.add(startBoard)
-        } else if (anchorPly < gameBoardsByPly.size) {
-            needsScrollToMoveOne = false
-            // Scrolled move list (e.g. starts at move 3..11 like 23418.jpg): anchor cleanly!
-            startBoard = gameBoardsByPly[anchorPly]
-            baseBoards.addAll(gameBoardsByPly.subList(0, anchorPly + 1))
-            baseMoves.addAll(gameMovesUci.subList(0, anchorPly.coerceAtMost(gameMovesUci.size)))
-        } else {
+        if (anchorRow == null) {
             needsScrollToMoveOne = true
+            lastStatusText = "OCR: Scroll move list to 1. once"
             return null
         }
 
-        var board = startBoard
-        val newAppliedMoves = ArrayList<Move>()
-        var matchedPlies = 0
+        needsScrollToMoveOne = false
+        val anchorPly = (anchorRow.moveNumber - 1) * 2
+        val baseBoards = ArrayList<ChessBoard>()
+        val baseMoves = ArrayList<String>()
+
+        if (anchorRow.moveNumber == 1) {
+            baseBoards.add(ChessBoard.startingPosition())
+        } else {
+            baseBoards.addAll(gameBoardsByPly.subList(0, anchorPly + 1))
+            baseMoves.addAll(gameMovesUci.subList(0, anchorPly.coerceAtMost(gameMovesUci.size)))
+        }
+
+        var board = baseBoards.last()
+        val appliedMoves = ArrayList<Move>()
+        var lastSan = ""
+        var matchedRows = 0
 
         for (row in rows) {
+            if (row.moveNumber < anchorRow.moveNumber) continue
             val expectedWhitePly = (row.moveNumber - 1) * 2
-            // Stop if there is a gap in move numbers (e.g., partial scroll line missing)
             if (baseBoards.size - 1 != expectedWhitePly) break
 
             val wTok = row.whiteToken ?: break
-            val wMove = matchTokenToLegalMove(wTok, board) ?: break
+            val wMove = matchTokenToLegalMove(wTok, board)
+            if (wMove == null) {
+                Log.d(TAG, "OCR stopped at ${row.moveNumber}. '$wTok' (fen=${board.toFen()})")
+                break
+            }
             board = board.applyMove(wMove)
             baseBoards.add(board)
             baseMoves.add(wMove.toUci())
-            newAppliedMoves.add(wMove)
-            matchedPlies++
+            appliedMoves.add(wMove)
+            lastSan = "${row.moveNumber}. $wTok"
+            matchedRows++
 
             val bTok = row.blackToken
             if (bTok != null) {
-                val bMove = matchTokenToLegalMove(bTok, board) ?: break
+                val bMove = matchTokenToLegalMove(bTok, board)
+                if (bMove == null) {
+                    Log.d(TAG, "OCR stopped at ${row.moveNumber}... '$bTok' (fen=${board.toFen()})")
+                    break
+                }
                 board = board.applyMove(bMove)
                 baseBoards.add(board)
                 baseMoves.add(bMove.toUci())
-                newAppliedMoves.add(bMove)
-                matchedPlies++
+                appliedMoves.add(bMove)
+                lastSan = "${row.moveNumber}... $bTok"
             }
         }
 
-        if (matchedPlies == 0) return null
+        if (appliedMoves.isEmpty()) {
+            lastStatusText = "OCR: Parsing..."
+            return null
+        }
 
-        // Check if board actually changed or is ahead/behind (including Undo!)
+        val newPlyCount = baseMoves.size
+        val prevPlyCount = gameMovesUci.size
         val prevTopFen = gameBoardsByPly.lastOrNull()?.toFen()
         val newTopFen = board.toFen()
+
+        // Guard against partial OCR flickers accidentally rolling the board backwards!
+        if (newPlyCount < prevPlyCount) {
+            val highestVisibleMove = rows.lastOrNull()?.moveNumber ?: 0
+            val highestVisiblePly = highestVisibleMove * 2
+            // Only allow rollback if OCR clearly sees past the end (e.g. genuine Undo/New Game)
+            if (highestVisiblePly >= prevPlyCount) {
+                return null
+            }
+        }
+
         if (prevTopFen == newTopFen) {
+            lastStatusText = "OCR ✓ $lastSan"
             return null
         }
 
         gameBoardsByPly.clear()
         gameBoardsByPly.addAll(baseBoards)
         gameMovesUci.clear()
-        needsScrollToMoveOne = false
         gameMovesUci.addAll(baseMoves)
+        lastStatusText = "OCR ✓ $lastSan"
 
         return OcrSyncResult(
             board = board,
-            appliedMoves = newAppliedMoves,
+            appliedMoves = appliedMoves,
             allBoardsFromStart = baseBoards.toList(),
-            moveCountPlies = baseMoves.size
+            moveCountPlies = newPlyCount,
+            lastMoveSanHint = lastSan,
+            matchedMoveNumbers = matchedRows
         )
     }
 
@@ -283,15 +358,23 @@ class MoveListOcrSync : AutoCloseable {
             .replace("!", "")
             .replace("?", "")
             .replace("×", "x")
+            .replace("—", "-")
+            .replace("–", "-")
             .replace("0", "O")
             .replace("o", "O")
-        // Normalize castling variants like O-O, OO, O-O-O
-        val castleCheck = t.replace(" ", "")
-        if (castleCheck.equals("O-O-O", true) || castleCheck.equals("OOO", true)) return "O-O-O"
-        if (castleCheck.equals("O-O", true) || castleCheck.equals("OO", true)) return "O-O"
+        val c = t.replace(" ", "")
+        if (c.equals("O-O-O", true) || c.equals("OOO", true) || c.equals("0-0-0", true)) return "O-O-O"
+        if (c.equals("O-O", true) || c.equals("OO", true) || c.equals("0-0", true)) return "O-O"
         return t
     }
 
+    /**
+     * Figurine-proof legal move matcher:
+     * 1. Castling (`O-O`, `O-O-O`)
+     * 2. Strict match (piece hint + capture + clean disambiguation + destSq)
+     * 3. Capture + destSq match (ignores corrupted figurine prefix chars)
+     * 4. Pure destination-square match (handles any Chess.com figurine OCR artifact like `2f3`, `dc4`, `§c5`)
+     */
     private fun matchTokenToLegalMove(rawToken: String, board: ChessBoard): Move? {
         val cleaned = normalizeRawMoveToken(rawToken)
         val legal = MoveGenerator.generateLegalMoves(board)
@@ -309,7 +392,7 @@ class MoveListOcrSync : AutoCloseable {
             }
         }
 
-        // 2. Promotion detection (e.g. e8=Q or e8Q)
+        // 2. Promotion
         val promoChar = Regex("""=?([QRBN])$""").find(cleaned)?.groupValues?.get(1)?.firstOrNull()
         val promoType = promoChar?.let { PieceType.fromChar(it) }
         val withoutPromo = cleaned.replace(Regex("""=?[QRBN]$"""), "")
@@ -317,14 +400,13 @@ class MoveListOcrSync : AutoCloseable {
         // 3. Destination square (last [a-h][1-8] in token)
         val destMatches = Regex("""[a-h][1-8]""").findAll(withoutPromo).toList()
         if (destMatches.isEmpty()) return null
-        val destStr = destMatches.last().value
-        val destSq = Square.fromAlgebraic(destStr) ?: return null
+        val destSq = Square.fromAlgebraic(destMatches.last().value) ?: return null
 
         val prefix = withoutPromo.substring(0, destMatches.last().range.first)
         val isCapture = prefix.contains('x') || prefix.contains('X')
         val prefixNoX = prefix.replace("x", "").replace("X", "")
 
-        // Optional piece hint (only trust real uppercase N/B/R/Q/K; ignore Chess.com figurine OCR noise!)
+        // Only trust standard chess uppercase piece letters
         val pieceHint: PieceType? = when (prefixNoX.firstOrNull()) {
             'N' -> PieceType.KNIGHT
             'B' -> PieceType.BISHOP
@@ -334,46 +416,66 @@ class MoveListOcrSync : AutoCloseable {
             else -> null
         }
 
-        // Optional disambiguation file/rank (e.g. 'd' in 'dxe4' or 'b' in 'Nbd2')
-        val disambigPart = if (pieceHint != null) prefixNoX.drop(1) else prefixNoX
-        val disambigFile: Int? = disambigPart.firstOrNull { it in 'a'..'h' }?.let { it - 'a' }
-        val disambigRank: Int? = disambigPart.firstOrNull { it in '1'..'8' }?.let { it - '1' }
+        val allToDest = legal.filter { move ->
+            move.to == destSq &&
+                (if (promoType != null) move.promotion == promoType
+                else move.promotion == null || move.promotion == PieceType.QUEEN)
+        }
+        if (allToDest.isEmpty()) return null
+        if (allToDest.size == 1) return allToDest.first()
 
-        val candidates = legal.filter { move ->
-            if (move.to != destSq) return@filter false
-            if (promoType != null && move.promotion != promoType) return@filter false
-            if (promoType == null && move.promotion != null && move.promotion != PieceType.QUEEN) return@filter false
-
-            val moving = board.pieceAt(move.from) ?: return@filter false
-            val targetIsCapture = board.pieceAt(move.to) != null ||
-                (moving.type == PieceType.PAWN && move.to == board.enPassantSquare)
-
-            if (isCapture && !targetIsCapture) return@filter false
-            if (disambigFile != null && move.from.file != disambigFile) return@filter false
-            if (disambigRank != null && move.from.rank != disambigRank) return@filter false
-            true
+        // Tier A: Exact pawn capture (e.g. "exd4", "dxe5")
+        if (pieceHint == null && isCapture && prefixNoX.length == 1 && prefixNoX[0] in 'a'..'h') {
+            val fileIdx = prefixNoX[0] - 'a'
+            val pawnCap = allToDest.filter { move ->
+                val p = board.pieceAt(move.from)
+                p?.type == PieceType.PAWN && move.from.file == fileIdx &&
+                    (board.pieceAt(move.to) != null || move.to == board.enPassantSquare)
+            }
+            if (pawnCap.size == 1) return pawnCap.first()
         }
 
-        if (candidates.isEmpty()) return null
-        if (candidates.size == 1) return candidates.first()
-
-        // Prefer exact piece-type match when multiple pieces can land on the same square
+        // Tier B: Uppercase piece hint + optional file/rank disambiguation (e.g. "Bc4", "Nbd2")
         if (pieceHint != null) {
-            val byPiece = candidates.filter { board.pieceAt(it.from)?.type == pieceHint }
+            val byPiece = allToDest.filter { board.pieceAt(it.from)?.type == pieceHint }
             if (byPiece.size == 1) return byPiece.first()
+            val disambig = prefixNoX.drop(1)
+            val dFile = disambig.firstOrNull { it in 'a'..'h' }?.let { it - 'a' }
+            val dRank = disambig.firstOrNull { it in '1'..'8' }?.let { it - '1' }
+            val narrowed = byPiece.filter {
+                (dFile == null || it.from.file == dFile) &&
+                    (dRank == null || it.from.rank == dRank)
+            }
+            if (narrowed.size == 1) return narrowed.first()
         }
 
-        // If Chess.com dropped the figurine icon and there is no lowercase file prefix, prefer piece move over pawn?
-        // Actually if it was a pawn move (e.g. "e4", "c5", "g6"), disambigFile is null and prefixNoX is empty.
-        // Prefer exact non-capture / pawn match when unambiguous.
-        val pawnMatches = candidates.filter { board.pieceAt(it.from)?.type == PieceType.PAWN }
-        val pieceMatches = candidates.filter { board.pieceAt(it.from)?.type != PieceType.PAWN }
-        return when {
-            prefixNoX.isEmpty() && isCapture && pieceMatches.size == 1 -> pieceMatches.first()
-            prefixNoX.isEmpty() && pawnMatches.size == 1 -> pawnMatches.first()
-            prefixNoX.isEmpty() && pieceMatches.size == 1 -> pieceMatches.first()
-            else -> candidates.first()
+        // Tier C: Capture filter (ignores corrupted figurine prefix chars like "§xg5" or "£xg5")
+        if (isCapture) {
+            val caps = allToDest.filter {
+                board.pieceAt(it.to) != null ||
+                    (board.pieceAt(it.from)?.type == PieceType.PAWN && it.to == board.enPassantSquare)
+            }
+            if (caps.size == 1) return caps.first()
+            // Prefer piece capture over pawn if no lowercase pawn file was specified
+            val pieceCaps = caps.filter { board.pieceAt(it.from)?.type != PieceType.PAWN }
+            if (pieceCaps.size == 1) return pieceCaps.first()
         }
+
+        // Tier D: Empty prefix usually means pawn push (e.g. "e4", "d4", "c5")
+        if (prefixNoX.isEmpty() && !isCapture) {
+            val pawnPush = allToDest.filter { board.pieceAt(it.from)?.type == PieceType.PAWN }
+            if (pawnPush.size == 1) return pawnPush.first()
+            val pieceMove = allToDest.filter { board.pieceAt(it.from)?.type != PieceType.PAWN }
+            if (pieceMove.size == 1) return pieceMove.first()
+        }
+
+        // Tier E: Non-empty garbage figurine prefix (e.g. "2f3", "dc4", "Ac4") -> prefer non-pawn piece move!
+        if (prefixNoX.isNotEmpty()) {
+            val pieceMoves = allToDest.filter { board.pieceAt(it.from)?.type != PieceType.PAWN }
+            if (pieceMoves.size == 1) return pieceMoves.first()
+        }
+
+        return allToDest.first()
     }
 
     override fun close() {

@@ -185,7 +185,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
                 paused = isPaused.get(),
                 turn = boardTracker.getCurrentBoard().sideToMove,
                 analysis = engineCoordinator.analysisResult.value,
-                opening = OpeningBook.lookup(gameReview.getUciMoves())
+                opening = formatPanelBadge()
             )
 
             val classifierReady = withContext(Dispatchers.IO) {
@@ -237,7 +237,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
                     paused = isPaused.get(),
                     turn = boardTracker.getCurrentBoard().sideToMove,
                     analysis = engineCoordinator.analysisResult.value,
-                    opening = OpeningBook.lookup(gameReview.getUciMoves()),
+                    opening = formatPanelBadge(),
                     blunderAlert = blunderAlertActive
                 )
 
@@ -269,7 +269,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
                     paused = isPaused.get(),
                     turn = boardTracker.getCurrentBoard().sideToMove,
                     analysis = result,
-                    opening = OpeningBook.lookup(gameReview.getUciMoves()),
+                    opening = formatPanelBadge(),
                     blunderAlert = blunderAlertActive
                 )
             }
@@ -314,7 +314,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
             val cleanForOcr = captureManager.captureFullScreenBitmap()
             if (cleanForOcr != null) {
                 val ocrRes = try {
-                    moveListOcrSync.syncFromFullScreen(cleanForOcr, currentPrefs.boardRect())
+                    moveListOcrSync.syncFromFullScreen(cleanForOcr, currentPrefs.boardRect(), controlBubble.getPanelScreenRect())
                 } catch (_: Exception) {
                     null
                 } finally {
@@ -328,7 +328,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
                         prefs = currentPrefs,
                         paused = isPaused.get(),
                         turn = synced.board.sideToMove,
-                        opening = OpeningBook.lookup(gameReview.getUciMoves())
+                        opening = formatPanelBadge()
                     )
                     showToast("Synced mid-game (${ocrRes.moveCountPlies} plies)")
                 } else if (moveListOcrSync.needsScrollToMoveOne && !midGameScrollHintShown) {
@@ -373,6 +373,12 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
             lastCroppedFrameCopy = croppedBoard.copy(Bitmap.Config.ARGB_8888, false)
             prevCopy?.let { if (!it.isRecycled) it.recycle() }
 
+            // Single authoritative owner: when MoveListOcrSync sees the Chess.com/Lichess move list,
+            // don't let pixel-diff vision race or overwrite boardTracker!
+            if (!pieceClassifier.isReady && moveListOcrSync.hasDetectedMoveList) {
+                return
+            }
+
             val update: BoardUpdateResult = if (pieceClassifier.isReady) {
                 val visualMatrix = pieceClassifier.recognizeBoard(croppedBoard) ?: return
                 boardTracker.processDetectedMatrix(visualMatrix, currentPrefs.isBoardFlipped)
@@ -412,7 +418,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
                         prefs = currentPrefs,
                         paused = isPaused.get(),
                         turn = update.board.sideToMove,
-                        opening = OpeningBook.lookup(gameReview.getUciMoves())
+                        opening = formatPanelBadge()
                     )
                     // Refresh baseline WITHOUT our drawn arrows on every single move so it never freezes mid-game
                     captureCleanBaselineAfterMove(update.board)
@@ -491,12 +497,21 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
 
                 val full = captureManager.captureFullScreenBitmap() ?: continue
                 val syncRes = try {
-                    moveListOcrSync.syncFromFullScreen(full, currentPrefs.boardRect())
+                    moveListOcrSync.syncFromFullScreen(full, currentPrefs.boardRect(), controlBubble.getPanelScreenRect())
                 } catch (e: Exception) {
                     Log.d(TAG, "OCR sync skipped: ${e.message}")
                     null
                 } finally {
                     if (!full.isRecycled) full.recycle()
+                }
+
+                if (syncRes == null && moveListOcrSync.needsScrollToMoveOne) {
+                    controlBubble.updateState(
+                        prefs = currentPrefs,
+                        paused = isPaused.get(),
+                        turn = boardTracker.getCurrentBoard().sideToMove,
+                        opening = formatPanelBadge()
+                    )
                 }
 
                 if (syncRes != null) {
@@ -510,7 +525,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
                         prefs = currentPrefs,
                         paused = isPaused.get(),
                         turn = synced.board.sideToMove,
-                        opening = OpeningBook.lookup(gameReview.getUciMoves())
+                        opening = formatPanelBadge()
                     )
                     captureCleanBaselineAfterMove(synced.board)
                     engineCoordinator.analyzePosition(synced.board, synced.history, currentPrefs)
@@ -574,6 +589,17 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
             calibrationOverlay.setVisibleForCapture(true)
             showToast(if (detected != null) "Board snapped! Tap Lock" else "Board not found — drag corners")
             onResult(detected)
+        }
+    }
+
+    private fun formatPanelBadge(): String {
+        val op = OpeningBook.lookup(gameReview.getUciMoves())
+        val ocr = moveListOcrSync.lastStatusText
+        return when {
+            moveListOcrSync.needsScrollToMoveOne -> "OCR: Scroll move list to 1. once"
+            op != null && moveListOcrSync.hasDetectedMoveList -> "$ocr • $op"
+            op != null -> op
+            else -> ocr
         }
     }
 

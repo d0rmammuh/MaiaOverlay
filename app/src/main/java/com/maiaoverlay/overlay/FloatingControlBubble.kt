@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -52,7 +53,7 @@ interface FloatingBubbleCallbacks {
 }
 
 /**
- * MaiaOverlay v6.1 Floating HUD Pill & Modern Obsidian-Glass Control Panel.
+ * MaiaOverlay v7.0 Floating HUD Pill & Modern Obsidian-Glass Control Panel.
  */
 class FloatingControlBubble(
     private val context: Context,
@@ -251,6 +252,15 @@ class FloatingControlBubble(
         isPanelOpen = true
     }
 
+    fun getPanelScreenRect(): Rect? {
+        val p = panelParams ?: return null
+        val v = panelView ?: return null
+        if (!isPanelOpen) return null
+        val w = if (v.width > 0) v.width else p.width
+        val h = if (v.height > 0) v.height else dp(320)
+        return Rect(p.x, p.y, p.x + w, p.y + h)
+    }
+
     fun closePanel() {
         if (!isPanelOpen) return
         panelView?.let {
@@ -297,7 +307,7 @@ class FloatingControlBubble(
             typeface = titleTypeface
         }
         val subtitle = TextView(context).apply {
-            text = "v6.1 • OCR Move-List Sync"
+            text = "v7.0 • OCR Move-List Sync"
             setTextColor(Color.parseColor("#94A3B8"))
             textSize = 10.5f
             typeface = bodyTypeface
