@@ -60,14 +60,14 @@ class EngineCoordinator(
         activeJob = scope.launch(Dispatchers.Default) {
             val maiaDeferred = async(Dispatchers.Default) {
                 if ((prefs.showMaia1 || prefs.showMaia2) && maiaEngine.isLoaded) {
-                    maiaEngine.analyzeDualElo(
+                    maiaEngine.analyzeDualEloWithTopMoves(
                         board = board,
                         history = history,
                         elo1 = prefs.maiaElo1,
                         elo2 = prefs.maiaElo2
                     )
                 } else {
-                    null to null
+                    MaiaDualResult()
                 }
             }
 
@@ -108,13 +108,17 @@ class EngineCoordinator(
                 SfBundle()
             }
 
-            // Emit Maia-3 arrows immediately (~15-40ms) without waiting on Stockfish
-            val (maia1, maia2) = maiaDeferred.await()
+            // Emit Maia-3 Top-3 human arrows immediately (~15-40ms) without waiting on Stockfish
+            val maiaRes = maiaDeferred.await()
+            val maia1 = maiaRes.maia1
+            val maia2 = maiaRes.maia2
+            val maiaTopMoves = maiaRes.maia1Top3
             if (!isActive) return@launch
             _analysisResult.value = _analysisResult.value.copy(
                 fen = fen,
                 maia1 = maia1,
                 maia2 = maia2,
+                maiaTopMoves = maiaTopMoves,
                 isAnalyzing = prefs.showStockfish || prefs.showEvalBar,
                 timestampMs = System.currentTimeMillis()
             )
@@ -126,6 +130,7 @@ class EngineCoordinator(
                 fen = fen,
                 maia1 = maia1,
                 maia2 = maia2,
+                maiaTopMoves = maiaTopMoves,
                 stockfish = sfBundle.primary,
                 altStockfishMoves = sfBundle.alts,
                 threatMove = sfBundle.threat,

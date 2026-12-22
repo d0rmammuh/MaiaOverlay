@@ -43,6 +43,12 @@ import kotlin.math.exp
  *        or explicit underpromotion slots matching CSSLab/maia3 `get_all_possible_moves`.
  *    - Illegal moves are masked to -Inf using MoveGenerator before numerically stable softmax.
  */
+data class MaiaDualResult(
+    val maia1: EngineMoveRecommendation? = null,
+    val maia2: EngineMoveRecommendation? = null,
+    val maia1Top3: List<EngineMoveRecommendation> = emptyList()
+)
+
 class Maia3Engine : AutoCloseable {
 
     private val mutex = Mutex()
@@ -96,7 +102,157 @@ class Maia3Engine : AutoCloseable {
     /**
      * Runs two consecutive fast inferences for [elo1] and [elo2] on the same board tensor.
      */
+    suspend fun analyzeDualEloWithTopMoves(
+        board: ChessBoard,
+        history: List<ChessBoard>,
+        elo1: Int,
+        elo2: Int
+    ): MaiaDualResult = mutex.withLock {
+        val activeSession = session ?: return@withLock MaiaDualResult()
+        val env = ortEnv ?: return@withLock MaiaDualResult()
+
+        val legalMoves = MoveGenerator.generateLegalMoves(board)
+        if (legalMoves.isEmpty()) return@withLock MaiaDualResult()
+
+        val mirrorForBlack = board.sideToMove == Color.BLACK
+        val tokenData = encodeTokens(board, history, tokenChannels, mirrorForBlack)
+        val tokenShape = longArrayOf(1L, 64L, tokenChannels.toLong())
+
+        OnnxTensor.createTensor(env, FloatBuffer.wrap(tokenData), tokenShape).use { tokenTensor ->
+            val top3Elo1 = runSingleEloTopK(
+                env = env,
+                session = activeSession,
+                tokenTensor = tokenTensor,
+                legalMoves = legalMoves,
+                mirrorForBlack = mirrorForBlack,
+                elo = elo1.coerceIn(600, 2600),
+                source = EngineSource.MAIA_ELO_1,
+                k = 3
+            )
+            val rec2 = runSingleEloTopK(
+                env = env,
+                session = activeSession,
+                tokenTensor = tokenTensor,
+                legalMoves = legalMoves,
+                mirrorForBlack = mirrorForBlack,
+                elo = elo2.coerceIn(600, 2600),
+                source = EngineSource.MAIA_ELO_2,
+                k = 1
+            ).firstOrNull()
+            MaiaDualResult(
+                maia1 = top3Elo1.firstOrNull(),
+                maia2 = rec2,
+                maia1Top3 = top3Elo1
+            )
+        }
+    }
+
     suspend fun analyzeDualElo(
+        board: ChessBoard,
+        history: List<ChessBoard>,
+        elo1: Int,
+        elo2: Int
+    ): Pair<EngineMoveRecommendation?, EngineMoveRecommendation?> {
+        val r = analyzeDualEloWithTopMoves(board, history, elo1, elo2)
+        return r.maia1 to r.maia2
+    }
+
+    private fun runSingleEloTopK(
+        env: OrtEnvironment,
+        session: OrtSession,
+        tokenTensor: OnnxTensor,
+        legalMoves: List<Move>,
+        mirrorForBlack: Boolean,
+        elo: Int,
+        source: EngineSource,
+        k: Int
+    ): List<EngineMoveRecommendation> {
+        val inputs = LinkedHashMap<String, OnnxTensor>(3)
+        val createdTensors = ArrayList<OnnxTensor>(2)
+        inputs[tokenInputName] = tokenTensor
+
+        return try {
+            selfEloInputName?.let { name ->
+                val t = createEloTensor(env, elo, eloIsInt64)
+                createdTensors.add(t)
+                inputs[name] = t
+            }
+            oppoEloInputName?.let { name ->
+                val t = createEloTensor(env, elo, eloIsInt64)
+                createdTensors.add(t)
+                inputs[name] = t
+            }
+
+            session.run(inputs).use { result ->
+                val rawOut = result.get(policyOutputName).orElse(result[0])
+                val logits = extractLogits1D(rawOut.value) ?: return emptyList()
+                selectTopKLegalMoves(logits, legalMoves, mirrorForBlack, elo, source, k)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Maia-3 inference failed for ELO $elo", e)
+            emptyList()
+        } finally {
+            createdTensors.forEach { it.close() }
+        }
+    }
+
+    private fun selectTopKLegalMoves(
+        logits: FloatArray,
+        legalMoves: List<Move>,
+        mirrorForBlack: Boolean,
+        elo: Int,
+        source: EngineSource,
+        k: Int
+    ): List<EngineMoveRecommendation> {
+        val legalLogits = FloatArray(legalMoves.size)
+        var maxLogit = Float.NEGATIVE_INFINITY
+
+        for (i in legalMoves.indices) {
+            val canonicalMove = if (mirrorForBlack) legalMoves[i].mirrorVertically() else legalMoves[i]
+            val idx = mapMoveToPolicyIndex(canonicalMove, logits.size)
+            val logit = if (idx in logits.indices) logits[idx] else -1e9f
+            legalLogits[i] = logit
+            if (logit > maxLogit) maxLogit = logit
+        }
+
+        if (maxLogit == Float.NEGATIVE_INFINITY) return emptyList()
+
+        var sumExp = 0.0
+        val exps = DoubleArray(legalMoves.size)
+        for (i in legalLogits.indices) {
+            val e = exp((legalLogits[i] - maxLogit).toDouble())
+            exps[i] = e
+            sumExp += e
+        }
+
+        val scored = ArrayList<Pair<Int, Double>>(legalMoves.size)
+        for (i in exps.indices) {
+            val prob = if (sumExp > 0.0) exps[i] / sumExp else 0.0
+            scored.add(i to prob)
+        }
+        scored.sortByDescending { it.second }
+
+        val limit = k.coerceAtMost(scored.size)
+        val out = ArrayList<EngineMoveRecommendation>(limit)
+        for (rank in 0 until limit) {
+            val (moveIdx, prob) = scored[rank]
+            if (rank > 0 && prob < 0.04) break
+            val pct = (prob * 100.0).toInt().coerceIn(1, 99)
+            out.add(
+                EngineMoveRecommendation(
+                    source = source,
+                    move = legalMoves[moveIdx],
+                    tagText = "$pct%",
+                    probability = prob.toFloat(),
+                    elo = elo
+                )
+            )
+        }
+        return out
+    }
+
+    @Suppress("unused")
+    private suspend fun analyzeDualEloLegacy(
         board: ChessBoard,
         history: List<ChessBoard>,
         elo1: Int,

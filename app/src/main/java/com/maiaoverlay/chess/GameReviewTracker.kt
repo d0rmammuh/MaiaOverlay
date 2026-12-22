@@ -1,7 +1,5 @@
 package com.maiaoverlay.chess
 
-import kotlin.math.abs
-
 enum class MoveClassification(val label: String) {
     BEST("Best"),
     GOOD("Good"),
@@ -19,17 +17,23 @@ data class GameReviewSummary(
     val blunder: Int,
     val estimatedAccuracyPct: Int,
     val lastClassification: MoveClassification?,
-    val lastDeltaPawns: Float?
+    val lastDeltaPawns: Float?,
+    val whiteAccuracyPct: Int = estimatedAccuracyPct,
+    val blackAccuracyPct: Int = estimatedAccuracyPct,
+    val evalHistoryWhiteCp: List<Int> = emptyList()
 )
 
 /**
- * Tracks UCI moves, detects blunders from evaluation swings, computes estimated Accuracy %,
- * and exports a clean PGN string for Lichess/Chess.com review.
+ * Tracks UCI moves, detects blunders from evaluation swings, computes separate White & Black
+ * Accuracy %, records the full centipawn eval curve for the Mini Review Graph, and exports PGN.
  */
 class GameReviewTracker {
     private val uciMoves = ArrayList<String>()
     private var lastEvalWhiteCp: Int? = null
     private val classifications = ArrayList<MoveClassification>()
+    private val whiteClassifications = ArrayList<MoveClassification>()
+    private val blackClassifications = ArrayList<MoveClassification>()
+    private val evalHistoryWhiteCp = ArrayList<Int>()
 
     var lastClassification: MoveClassification? = null
         private set
@@ -39,6 +43,9 @@ class GameReviewTracker {
     fun reset() {
         uciMoves.clear()
         classifications.clear()
+        whiteClassifications.clear()
+        blackClassifications.clear()
+        evalHistoryWhiteCp.clear()
         lastEvalWhiteCp = null
         lastClassification = null
         lastDeltaPawns = null
@@ -61,9 +68,10 @@ class GameReviewTracker {
     ): Boolean {
         val prev = lastEvalWhiteCp
         lastEvalWhiteCp = newEvalWhiteCp
+        evalHistoryWhiteCp.add(newEvalWhiteCp.coerceIn(-1000, 1000))
+        if (evalHistoryWhiteCp.size > 160) evalHistoryWhiteCp.removeAt(0)
         if (prev == null) return false
 
-        // Positive loss means the side that just moved worsened their position
         val lossCp = if (movedBy == Color.WHITE) (prev - newEvalWhiteCp) else (newEvalWhiteCp - prev)
         lastDeltaPawns = -lossCp / 100f
 
@@ -75,8 +83,24 @@ class GameReviewTracker {
             else -> MoveClassification.BLUNDER
         }
         classifications.add(cls)
+        if (movedBy == Color.WHITE) whiteClassifications.add(cls) else blackClassifications.add(cls)
         lastClassification = cls
         return cls == MoveClassification.BLUNDER
+    }
+
+    private fun computeAccuracy(list: List<MoveClassification>): Int {
+        if (list.isEmpty()) return 100
+        var sum = 0f
+        for (c in list) {
+            sum += when (c) {
+                MoveClassification.BEST -> 100f
+                MoveClassification.GOOD -> 86f
+                MoveClassification.INACCURACY -> 65f
+                MoveClassification.MISTAKE -> 38f
+                MoveClassification.BLUNDER -> 10f
+            }
+        }
+        return (sum / list.size).toInt().coerceIn(0, 100)
     }
 
     fun summary(): GameReviewSummary {
@@ -90,13 +114,7 @@ class GameReviewTracker {
                 MoveClassification.BLUNDER -> blun++
             }
         }
-        val total = classifications.size
-        val accuracy = if (total == 0) {
-            100
-        } else {
-            val weighted = (best * 100 + good * 86 + inacc * 65 + mist * 38 + blun * 10).toFloat() / total
-            weighted.toInt().coerceIn(0, 100)
-        }
+        val overallAcc = computeAccuracy(classifications)
         return GameReviewSummary(
             moveCount = uciMoves.size,
             best = best,
@@ -104,9 +122,12 @@ class GameReviewTracker {
             inaccuracy = inacc,
             mistake = mist,
             blunder = blun,
-            estimatedAccuracyPct = accuracy,
+            estimatedAccuracyPct = overallAcc,
             lastClassification = lastClassification,
-            lastDeltaPawns = lastDeltaPawns
+            lastDeltaPawns = lastDeltaPawns,
+            whiteAccuracyPct = computeAccuracy(whiteClassifications),
+            blackAccuracyPct = computeAccuracy(blackClassifications),
+            evalHistoryWhiteCp = evalHistoryWhiteCp.toList()
         )
     }
 

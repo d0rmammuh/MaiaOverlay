@@ -22,6 +22,7 @@ data class AnalysisResult(
     val fen: String = "",
     val maia1: EngineMoveRecommendation? = null,
     val maia2: EngineMoveRecommendation? = null,
+    val maiaTopMoves: List<EngineMoveRecommendation> = emptyList(),
     val stockfish: EngineMoveRecommendation? = null,
     val altStockfishMoves: List<EngineMoveRecommendation> = emptyList(),
     val threatMove: Move? = null,
