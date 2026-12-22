@@ -292,7 +292,7 @@ private fun MainDashboardScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text("MaiaOverlay v12.2", fontWeight = FontWeight.Bold, fontSize = 21.sp, letterSpacing = (-0.2).sp)
+                        Text("MaiaOverlay v13.0", fontWeight = FontWeight.Bold, fontSize = 21.sp, letterSpacing = (-0.2).sp)
                         Text(
                             "Direct-FEN WebView Mode • Accessibility • BoardSight Analyzer",
                             fontSize = 12.sp,

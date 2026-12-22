@@ -23,6 +23,7 @@ data class AnalysisResult(
     val maia1: EngineMoveRecommendation? = null,
     val maia2: EngineMoveRecommendation? = null,
     val stockfish: EngineMoveRecommendation? = null,
+    val altStockfishMoves: List<EngineMoveRecommendation> = emptyList(),
     val threatMove: Move? = null,
     val usedCloud: Boolean = false,
     val isAnalyzing: Boolean = false,

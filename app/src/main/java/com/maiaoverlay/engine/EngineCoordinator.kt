@@ -71,16 +71,23 @@ class EngineCoordinator(
                 }
             }
 
+            data class SfBundle(
+                val primary: EngineMoveRecommendation? = null,
+                val threat: com.maiaoverlay.chess.Move? = null,
+                val usedCloud: Boolean = false,
+                val alts: List<EngineMoveRecommendation> = emptyList()
+            )
+
             val sfDeferred = async(Dispatchers.IO) {
                 if (!prefs.showStockfish && !prefs.showEvalBar && !prefs.showThreatArrow) {
-                    return@async Triple<EngineMoveRecommendation?, com.maiaoverlay.chess.Move?, Boolean>(null, null, false)
+                    return@async SfBundle()
                 }
 
                 val allowCloud = prefs.engineMode != EngineMode.OFFLINE_ONLY
                 if (allowCloud && cloudStockfish.isNetworkAvailable()) {
                     val cloudRes = cloudStockfish.analyze(fen, prefs.stockfishDepth)
                     if (cloudRes != null) {
-                        return@async Triple(cloudRes.recommendation, cloudRes.threatMove, true)
+                        return@async SfBundle(cloudRes.recommendation, cloudRes.threatMove, true, cloudRes.altRecommendations)
                     }
                 }
 
@@ -94,11 +101,11 @@ class EngineCoordinator(
                         useMoveTime = prefs.useStockfishMoveTime
                     )
                     if (localRes != null) {
-                        return@async Triple(localRes.recommendation, localRes.threatMove, false)
+                        return@async SfBundle(localRes.recommendation, localRes.threatMove, false, emptyList())
                     }
                 }
 
-                Triple(null, null, false)
+                SfBundle()
             }
 
             // Emit Maia-3 arrows immediately (~15-40ms) without waiting on Stockfish
@@ -112,16 +119,17 @@ class EngineCoordinator(
                 timestampMs = System.currentTimeMillis()
             )
 
-            // Emit Stockfish + Eval Bar + Threat Move once ready
-            val (sfRec, threat, usedCloud) = sfDeferred.await()
+            // Emit Stockfish + Multi-PV + Eval Bar + Threat Move once ready
+            val sfBundle = sfDeferred.await()
             if (!isActive) return@launch
             _analysisResult.value = AnalysisResult(
                 fen = fen,
                 maia1 = maia1,
                 maia2 = maia2,
-                stockfish = sfRec,
-                threatMove = threat,
-                usedCloud = usedCloud,
+                stockfish = sfBundle.primary,
+                altStockfishMoves = sfBundle.alts,
+                threatMove = sfBundle.threat,
+                usedCloud = sfBundle.usedCloud,
                 isAnalyzing = false,
                 timestampMs = System.currentTimeMillis()
             )

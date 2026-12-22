@@ -15,7 +15,8 @@ import kotlin.math.abs
 
 data class CloudEvalResult(
     val recommendation: EngineMoveRecommendation,
-    val threatMove: Move? = null
+    val threatMove: Move? = null,
+    val altRecommendations: List<EngineMoveRecommendation> = emptyList()
 )
 
 /**
@@ -50,7 +51,7 @@ class CloudStockfishEngine(private val context: Context) {
     private fun queryLichessCloudEval(fen: String): CloudEvalResult? {
         return try {
             val encodedFen = URLEncoder.encode(fen, "UTF-8")
-            val url = URL("https://lichess.org/api/cloud-eval?fen=$encodedFen&multiPv=1")
+            val url = URL("https://lichess.org/api/cloud-eval?fen=$encodedFen&multiPv=3")
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 connectTimeout = 1100
                 readTimeout = 1200
@@ -74,6 +75,24 @@ class CloudStockfishEngine(private val context: Context) {
                 val mate = if (pv0.has("mate")) pv0.getInt("mate") else null
                 val tag = formatEvalTag(cp, mate)
 
+                val alts = ArrayList<EngineMoveRecommendation>(2)
+                for (i in 1 until minOf(pvs.length(), 3)) {
+                    val pvi = pvs.optJSONObject(i) ?: continue
+                    val altTokens = pvi.optString("moves", "").trim().split(' ').filter { it.isNotBlank() }
+                    val altMove = altTokens.firstOrNull()?.let { Move.fromUci(it) } ?: continue
+                    val altCp = if (pvi.has("cp")) pvi.getInt("cp") else null
+                    val altMate = if (pvi.has("mate")) pvi.getInt("mate") else null
+                    alts.add(
+                        EngineMoveRecommendation(
+                            source = EngineSource.STOCKFISH,
+                            move = altMove,
+                            tagText = formatEvalTag(altCp, altMate),
+                            centipawns = altCp,
+                            mateIn = altMate
+                        )
+                    )
+                }
+
                 CloudEvalResult(
                     recommendation = EngineMoveRecommendation(
                         source = EngineSource.STOCKFISH,
@@ -82,7 +101,8 @@ class CloudStockfishEngine(private val context: Context) {
                         centipawns = cp,
                         mateIn = mate
                     ),
-                    threatMove = threatMove
+                    threatMove = threatMove,
+                    altRecommendations = alts
                 )
             } finally {
                 conn.disconnect()
