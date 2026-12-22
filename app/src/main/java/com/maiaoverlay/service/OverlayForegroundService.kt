@@ -22,6 +22,7 @@ import com.maiaoverlay.assets.ModelManager
 import com.maiaoverlay.capture.ScreenCaptureManager
 import com.maiaoverlay.data.OverlayPreferences
 import com.maiaoverlay.data.PreferencesRepository
+import com.maiaoverlay.engine.AnalysisResult
 import com.maiaoverlay.engine.EngineCoordinator
 import com.maiaoverlay.overlay.ArrowOverlayView
 import com.maiaoverlay.overlay.BoardCalibrationOverlay
@@ -47,8 +48,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Foreground service (`foregroundServiceType="mediaProjection"`) orchestrating:
- * - Hybrid Vision (OnnxPieceClassifier if loaded, otherwise Built-in ZeroModelVisionTracker)
- * - One-Tap Auto-Detect Board + Portrait/Landscape automatic rotation recovery
+ * - Stabilized Hybrid Vision (ZeroModel occupancy tracker with overlay-arrow exclusion + optional ONNX)
+ * - 2-stage Auto-Detect Board + Portrait/Landscape automatic rotation recovery
  * - Hybrid Cloud + Offline EngineCoordinator (Maia-3 + Cloud/Local Stockfish)
  * - Smooth Animated ArrowOverlayView + Draggable FloatingControlBubble
  */
@@ -138,12 +139,14 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
         super.onConfigurationChanged(newConfig)
         if (!_isRunning.value) return
 
-        // Dynamically resize VirtualDisplay on Portrait <-> Landscape rotation & auto-re-detect board
         serviceScope.launch {
             delay(250L)
             val rotated = captureManager.handleOrientationChange()
             if (rotated && !isCalibrating.get()) {
+                arrowOverlay.visibility = android.view.View.INVISIBLE
+                delay(120L)
                 val detected = detectBoardOnScreen()
+                arrowOverlay.visibility = android.view.View.VISIBLE
                 if (detected != null) {
                     prefsRepo.saveBoardCalibration(detected, currentPrefs.isBoardFlipped)
                     captureManager.updateBoardRect(detected)
@@ -173,7 +176,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
             val (maiaReady, sfReady) = engineCoordinator.initializeEngines()
             Log.i(
                 TAG,
-                "Pipeline v2 ready: onnxClassifier=$classifierReady (zeroModel=ON), maia3=$maiaReady, localSf=$sfReady"
+                "Pipeline v2.1 ready: onnxClassifier=$classifierReady, maia3=$maiaReady, localSf=$sfReady"
             )
 
             val started = captureManager.startCapture(
@@ -235,6 +238,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
 
         serviceScope.launch {
             engineCoordinator.analysisResult.collect { result ->
+                updateIgnoredArrowSquares(result)
                 renderArrowOverlay()
                 controlBubble.updateState(
                     prefs = currentPrefs,
@@ -246,21 +250,30 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
         }
     }
 
+    /**
+     * Excludes squares currently covered by our own drawn arrows from false occupancy flips.
+     */
+    private fun updateIgnoredArrowSquares(result: AnalysisResult) {
+        val ignored = HashSet<Int>(8)
+        result.maia1?.move?.let { ignored.add(it.from.index); ignored.add(it.to.index) }
+        result.maia2?.move?.let { ignored.add(it.from.index); ignored.add(it.to.index) }
+        result.stockfish?.move?.let { ignored.add(it.from.index); ignored.add(it.to.index) }
+        result.threatMove?.let { ignored.add(it.from.index); ignored.add(it.to.index) }
+        zeroModelVision.setIgnoredOverlaySquares(ignored)
+    }
+
     private suspend fun handleStableBoardFrame(croppedBoard: Bitmap) {
         try {
             if (isPaused.get() || isCalibrating.get()) return
 
-            // Keep a lightweight copy for instant Force Sync FEN
             val prevCopy = lastCroppedFrameCopy
             lastCroppedFrameCopy = croppedBoard.copy(Bitmap.Config.ARGB_8888, false)
             prevCopy?.let { if (!it.isRecycled) it.recycle() }
 
             val update: BoardUpdateResult = if (pieceClassifier.isReady) {
-                // Primary ONNX 13-class piece classifier path
                 val visualMatrix = pieceClassifier.recognizeBoard(croppedBoard) ?: return
                 boardTracker.processDetectedMatrix(visualMatrix, currentPrefs.isBoardFlipped)
             } else {
-                // Built-in Zero-Model Legal Move Square-Diff path (works without piece_classifier.onnx!)
                 val detectedMoves = zeroModelVision.detectLegalMoveFromDiff(
                     boardBitmap = croppedBoard,
                     currentBoard = boardTracker.getCurrentBoard(),
@@ -275,7 +288,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
 
             when (update) {
                 is BoardUpdateResult.Transitioned -> {
-                    Log.d(TAG, "Move detected: ${update.appliedMoves.joinToString { it.toUci() }}")
+                    Log.d(TAG, "Confirmed legal move: ${update.appliedMoves.joinToString { it.toUci() }}")
                     controlBubble.updateState(currentPrefs, isPaused.get(), update.board.sideToMove)
                     engineCoordinator.analyzePosition(update.board, update.history, currentPrefs)
                 }
@@ -316,11 +329,11 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
     private fun runAutoDetectForCalibration(onResult: (Rect?) -> Unit) {
         serviceScope.launch {
             calibrationOverlay.setVisibleForCapture(false)
-            delay(160L)
+            delay(180L)
             val detected = detectBoardOnScreen()
             calibrationOverlay.setVisibleForCapture(true)
             if (detected != null) {
-                showToast("Chessboard auto-detected!")
+                showToast("Board snapped! Adjust if needed & tap Lock")
             } else {
                 showToast("Board not found — drag corners manually")
             }
@@ -393,7 +406,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
     override fun onAutoDetectBoard() {
         serviceScope.launch {
             arrowOverlay.visibility = android.view.View.INVISIBLE
-            delay(140L)
+            delay(160L)
             val detected = detectBoardOnScreen()
             arrowOverlay.visibility = android.view.View.VISIBLE
 
@@ -454,7 +467,6 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
                     if (mat != null) {
                         boardTracker.forceSyncFromMatrix(mat, currentPrefs.isBoardFlipped, boardTracker.getCurrentBoard().sideToMove)
                     } else {
-                        // Re-anchor zero-model diff baseline to current board
                         zeroModelVision.learnTemplates(frame, boardTracker.getCurrentBoard(), currentPrefs.isBoardFlipped)
                         BoardUpdateResult.ForceSynced(boardTracker.getCurrentBoard(), boardTracker.getRecentHistory())
                     }
