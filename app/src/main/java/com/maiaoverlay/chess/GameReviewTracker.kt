@@ -9,15 +9,16 @@ enum class MoveClassification(
     val symbol: String,
     val colorHex: String
 ) {
-    BRILLIANT("Brilliant", "!!", "#1BADA6"),
-    GREAT("Great", "!", "#5C8BB0"),
-    BEST("Best", "★", "#81B64C"),
-    EXCELLENT("Excellent", "✓", "#96BC4B"),
-    GOOD("Good", "○", "#95AF8A"),
-    BOOK("Book", "📖", "#A88865"),
-    INACCURACY("Inaccuracy", "?!", "#F7C631"),
-    MISTAKE("Mistake", "?", "#E6912C"),
-    BLUNDER("Blunder", "??", "#CA3431")
+    BRILLIANT("Brilliant", "!!", "#26C2A3"),
+    GREAT("Great", "!", "#749BBF"),
+    BEST("Best", "★", "#5BA829"),
+    EXCELLENT("Excellent", "✓✓", "#6EAF20"),
+    GOOD("Good", "✓", "#73A45A"),
+    BOOK("Book", "📖", "#C49A2A"),
+    INACCURACY("Inaccuracy", "?!", "#E8BA02"),
+    MISTAKE("Mistake", "?", "#E5820D"),
+    MISS("Miss", "×", "#D45959"),
+    BLUNDER("Blunder", "??", "#CF3120")
 }
 
 data class KeyMoment(
@@ -37,6 +38,7 @@ data class SideClassificationCounts(
     val book: Int = 0,
     val inaccuracy: Int = 0,
     val mistake: Int = 0,
+    val miss: Int = 0,
     val blunder: Int = 0
 )
 
@@ -61,11 +63,11 @@ data class GameReviewSummary(
 )
 
 /**
- * Chess.com / Lichess Expected-Points (Win%) move classifier & Game Review engine.
+ * Chess.com / Lichess Expected-Points (Win%) 10-tier move classifier & Game Review engine.
  *
  * Uses Win% logistic curve instead of raw centipawn deltas so winning positions
- * (+8.0 -> +5.5) are NEVER falsely flagged as Blunders, and Brilliant moves require
- * a genuine non-obvious sacrifice that maintains/improves winning chances.
+ * (+8.0 -> +5.5) are NEVER falsely flagged as Blunders, detects genuine Missed Wins (MISS),
+ * and requires a real sacrifice for Brilliant moves.
  */
 class GameReviewTracker {
     private val uciMoves = ArrayList<String>()
@@ -162,12 +164,11 @@ class GameReviewTracker {
         lastDeltaPawns = cpDeltaMover / 100f
 
         val cls = when {
-            // Genuine Brilliant: real sacrifice in a non-trivial position (not already >88% won or dead lost <20%)
-            // that keeps/improves winning chances (<= 2.0% win loss)
+            // Genuine Brilliant: real sacrifice in a non-trivial position
             wasMaterialSacrifice && prevMoverWin in 22f..88f && newMoverWin >= 45f && winLoss <= 2.0f ->
                 MoveClassification.BRILLIANT
 
-            // Great Move: exact/near-best move that was the ONLY good move (big gap over 2nd best)
+            // Great Move: exact/near-best move that was the ONLY good move
             (matchedEngineBest || winLoss <= 1.2f) && secondBestWinGapPct >= 11f && prevMoverWin in 18f..88f ->
                 MoveClassification.GREAT
 
@@ -187,6 +188,11 @@ class GameReviewTracker {
             winLoss <= 15.0f ->
                 MoveClassification.INACCURACY
 
+            // Miss: had a clear winning advantage (>= 68% win prob) and missed the win,
+            // dropping back to roughly equal/slightly better (>= 44% win prob) without losing outright
+            prevMoverWin >= 68f && newMoverWin >= 44f && winLoss >= 18f ->
+                MoveClassification.MISS
+
             // Mistake
             winLoss <= 23.0f ->
                 MoveClassification.MISTAKE
@@ -198,7 +204,7 @@ class GameReviewTracker {
 
         val acc = if (matchedEngineBest) 100f else moveAccuracyFromWinLoss(winLoss)
         recordSide(movedBy, cls, acc)
-        if (cls == MoveClassification.BLUNDER || cls == MoveClassification.MISTAKE || cls == MoveClassification.BRILLIANT) {
+        if (cls == MoveClassification.BLUNDER || cls == MoveClassification.MISS || cls == MoveClassification.MISTAKE || cls == MoveClassification.BRILLIANT) {
             val uci = playedUci ?: uciMoves.lastOrNull() ?: ""
             if (uci.isNotEmpty()) {
                 val moveNum = ((uciMoves.size - 1).coerceAtLeast(0) / 2) + 1
@@ -239,7 +245,7 @@ class GameReviewTracker {
     }
 
     private fun countSide(list: List<MoveClassification>): SideClassificationCounts {
-        var br = 0; var gr = 0; var be = 0; var ex = 0; var go = 0; var bk = 0; var inacc = 0; var mi = 0; var bl = 0
+        var br = 0; var gr = 0; var be = 0; var ex = 0; var go = 0; var bk = 0; var inacc = 0; var mi = 0; var ms = 0; var bl = 0
         for (c in list) {
             when (c) {
                 MoveClassification.BRILLIANT -> br++
@@ -250,10 +256,11 @@ class GameReviewTracker {
                 MoveClassification.BOOK -> bk++
                 MoveClassification.INACCURACY -> inacc++
                 MoveClassification.MISTAKE -> mi++
+                MoveClassification.MISS -> ms++
                 MoveClassification.BLUNDER -> bl++
             }
         }
-        return SideClassificationCounts(br, gr, be, ex, go, bk, inacc, mi, bl)
+        return SideClassificationCounts(br, gr, be, ex, go, bk, inacc, mi, ms, bl)
     }
 
     private fun avgAccuracy(accs: List<Float>): Int {
@@ -283,7 +290,7 @@ class GameReviewTracker {
             best = wc.brilliant + wc.great + wc.best + bc.brilliant + bc.great + bc.best,
             good = wc.excellent + wc.good + wc.book + bc.excellent + bc.good + bc.book,
             inaccuracy = wc.inaccuracy + bc.inaccuracy,
-            mistake = wc.mistake + bc.mistake,
+            mistake = wc.mistake + bc.mistake + wc.miss + bc.miss,
             blunder = wc.blunder + bc.blunder,
             estimatedAccuracyPct = allAcc,
             lastClassification = lastClassification,

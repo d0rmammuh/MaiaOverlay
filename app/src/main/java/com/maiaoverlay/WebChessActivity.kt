@@ -15,6 +15,7 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.Bundle
 import android.os.VibrationEffect
@@ -22,6 +23,7 @@ import android.os.Vibrator
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -44,6 +46,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.Canvas as ComposeCanvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -115,12 +118,15 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import java.util.EnumMap
 import androidx.lifecycle.lifecycleScope
 import com.maiaoverlay.assets.ModelManager
 import com.maiaoverlay.assets.ModelType
@@ -183,17 +189,19 @@ private val PRESET_ARROW_SWATCHES = listOf(
 private enum class MoveBadgeTier(
     val symbol: String,
     val label: String,
-    val colorHex: String
+    val colorHex: String,
+    val drawableRes: Int
 ) {
-    BRILLIANT("!!", "Brilliant", "#1BADA6"),
-    GREAT("!", "Great", "#5C8BB0"),
-    BEST("★", "Best", "#81B64C"),
-    EXCELLENT("✓", "Excellent", "#96BC4B"),
-    GOOD("○", "Good", "#95AF8A"),
-    BOOK("📖", "Book", "#A88865"),
-    INACCURACY("?!", "Inaccuracy", "#F7C631"),
-    MISTAKE("?", "Mistake", "#E6912C"),
-    BLUNDER("??", "Blunder", "#CA3431");
+    BRILLIANT("!!", "Brilliant", "#26C2A3", R.drawable.ic_move_brilliant),
+    GREAT("!", "Great", "#749BBF", R.drawable.ic_move_great),
+    BEST("★", "Best", "#5BA829", R.drawable.ic_move_best),
+    EXCELLENT("✓✓", "Excellent", "#6EAF20", R.drawable.ic_move_excellent),
+    GOOD("✓", "Good", "#73A45A", R.drawable.ic_move_good),
+    BOOK("📖", "Book", "#C49A2A", R.drawable.ic_move_book),
+    INACCURACY("?!", "Inaccuracy", "#E8BA02", R.drawable.ic_move_inaccuracy),
+    MISTAKE("?", "Mistake", "#E5820D", R.drawable.ic_move_mistake),
+    MISS("×", "Miss", "#D45959", R.drawable.ic_move_miss),
+    BLUNDER("??", "Blunder", "#CF3120", R.drawable.ic_move_blunder);
 
     companion object {
         fun fromClassification(c: MoveClassification): MoveBadgeTier = when (c) {
@@ -205,6 +213,7 @@ private enum class MoveBadgeTier(
             MoveClassification.BOOK -> BOOK
             MoveClassification.INACCURACY -> INACCURACY
             MoveClassification.MISTAKE -> MISTAKE
+            MoveClassification.MISS -> MISS
             MoveClassification.BLUNDER -> BLUNDER
         }
     }
@@ -2025,7 +2034,7 @@ private fun WebStudioHudOverlay(
                         }
                         Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
                             Text(
-                                text = "Maia Studio v17.0",
+                                text = "Maia Studio v17.1",
                                 color = ComposeColor.White,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold
@@ -2412,7 +2421,7 @@ private fun WebStudioHudOverlay(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "MaiaOverlay v17.0 • Made by @Dormammuh",
+                            text = "MaiaOverlay v17.1 • Made by @Dormammuh",
                             color = ComposeColor(0xFF64748B),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Medium
@@ -2641,15 +2650,16 @@ private fun MiniGameReviewCard(
                     ) {
                         val wc = summary.whiteCounts
                         val bc = summary.blackCounts
-                        ReviewMetricRow("Brilliant", "!!", "#1BADA6", wc.brilliant, bc.brilliant, false)
-                        ReviewMetricRow("Great", "!", "#5C8BB0", wc.great, bc.great, true)
-                        ReviewMetricRow("Best", "★", "#81B64C", wc.best, bc.best, false)
-                        ReviewMetricRow("Excellent", "✓", "#96BC4B", wc.excellent, bc.excellent, true)
-                        ReviewMetricRow("Good", "○", "#95AF8A", wc.good, bc.good, false)
-                        ReviewMetricRow("Book", "📖", "#A88865", wc.book, bc.book, true)
-                        ReviewMetricRow("Inaccuracy", "?!", "#F7C631", wc.inaccuracy, bc.inaccuracy, false)
-                        ReviewMetricRow("Mistake", "?", "#E6912C", wc.mistake, bc.mistake, true)
-                        ReviewMetricRow("Blunder", "??", "#CA3431", wc.blunder, bc.blunder, false)
+                        ReviewMetricRow("Brilliant", R.drawable.ic_move_brilliant, "#26C2A3", wc.brilliant, bc.brilliant, false)
+                        ReviewMetricRow("Great", R.drawable.ic_move_great, "#749BBF", wc.great, bc.great, true)
+                        ReviewMetricRow("Best", R.drawable.ic_move_best, "#5BA829", wc.best, bc.best, false)
+                        ReviewMetricRow("Excellent", R.drawable.ic_move_excellent, "#6EAF20", wc.excellent, bc.excellent, true)
+                        ReviewMetricRow("Good", R.drawable.ic_move_good, "#73A45A", wc.good, bc.good, false)
+                        ReviewMetricRow("Book", R.drawable.ic_move_book, "#C49A2A", wc.book, bc.book, true)
+                        ReviewMetricRow("Inaccuracy", R.drawable.ic_move_inaccuracy, "#E8BA02", wc.inaccuracy, bc.inaccuracy, false)
+                        ReviewMetricRow("Mistake", R.drawable.ic_move_mistake, "#E5820D", wc.mistake, bc.mistake, true)
+                        ReviewMetricRow("Miss", R.drawable.ic_move_miss, "#D45959", wc.miss, bc.miss, false)
+                        ReviewMetricRow("Blunder", R.drawable.ic_move_blunder, "#CF3120", wc.blunder, bc.blunder, true)
                     }
                 }
 
@@ -2682,15 +2692,13 @@ private fun MiniGameReviewCard(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(7.dp)
                                     ) {
-                                        Box(
+                                        Image(
+                                            painter = painterResource(MoveBadgeTier.fromClassification(km.classification).drawableRes),
+                                            contentDescription = km.classification.label,
                                             modifier = Modifier
-                                                .size(20.dp)
-                                                .clip(CircleShape)
-                                                .background(badgeCol),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(km.classification.symbol, color = ComposeColor.White, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
-                                        }
+                                                .size(22.dp)
+                                                .clip(RoundedCornerShape(5.dp))
+                                        )
                                         Text(
                                             text = "M${km.moveNumber} ($sideTag) ${km.playedUci}",
                                             color = ComposeColor.White,
@@ -2838,7 +2846,7 @@ private fun GlassAccuracyRingCard(
 @Composable
 private fun ReviewMetricRow(
     label: String,
-    symbol: String,
+    iconRes: Int,
     colorHex: String,
     whiteCount: Int,
     blackCount: Int,
@@ -2865,15 +2873,13 @@ private fun ReviewMetricRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
-            Box(
+            Image(
+                painter = painterResource(iconRes),
+                contentDescription = label,
                 modifier = Modifier
-                    .size(20.dp)
-                    .clip(CircleShape)
-                    .background(accent),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(symbol, color = ComposeColor.White, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold)
-            }
+                    .size(22.dp)
+                    .clip(RoundedCornerShape(5.dp))
+            )
             Spacer(Modifier.width(7.dp))
             Text(label, color = ComposeColor(0xFFE2E8F0), fontSize = 12.sp, fontWeight = FontWeight.Medium)
         }
@@ -3042,6 +3048,21 @@ private class WebBoardArrowView(context: Context) : View(context) {
     private var evalAnimator: ValueAnimator? = null
     private var dangerPulsePhase: Float = 1.0f
     private var dangerPulseAnimator: ValueAnimator? = null
+    private var badgePopScale: Float = 1.0f
+    private var badgePopAnimator: ValueAnimator? = null
+    private var badgeRippleProgress: Float = 1.0f
+    private var badgeRippleAnimator: ValueAnimator? = null
+    private val badgeDrawables = EnumMap<MoveBadgeTier, Drawable>(MoveBadgeTier::class.java).apply {
+        MoveBadgeTier.entries.forEach { tier ->
+            ContextCompat.getDrawable(context, tier.drawableRes)?.let { put(tier, it) }
+        }
+    }
+    private val badgeShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val badgeRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = Color.argb(225, 255, 255, 255)
+    }
+    private val badgeRipplePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
 
     private val arrowPath = Path()
     private val headPath = Path()
@@ -3175,6 +3196,10 @@ private class WebBoardArrowView(context: Context) : View(context) {
         evalAnimator?.cancel()
         dangerPulseAnimator?.cancel()
         dangerPulseAnimator = null
+        badgePopAnimator?.cancel()
+        badgePopAnimator = null
+        badgeRippleAnimator?.cancel()
+        badgeRippleAnimator = null
     }
 
     fun updateVisualState(
@@ -3196,7 +3221,41 @@ private class WebBoardArrowView(context: Context) : View(context) {
         prefs = p
         this.pureStockfishMode = pureStockfishMode
         showMultiPv = multiPv
+        val isNewBadge = moveBadge != null &&
+            (liveBadge?.targetSquare != moveBadge.targetSquare || liveBadge?.tier != moveBadge.tier)
         liveBadge = moveBadge
+        if (isNewBadge && moveBadge != null) {
+            badgePopAnimator?.cancel()
+            badgePopScale = 0.25f
+            badgePopAnimator = ValueAnimator.ofFloat(0.25f, 1.0f).apply {
+                duration = 280L
+                interpolator = OvershootInterpolator(2.1f)
+                addUpdateListener {
+                    badgePopScale = it.animatedValue as Float
+                    invalidate()
+                }
+                start()
+            }
+            val dramatic = moveBadge.tier == MoveBadgeTier.BRILLIANT ||
+                moveBadge.tier == MoveBadgeTier.GREAT ||
+                moveBadge.tier == MoveBadgeTier.MISS ||
+                moveBadge.tier == MoveBadgeTier.BLUNDER
+            badgeRippleAnimator?.cancel()
+            if (dramatic) {
+                badgeRippleProgress = 0f
+                badgeRippleAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                    duration = 460L
+                    interpolator = DecelerateInterpolator()
+                    addUpdateListener {
+                        badgeRippleProgress = it.animatedValue as Float
+                        invalidate()
+                    }
+                    start()
+                }
+            } else {
+                badgeRippleProgress = 1f
+            }
+        }
         hangingSquares = hanging
         dangerSquares = danger
         tacticalMotifs = motifs
@@ -3384,21 +3443,57 @@ private class WebBoardArrowView(context: Context) : View(context) {
         val (row, col) = ChessBoard.squareToVisualRowCol(badge.targetSquare, isFlipped)
         val sqLeft = boardRect.left + col * sqW
         val sqTop = boardRect.top + row * sqH
-        val radius = (minOf(sqW, sqH) * 0.20f).coerceIn(11f, 21f)
 
-        val cx = (sqLeft + sqW - radius * 0.65f).coerceAtMost(width - radius - 2f)
-        val cy = (sqTop + radius * 0.65f).coerceAtLeast(radius + 2f)
+        // Larger, ultra-clear badge sizing on the chessboard (~48% of square size)
+        val baseSize = (minOf(sqW, sqH) * 0.48f).coerceIn(30f, 56f)
+        val halfBase = baseSize / 2f
+        val cx = (sqLeft + sqW - halfBase * 0.58f).coerceAtMost(width - halfBase - 4f)
+        val cy = (sqTop + halfBase * 0.58f).coerceAtLeast(halfBase + 4f)
+        val tierColor = Color.parseColor(badge.tier.colorHex)
 
-        dotPaint.color = Color.argb(120, 0, 0, 0)
-        canvas.drawCircle(cx, cy + 2.5f, radius + 1.5f, dotPaint)
+        // 1. Expanding shockwave glow ring for Brilliant / Great / Miss / Blunder
+        if (badgeRippleProgress < 0.99f) {
+            val rippleRadius = halfBase * (0.95f + badgeRippleProgress * 1.15f)
+            val rippleAlpha = ((1f - badgeRippleProgress) * 210f).toInt().coerceIn(0, 210)
+            badgeRipplePaint.color = Color.argb(rippleAlpha, Color.red(tierColor), Color.green(tierColor), Color.blue(tierColor))
+            badgeRipplePaint.strokeWidth = (baseSize * 0.11f * (1f - badgeRippleProgress * 0.5f)).coerceAtLeast(2f)
+            canvas.drawCircle(cx, cy, rippleRadius, badgeRipplePaint)
+        }
 
-        moveBadgeFillPaint.color = Color.parseColor(badge.tier.colorHex)
-        canvas.drawCircle(cx, cy, radius, moveBadgeFillPaint)
-        canvas.drawCircle(cx, cy, radius, moveBadgeRingPaint)
+        // 2. Spring Pop-In Scale transform
+        val size = baseSize * badgePopScale.coerceAtLeast(0.1f)
+        val half = size / 2f
+        val cornerR = size * 0.20f
 
-        val sym = badge.tier.symbol
-        moveBadgeSymbolPaint.textSize = if (sym.length >= 2) radius * 1.0f else radius * 1.2f
-        canvas.drawText(sym, cx, cy + moveBadgeSymbolPaint.textSize * 0.36f, moveBadgeSymbolPaint)
+        // 3. Multi-layer soft ambient + drop shadow behind the squircle
+        badgeShadowPaint.color = Color.argb(55, 0, 0, 0)
+        squareRect.set(cx - half - 3f, cy - half + 2f, cx + half + 3f, cy + half + 8f)
+        canvas.drawRoundRect(squareRect, cornerR + 3f, cornerR + 3f, badgeShadowPaint)
+
+        badgeShadowPaint.color = Color.argb(125, 0, 0, 0)
+        squareRect.set(cx - half - 1f, cy - half + 2.5f, cx + half + 1f, cy + half + 5f)
+        canvas.drawRoundRect(squareRect, cornerR + 1f, cornerR + 1f, badgeShadowPaint)
+
+        // 4. Crisp custom VectorDrawable icon
+        val drawable = badgeDrawables[badge.tier]
+        if (drawable != null) {
+            drawable.setBounds(
+                (cx - half).toInt(),
+                (cy - half).toInt(),
+                (cx + half).toInt(),
+                (cy + half).toInt()
+            )
+            drawable.draw(canvas)
+        } else {
+            moveBadgeFillPaint.color = tierColor
+            squareRect.set(cx - half, cy - half, cx + half, cy + half)
+            canvas.drawRoundRect(squareRect, cornerR, cornerR, moveBadgeFillPaint)
+        }
+
+        // 5. Subtle luminous outer glass rim so it pops cleanly on both light & dark squares
+        badgeRimPaint.strokeWidth = (baseSize * 0.045f).coerceIn(1.5f, 2.8f)
+        squareRect.set(cx - half, cy - half, cx + half, cy + half)
+        canvas.drawRoundRect(squareRect, cornerR, cornerR, badgeRimPaint)
     }
 
     private fun drawChessComLichessEvalBar(canvas: Canvas, sqSize: Float) {
