@@ -23,9 +23,14 @@ data class AnalysisResult(
     val maia1: EngineMoveRecommendation? = null,
     val maia2: EngineMoveRecommendation? = null,
     val stockfish: EngineMoveRecommendation? = null,
+    val threatMove: Move? = null,
+    val usedCloud: Boolean = false,
     val isAnalyzing: Boolean = false,
     val timestampMs: Long = System.currentTimeMillis()
 ) {
+    val evalWhiteCp: Int? get() = stockfish?.centipawns
+    val evalWhiteMate: Int? get() = stockfish?.mateIn
+
     fun activeRecommendations(
         showMaia1: Boolean,
         showMaia2: Boolean,

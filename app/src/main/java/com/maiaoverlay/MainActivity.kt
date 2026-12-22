@@ -36,6 +36,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -68,6 +69,7 @@ import androidx.lifecycle.lifecycleScope
 import com.maiaoverlay.assets.AssetEntryStatus
 import com.maiaoverlay.assets.ModelManager
 import com.maiaoverlay.assets.ModelType
+import com.maiaoverlay.data.EngineMode
 import com.maiaoverlay.data.OverlayPreferences
 import com.maiaoverlay.data.PreferencesRepository
 import com.maiaoverlay.service.OverlayForegroundService
@@ -101,7 +103,6 @@ class MainActivity : ComponentActivity() {
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
             OverlayForegroundService.start(this, result.resultCode, result.data!!)
-            // Minimize app so user can switch straight to their chess app
             moveTaskToBack(true)
         } else {
             Toast.makeText(this, "Screen capture permission is required for overlay", Toast.LENGTH_SHORT).show()
@@ -274,9 +275,9 @@ private fun MainDashboardScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text("MaiaOverlay", fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                        Text("MaiaOverlay v2.0", fontWeight = FontWeight.Bold, fontSize = 20.sp)
                         Text(
-                            "Offline Real-Time Multi-Engine Chess Analyzer",
+                            "Hybrid Cloud + Offline Chess Overlay Analyzer",
                             fontSize = 12.sp,
                             color = Color(0xFF94A3B8)
                         )
@@ -332,16 +333,41 @@ private fun MainDashboardScreen(
                     actionText = "Allow",
                     onClick = onRequestNotificationPermission
                 )
-                Spacer(Modifier.height(6.dp))
+            }
+
+            // 3. Hybrid Engine Mode Card
+            SectionCard("Analysis Mode (Cloud + Offline)") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    EngineMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = prefs.engineMode == mode,
+                            onClick = { onSavePrefs { it.setEngineMode(mode) } },
+                            label = {
+                                Text(
+                                    text = when (mode) {
+                                        EngineMode.AUTO -> "Auto Hybrid"
+                                        EngineMode.CLOUD_FIRST -> "Cloud First"
+                                        EngineMode.OFFLINE_ONLY -> "Offline Only"
+                                    },
+                                    fontSize = 12.sp
+                                )
+                            }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "Screen capture consent (MediaProjection) is requested each time you tap Start.",
+                    text = "When online, Stockfish uses Lichess Cloud Eval / Stockfish.online for instant depth and falls back to local libstockfish.so offline. Maia-3 always runs fast locally.",
                     fontSize = 12.sp,
                     color = Color(0xFF94A3B8)
                 )
             }
 
-            // 3. Model & Binary Assets Card
-            SectionCard("Offline Models & Engines") {
+            // 4. Model & Vision Assets Card
+            SectionCard("Models, Vision & Engines") {
                 AssetStatusRow(
                     entry = maiaStatus,
                     accent = Color(0xFF22C55E),
@@ -350,8 +376,15 @@ private fun MainDashboardScreen(
                 )
                 Spacer(Modifier.height(10.dp))
                 AssetStatusRow(
-                    entry = classifierStatus,
+                    entry = classifierStatus.copy(
+                        note = if (classifierStatus.isPresent) {
+                            classifierStatus.note
+                        } else {
+                            "Built-in Zero-Model Vision ACTIVE (optional .onnx override)"
+                        }
+                    ),
                     accent = Color(0xFFF97316),
+                    forceReadyDot = true,
                     actionLabel = "Import .onnx",
                     onAction = { onImportModel(ModelType.PIECE_CLASSIFIER) }
                 )
@@ -401,7 +434,7 @@ private fun MainDashboardScreen(
                     OutlinedTextField(
                         value = classifierUrlInput,
                         onValueChange = { classifierUrlInput = it },
-                        label = { Text("Piece Classifier ONNX URL") },
+                        label = { Text("Piece Classifier ONNX URL (Optional)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -416,9 +449,8 @@ private fun MainDashboardScreen(
                 }
             }
 
-            // 4. Engine Configuration Card
+            // 5. Engine Configuration Card
             SectionCard("Engine Configuration") {
-                // Maia ELO 1 (Green)
                 EloSliderRow(
                     label = "Maia-3 ELO 1 (Green Arrow)",
                     elo = prefs.maiaElo1,
@@ -428,8 +460,6 @@ private fun MainDashboardScreen(
                     }
                 )
                 Spacer(Modifier.height(8.dp))
-
-                // Maia ELO 2 (Orange)
                 EloSliderRow(
                     label = "Maia-3 ELO 2 (Orange Arrow)",
                     elo = prefs.maiaElo2,
@@ -440,7 +470,6 @@ private fun MainDashboardScreen(
                 )
                 Spacer(Modifier.height(10.dp))
 
-                // Stockfish Search Config (Blue)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -448,9 +477,9 @@ private fun MainDashboardScreen(
                 ) {
                     Text(
                         text = if (prefs.useStockfishMoveTime) {
-                            "Stockfish Movetime: ${prefs.stockfishMoveTimeMs} ms"
+                            "Offline Stockfish Movetime: ${prefs.stockfishMoveTimeMs} ms"
                         } else {
-                            "Stockfish Depth: ${prefs.stockfishDepth}"
+                            "Offline Stockfish Depth: ${prefs.stockfishDepth}"
                         },
                         color = Color(0xFF3B82F6),
                         fontWeight = FontWeight.SemiBold,
@@ -476,9 +505,7 @@ private fun MainDashboardScreen(
                         value = prefs.stockfishMoveTimeMs.toFloat(),
                         onValueChange = { v ->
                             val snapped = ((v / 50f).toInt() * 50).coerceIn(100, 3000)
-                            onSavePrefs {
-                                it.setStockfishConfig(prefs.stockfishDepth, snapped, true)
-                            }
+                            onSavePrefs { it.setStockfishConfig(prefs.stockfishDepth, snapped, true) }
                         },
                         valueRange = 100f..3000f,
                         colors = SliderDefaults.colors(
@@ -490,9 +517,7 @@ private fun MainDashboardScreen(
                     Slider(
                         value = prefs.stockfishDepth.toFloat(),
                         onValueChange = { v ->
-                            onSavePrefs {
-                                it.setStockfishConfig(v.toInt(), prefs.stockfishMoveTimeMs, false)
-                            }
+                            onSavePrefs { it.setStockfishConfig(v.toInt(), prefs.stockfishMoveTimeMs, false) }
                         },
                         valueRange = 6f..22f,
                         colors = SliderDefaults.colors(
@@ -503,8 +528,8 @@ private fun MainDashboardScreen(
                 }
             }
 
-            // 5. Overlay & Capture Preferences Card
-            SectionCard("Overlay & Capture") {
+            // 6. Overlay & Visuals Card
+            SectionCard("Overlay & Visuals") {
                 Text(
                     "Capture Polling Interval: ${prefs.pollingIntervalMs} ms",
                     fontSize = 13.sp,
@@ -538,6 +563,12 @@ private fun MainDashboardScreen(
                 }
                 ToggleRow("Show Stockfish Arrow (Blue)", prefs.showStockfish) { checked ->
                     onSavePrefs { it.setArrowVisibility(showStockfish = checked) }
+                }
+                ToggleRow("Show Live Evaluation Bar", prefs.showEvalBar) { checked ->
+                    onSavePrefs { it.setArrowVisibility(showEvalBar = checked) }
+                }
+                ToggleRow("Show Opponent Threat Arrow (Red Dashed)", prefs.showThreatArrow) { checked ->
+                    onSavePrefs { it.setArrowVisibility(showThreatArrow = checked) }
                 }
                 ToggleRow("Show Probability / Eval Tags", prefs.showEvalTags) { checked ->
                     onSavePrefs { it.setArrowVisibility(showEvalTags = checked) }
@@ -605,6 +636,7 @@ private fun PermissionRow(
 private fun AssetStatusRow(
     entry: AssetEntryStatus,
     accent: Color,
+    forceReadyDot: Boolean = false,
     actionLabel: String?,
     onAction: (() -> Unit)?
 ) {
@@ -619,7 +651,7 @@ private fun AssetStatusRow(
                     modifier = Modifier
                         .size(9.dp)
                         .clip(CircleShape)
-                        .background(if (entry.isPresent) accent else Color(0xFFEF4444))
+                        .background(if (entry.isPresent || forceReadyDot) accent else Color(0xFFEF4444))
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(entry.name, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
@@ -627,7 +659,7 @@ private fun AssetStatusRow(
             Text(
                 text = entry.note,
                 fontSize = 12.sp,
-                color = if (entry.isPresent) Color(0xFF94A3B8) else Color(0xFFFCA5A5),
+                color = if (entry.isPresent || forceReadyDot) Color(0xFF94A3B8) else Color(0xFFFCA5A5),
                 modifier = Modifier.padding(start = 17.dp, top = 2.dp)
             )
         }

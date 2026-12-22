@@ -29,9 +29,8 @@ import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Captures the screen via MediaProjection -> VirtualDisplay -> ImageReader (RGBA_8888),
- * extracts a cropped Bitmap strictly inside the calibrated chessboard Rect,
- * and applies MSE frame-diffing + 250ms stability debounce so inference runs ONLY
- * when the board changes and settles.
+ * handles Portrait <-> Landscape rotation dynamically, supports full-screen snapshots
+ * for Auto-Detect Board, and applies MSE frame-diffing + 250ms stability debounce.
  */
 class ScreenCaptureManager(
     private val context: Context,
@@ -45,6 +44,7 @@ class ScreenCaptureManager(
     private val windowManager =
         context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
+    private val readerLock = Any()
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
@@ -56,19 +56,23 @@ class ScreenCaptureManager(
     private var boardRect: Rect = Rect(60, 360, 1020, 1320)
 
     @Volatile
-    private var pollingIntervalMs: Long = 400L
+    private var pollingIntervalMs: Long = 350L
 
     private val isPaused = AtomicBoolean(false)
     private val forceEmitNext = AtomicBoolean(false)
 
-    // Frame-diffing & 250ms animation debounce state
     private var lastEmittedSignature: IntArray? = null
     private var pendingSignature: IntArray? = null
     private var pendingFirstSeenMs: Long = 0L
     private val lastProcessedAt = AtomicLong(0L)
 
+    @Volatile
     private var screenWidth: Int = 1080
+
+    @Volatile
     private var screenHeight: Int = 2400
+
+    @Volatile
     private var screenDensityDpi: Int = DisplayMetrics.DENSITY_DEFAULT
 
     private val projectionCallback = object : MediaProjection.Callback() {
@@ -79,11 +83,6 @@ class ScreenCaptureManager(
         }
     }
 
-    /**
-     * Starts MediaProjection capture.
-     * IMPORTANT (Android 14+): OverlayForegroundService MUST call
-     * startForeground(..., FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION) BEFORE calling this method.
-     */
     fun startCapture(resultCode: Int, data: Intent, initialRect: Rect, intervalMs: Long): Boolean {
         stopCapture()
         boardRect = Rect(initialRect)
@@ -101,7 +100,6 @@ class ScreenCaptureManager(
         val thread = HandlerThread("MaiaScreenCapture").apply { start() }
         val handler = Handler(thread.looper)
 
-        // Mandatory on Android 14+ before createVirtualDisplay()
         projection.registerCallback(projectionCallback, handler)
 
         val reader = ImageReader.newInstance(
@@ -122,16 +120,86 @@ class ScreenCaptureManager(
             handler
         )
 
-        mediaProjection = projection
-        handlerThread = thread
-        imageHandler = handler
-        imageReader = reader
-        virtualDisplay = display
+        synchronized(readerLock) {
+            mediaProjection = projection
+            handlerThread = thread
+            imageHandler = handler
+            imageReader = reader
+            virtualDisplay = display
+        }
 
         resetDebounceState()
         startPollingLoop()
         Log.i(TAG, "Screen capture started (${screenWidth}x${screenHeight} @ ${screenDensityDpi}dpi)")
         return true
+    }
+
+    /**
+     * Dynamically resizes ImageReader & VirtualDisplay when the tablet/phone rotates
+     * between Portrait and Landscape without tearing down MediaProjection.
+     */
+    fun handleOrientationChange(): Boolean {
+        val prevW = screenWidth
+        val prevH = screenHeight
+        refreshDisplayMetrics()
+        if (screenWidth == prevW && screenHeight == prevH) return false
+
+        synchronized(readerLock) {
+            val display = virtualDisplay ?: return false
+            val oldReader = imageReader
+            val newReader = ImageReader.newInstance(
+                screenWidth,
+                screenHeight,
+                PixelFormat.RGBA_8888,
+                2
+            )
+            display.resize(screenWidth, screenHeight, screenDensityDpi)
+            display.surface = newReader.surface
+            imageReader = newReader
+            try {
+                oldReader?.close()
+            } catch (_: Exception) {
+            }
+        }
+        resetDebounceState()
+        forceEmitNext.set(true)
+        Log.i(TAG, "VirtualDisplay resized after rotation -> ${screenWidth}x${screenHeight}")
+        return true
+    }
+
+    /**
+     * Captures a single full-screen Bitmap for One-Tap Auto-Detect Board.
+     * Caller MUST recycle the returned Bitmap.
+     */
+    fun captureFullScreenBitmap(): Bitmap? {
+        synchronized(readerLock) {
+            val reader = imageReader ?: return null
+            val image = try {
+                reader.acquireLatestImage()
+            } catch (_: Exception) {
+                null
+            } ?: return null
+
+            return image.use { img ->
+                val plane = img.planes.firstOrNull() ?: return null
+                val pixelStride = plane.pixelStride
+                val rowStride = plane.rowStride
+                val rowPadding = rowStride - pixelStride * img.width
+                val fullWidth = img.width + rowPadding / pixelStride
+
+                val padded = Bitmap.createBitmap(fullWidth, img.height, Bitmap.Config.ARGB_8888)
+                try {
+                    padded.copyPixelsFromBuffer(plane.buffer)
+                    if (fullWidth == img.width) {
+                        padded.copy(Bitmap.Config.ARGB_8888, false)
+                    } else {
+                        Bitmap.createBitmap(padded, 0, 0, img.width, img.height)
+                    }
+                } finally {
+                    padded.recycle()
+                }
+            }
+        }
     }
 
     fun updateBoardRect(newRect: Rect) {
@@ -167,7 +235,6 @@ class ScreenCaptureManager(
         pollingJob = scope.launch(Dispatchers.Default) {
             while (isActive) {
                 val loopDelay = if (pendingSignature != null) {
-                    // Poll slightly faster while waiting for the 250ms animation debounce window
                     DEBOUNCE_CHECK_INTERVAL_MS
                 } else {
                     pollingIntervalMs
@@ -175,16 +242,15 @@ class ScreenCaptureManager(
                 delay(loopDelay)
 
                 if (isPaused.get()) continue
-                val reader = imageReader ?: continue
 
                 val cropped = try {
-                    acquireCroppedBoardBitmap(reader)
+                    acquireCroppedBoardBitmap()
                 } catch (e: Exception) {
                     Log.w(TAG, "Frame acquisition skipped: ${e.message}")
                     null
                 } ?: continue
 
-                var handedOffToConsumer = false
+                var handedOff = false
                 try {
                     val now = SystemClock.elapsedRealtime()
                     val signature = computeDownsampledSignature(cropped)
@@ -195,14 +261,13 @@ class ScreenCaptureManager(
                         pendingSignature = null
                         pendingFirstSeenMs = 0L
                         lastProcessedAt.set(now)
-                        handedOffToConsumer = true
+                        handedOff = true
                         onStableBoardFrame(cropped)
                         continue
                     }
 
                     val emittedSig = lastEmittedSignature
                     if (emittedSig == null) {
-                        // First frame after start/calibration -> wait for 250ms stability or emit immediately
                         if (pendingSignature == null) {
                             pendingSignature = signature
                             pendingFirstSeenMs = now
@@ -211,7 +276,7 @@ class ScreenCaptureManager(
                                 lastEmittedSignature = signature
                                 pendingSignature = null
                                 lastProcessedAt.set(now)
-                                handedOffToConsumer = true
+                                handedOff = true
                                 onStableBoardFrame(cropped)
                             }
                         } else {
@@ -223,27 +288,23 @@ class ScreenCaptureManager(
 
                     val diffFromEmitted = computeMse(emittedSig, signature)
                     if (diffFromEmitted < CHANGE_MSE_THRESHOLD) {
-                        // Board has not changed from last analyzed frame
                         pendingSignature = null
                         continue
                     }
 
-                    // Board changed -> require stability for STABILITY_DEBOUNCE_MS (250ms)
                     val pending = pendingSignature
                     if (pending == null || computeMse(pending, signature) > STABLE_MSE_THRESHOLD) {
-                        // Still animating or piece mid-drag -> reset stability timer
                         pendingSignature = signature
                         pendingFirstSeenMs = now
                     } else if (now - pendingFirstSeenMs >= STABILITY_DEBOUNCE_MS) {
-                        // Board settled cleanly!
                         lastEmittedSignature = signature
                         pendingSignature = null
                         lastProcessedAt.set(now)
-                        handedOffToConsumer = true
+                        handedOff = true
                         onStableBoardFrame(cropped)
                     }
                 } finally {
-                    if (!handedOffToConsumer && !cropped.isRecycled) {
+                    if (!handedOff && !cropped.isRecycled) {
                         cropped.recycle()
                     }
                 }
@@ -251,43 +312,39 @@ class ScreenCaptureManager(
         }
     }
 
-    /**
-     * Safely acquires the latest Image from ImageReader inside `use {}`,
-     * copies the row-stride-aligned buffer, and crops strictly to [boardRect].
-     */
-    private fun acquireCroppedBoardBitmap(reader: ImageReader): Bitmap? {
-        val image: Image = reader.acquireLatestImage() ?: return null
-        return image.use { img ->
-            val plane = img.planes.firstOrNull() ?: return null
-            val buffer = plane.buffer
-            val pixelStride = plane.pixelStride
-            val rowStride = plane.rowStride
-            val rowPadding = rowStride - pixelStride * img.width
-            val fullWidth = img.width + rowPadding / pixelStride
+    private fun acquireCroppedBoardBitmap(): Bitmap? {
+        synchronized(readerLock) {
+            val reader = imageReader ?: return null
+            val image: Image = reader.acquireLatestImage() ?: return null
+            return image.use { img ->
+                val plane = img.planes.firstOrNull() ?: return null
+                val buffer = plane.buffer
+                val pixelStride = plane.pixelStride
+                val rowStride = plane.rowStride
+                val rowPadding = rowStride - pixelStride * img.width
+                val fullWidth = img.width + rowPadding / pixelStride
 
-            val fullBitmap = Bitmap.createBitmap(fullWidth, img.height, Bitmap.Config.ARGB_8888)
-            try {
-                fullBitmap.copyPixelsFromBuffer(buffer)
+                val fullBitmap = Bitmap.createBitmap(fullWidth, img.height, Bitmap.Config.ARGB_8888)
+                try {
+                    fullBitmap.copyPixelsFromBuffer(buffer)
 
-                val rect = boardRect
-                val cropLeft = rect.left.coerceIn(0, img.width - 1)
-                val cropTop = rect.top.coerceIn(0, img.height - 1)
-                val cropRight = rect.right.coerceIn(cropLeft + 1, img.width)
-                val cropBottom = rect.bottom.coerceIn(cropTop + 1, img.height)
-                val cropW = cropRight - cropLeft
-                val cropH = cropBottom - cropTop
+                    val rect = boardRect
+                    val cropLeft = rect.left.coerceIn(0, img.width - 1)
+                    val cropTop = rect.top.coerceIn(0, img.height - 1)
+                    val cropRight = rect.right.coerceIn(cropLeft + 1, img.width)
+                    val cropBottom = rect.bottom.coerceIn(cropTop + 1, img.height)
+                    val cropW = cropRight - cropLeft
+                    val cropH = cropBottom - cropTop
 
-                if (cropW < 32 || cropH < 32) return null
-                Bitmap.createBitmap(fullBitmap, cropLeft, cropTop, cropW, cropH)
-            } finally {
-                fullBitmap.recycle()
+                    if (cropW < 32 || cropH < 32) return null
+                    Bitmap.createBitmap(fullBitmap, cropLeft, cropTop, cropW, cropH)
+                } finally {
+                    fullBitmap.recycle()
+                }
             }
         }
     }
 
-    /**
-     * Builds a lightweight 32x32 luma signature (1024 ints) for ultra-fast MSE comparison.
-     */
     private fun computeDownsampledSignature(bitmap: Bitmap): IntArray {
         val scaled = Bitmap.createScaledBitmap(bitmap, SIG_SIZE, SIG_SIZE, false)
         val pixels = IntArray(SIG_SIZE * SIG_SIZE)
@@ -295,10 +352,7 @@ class ScreenCaptureManager(
             scaled.getPixels(pixels, 0, SIG_SIZE, 0, 0, SIG_SIZE, SIG_SIZE)
             IntArray(pixels.size) { i ->
                 val p = pixels[i]
-                val r = (p ushr 16) and 0xFF
-                val g = (p ushr 8) and 0xFF
-                val b = p and 0xFF
-                (r * 77 + g * 150 + b * 29) ushr 8
+                (((p ushr 16) and 0xFF) * 77 + ((p ushr 8) and 0xFF) * 150 + (p and 0xFF) * 29) ushr 8
             }
         } finally {
             scaled.recycle()
@@ -335,31 +389,33 @@ class ScreenCaptureManager(
         pollingJob?.cancel()
         pollingJob = null
 
-        try {
-            virtualDisplay?.release()
-        } catch (_: Exception) {
-        }
-        virtualDisplay = null
+        synchronized(readerLock) {
+            try {
+                virtualDisplay?.release()
+            } catch (_: Exception) {
+            }
+            virtualDisplay = null
 
-        try {
-            imageReader?.close()
-        } catch (_: Exception) {
-        }
-        imageReader = null
+            try {
+                imageReader?.close()
+            } catch (_: Exception) {
+            }
+            imageReader = null
 
-        try {
-            mediaProjection?.unregisterCallback(projectionCallback)
-            mediaProjection?.stop()
-        } catch (_: Exception) {
-        }
-        mediaProjection = null
+            try {
+                mediaProjection?.unregisterCallback(projectionCallback)
+                mediaProjection?.stop()
+            } catch (_: Exception) {
+            }
+            mediaProjection = null
 
-        try {
-            handlerThread?.quitSafely()
-        } catch (_: Exception) {
+            try {
+                handlerThread?.quitSafely()
+            } catch (_: Exception) {
+            }
+            handlerThread = null
+            imageHandler = null
         }
-        handlerThread = null
-        imageHandler = null
         resetDebounceState()
     }
 
@@ -370,9 +426,9 @@ class ScreenCaptureManager(
     companion object {
         private const val TAG = "ScreenCaptureManager"
         private const val SIG_SIZE = 32
-        private const val STABILITY_DEBOUNCE_MS = 250L
-        private const val DEBOUNCE_CHECK_INTERVAL_MS = 125L
-        private const val CHANGE_MSE_THRESHOLD = 18.0
+        private const val STABILITY_DEBOUNCE_MS = 220L
+        private const val DEBOUNCE_CHECK_INTERVAL_MS = 110L
+        private const val CHANGE_MSE_THRESHOLD = 16.0
         private const val STABLE_MSE_THRESHOLD = 6.0
     }
 }

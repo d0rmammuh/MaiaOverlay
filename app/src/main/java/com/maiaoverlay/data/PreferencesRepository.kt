@@ -15,6 +15,17 @@ import kotlinx.coroutines.flow.map
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "maia_overlay_prefs")
 
+enum class EngineMode(val label: String) {
+    AUTO("Auto (Cloud + Offline)"),
+    CLOUD_FIRST("Cloud First"),
+    OFFLINE_ONLY("Offline Only");
+
+    companion object {
+        fun fromString(value: String?): EngineMode =
+            entries.firstOrNull { it.name == value } ?: AUTO
+    }
+}
+
 data class OverlayPreferences(
     val boardLeft: Int = 60,
     val boardTop: Int = 360,
@@ -27,12 +38,15 @@ data class OverlayPreferences(
     val stockfishDepth: Int = 14,
     val stockfishMoveTimeMs: Int = 450,
     val useStockfishMoveTime: Boolean = true,
-    val pollingIntervalMs: Int = 400,
+    val engineMode: EngineMode = EngineMode.AUTO,
+    val pollingIntervalMs: Int = 350,
     val arrowOpacity: Float = 0.85f,
     val showMaia1: Boolean = true,
     val showMaia2: Boolean = true,
     val showStockfish: Boolean = true,
     val showEvalTags: Boolean = true,
+    val showEvalBar: Boolean = true,
+    val showThreatArrow: Boolean = false,
     val maiaModelDownloadUrl: String = "",
     val classifierModelDownloadUrl: String = ""
 ) {
@@ -53,12 +67,15 @@ class PreferencesRepository(private val context: Context) {
         val STOCKFISH_DEPTH = intPreferencesKey("stockfish_depth")
         val STOCKFISH_MOVETIME_MS = intPreferencesKey("stockfish_movetime_ms")
         val USE_STOCKFISH_MOVETIME = booleanPreferencesKey("use_stockfish_movetime")
+        val ENGINE_MODE = stringPreferencesKey("engine_mode")
         val POLLING_INTERVAL_MS = intPreferencesKey("polling_interval_ms")
         val ARROW_OPACITY = floatPreferencesKey("arrow_opacity")
         val SHOW_MAIA_1 = booleanPreferencesKey("show_maia_1")
         val SHOW_MAIA_2 = booleanPreferencesKey("show_maia_2")
         val SHOW_STOCKFISH = booleanPreferencesKey("show_stockfish")
         val SHOW_EVAL_TAGS = booleanPreferencesKey("show_eval_tags")
+        val SHOW_EVAL_BAR = booleanPreferencesKey("show_eval_bar")
+        val SHOW_THREAT_ARROW = booleanPreferencesKey("show_threat_arrow")
         val MAIA_DOWNLOAD_URL = stringPreferencesKey("maia_download_url")
         val CLASSIFIER_DOWNLOAD_URL = stringPreferencesKey("classifier_download_url")
     }
@@ -76,12 +93,15 @@ class PreferencesRepository(private val context: Context) {
             stockfishDepth = (prefs[Keys.STOCKFISH_DEPTH] ?: 14).coerceIn(6, 26),
             stockfishMoveTimeMs = (prefs[Keys.STOCKFISH_MOVETIME_MS] ?: 450).coerceIn(100, 5000),
             useStockfishMoveTime = prefs[Keys.USE_STOCKFISH_MOVETIME] ?: true,
-            pollingIntervalMs = (prefs[Keys.POLLING_INTERVAL_MS] ?: 400).coerceIn(200, 2000),
+            engineMode = EngineMode.fromString(prefs[Keys.ENGINE_MODE]),
+            pollingIntervalMs = (prefs[Keys.POLLING_INTERVAL_MS] ?: 350).coerceIn(200, 2000),
             arrowOpacity = (prefs[Keys.ARROW_OPACITY] ?: 0.85f).coerceIn(0.2f, 1.0f),
             showMaia1 = prefs[Keys.SHOW_MAIA_1] ?: true,
             showMaia2 = prefs[Keys.SHOW_MAIA_2] ?: true,
             showStockfish = prefs[Keys.SHOW_STOCKFISH] ?: true,
             showEvalTags = prefs[Keys.SHOW_EVAL_TAGS] ?: true,
+            showEvalBar = prefs[Keys.SHOW_EVAL_BAR] ?: true,
+            showThreatArrow = prefs[Keys.SHOW_THREAT_ARROW] ?: false,
             maiaModelDownloadUrl = prefs[Keys.MAIA_DOWNLOAD_URL] ?: "",
             classifierModelDownloadUrl = prefs[Keys.CLASSIFIER_DOWNLOAD_URL] ?: ""
         )
@@ -117,6 +137,10 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setEngineMode(mode: EngineMode) {
+        context.dataStore.edit { it[Keys.ENGINE_MODE] = mode.name }
+    }
+
     suspend fun setPollingIntervalMs(intervalMs: Int) {
         context.dataStore.edit { it[Keys.POLLING_INTERVAL_MS] = intervalMs.coerceIn(200, 2000) }
     }
@@ -129,13 +153,17 @@ class PreferencesRepository(private val context: Context) {
         showMaia1: Boolean? = null,
         showMaia2: Boolean? = null,
         showStockfish: Boolean? = null,
-        showEvalTags: Boolean? = null
+        showEvalTags: Boolean? = null,
+        showEvalBar: Boolean? = null,
+        showThreatArrow: Boolean? = null
     ) {
         context.dataStore.edit { prefs ->
             showMaia1?.let { prefs[Keys.SHOW_MAIA_1] = it }
             showMaia2?.let { prefs[Keys.SHOW_MAIA_2] = it }
             showStockfish?.let { prefs[Keys.SHOW_STOCKFISH] = it }
             showEvalTags?.let { prefs[Keys.SHOW_EVAL_TAGS] = it }
+            showEvalBar?.let { prefs[Keys.SHOW_EVAL_BAR] = it }
+            showThreatArrow?.let { prefs[Keys.SHOW_THREAT_ARROW] = it }
         }
     }
 

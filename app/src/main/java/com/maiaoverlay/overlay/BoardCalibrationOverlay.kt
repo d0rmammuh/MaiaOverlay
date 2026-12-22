@@ -20,16 +20,17 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import kotlin.math.hypot
-import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Interactive full-screen calibration overlay displaying a draggable, resizable
- * square bounding box with a faint 8x8 grid preview and orientation labels,
- * plus Lock, Flip (W/B), and Cancel controls.
+ * Interactive full-screen calibration overlay with:
+ * - One-Tap Auto-Detect button that snaps the 8x8 grid onto any chessboard on screen
+ * - Draggable & resizable 1:1 8x8 grid preview with orientation labels
+ * - Lock, Flip (W/B), Auto-Detect, and Cancel controls
  */
 class BoardCalibrationOverlay(
     private val context: Context,
+    private val onAutoDetectRequested: ((Rect?) -> Unit) -> Unit,
     private val onConfirm: (Rect, Boolean) -> Unit,
     private val onCancel: () -> Unit
 ) {
@@ -60,14 +61,13 @@ class BoardCalibrationOverlay(
             )
         )
 
-        // Bottom control bar with Lock, Flip (W/B), and Cancel
         val controls = buildControlBar()
         val controlsParams = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT,
             FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
         ).apply {
-            bottomMargin = dp(48)
+            bottomMargin = dp(40)
         }
         container.addView(controls, controlsParams)
 
@@ -92,6 +92,10 @@ class BoardCalibrationOverlay(
         isShowing = true
     }
 
+    fun setVisibleForCapture(visible: Boolean) {
+        rootContainer?.visibility = if (visible) View.VISIBLE else View.INVISIBLE
+    }
+
     fun dismiss() {
         if (!isShowing) return
         rootContainer?.let {
@@ -110,17 +114,25 @@ class BoardCalibrationOverlay(
         val bar = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
             background = GradientDrawable().apply {
-                setColor(Color.argb(235, 15, 23, 42))
+                setColor(Color.argb(240, 15, 23, 42))
                 cornerRadius = dp(24).toFloat()
-                setStroke(dp(1), Color.argb(140, 148, 163, 184))
+                setStroke(dp(1), Color.argb(150, 148, 163, 184))
             }
         }
 
         val cancelBtn = styledButton("Cancel", Color.parseColor("#475569")) {
             dismiss()
             onCancel()
+        }
+
+        val autoBtn = styledButton("Auto-Detect", Color.parseColor("#7C3AED")) {
+            onAutoDetectRequested { detected ->
+                if (detected != null) {
+                    canvasView?.setRect(detected)
+                }
+            }
         }
 
         val flipBtn = styledButton(flipLabel(isFlipped), Color.parseColor("#0284C7")) {
@@ -130,29 +142,31 @@ class BoardCalibrationOverlay(
         }
         flipButton = flipBtn
 
-        val lockBtn = styledButton("Lock Board", Color.parseColor("#16A34A")) {
+        val lockBtn = styledButton("Lock", Color.parseColor("#16A34A")) {
             val rect = canvasView?.currentRect() ?: return@styledButton
             dismiss()
             onConfirm(rect, isFlipped)
         }
 
         bar.addView(cancelBtn)
-        bar.addView(spacer(dp(8)))
+        bar.addView(spacer(dp(6)))
+        bar.addView(autoBtn)
+        bar.addView(spacer(dp(6)))
         bar.addView(flipBtn)
-        bar.addView(spacer(dp(8)))
+        bar.addView(spacer(dp(6)))
         bar.addView(lockBtn)
         return bar
     }
 
-    private fun flipLabel(flipped: Boolean): String = if (flipped) "Flip: Black" else "Flip: White"
+    private fun flipLabel(flipped: Boolean): String = if (flipped) "Black" else "White"
 
     private fun styledButton(label: String, bgColor: Int, onClick: () -> Unit): Button {
         return Button(context).apply {
             text = label
             setTextColor(Color.WHITE)
-            textSize = 13f
+            textSize = 12.5f
             isAllCaps = false
-            setPadding(dp(14), dp(8), dp(14), dp(8))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
             minHeight = 0
             minimumHeight = 0
             background = GradientDrawable().apply {
@@ -168,12 +182,8 @@ class BoardCalibrationOverlay(
     }
 
     private fun sanitizeSquareRect(rect: Rect, screenW: Int, screenH: Int): Rect {
-        val defaultSize = (min(screenW, screenH) * 0.88f).toInt()
-        val size = if (rect.width() in 200..min(screenW, screenH)) {
-            rect.width()
-        } else {
-            defaultSize
-        }
+        val defaultSize = (min(screenW, screenH) * 0.84f).toInt()
+        val size = if (rect.width() in 200..min(screenW, screenH)) rect.width() else defaultSize
         val left = if (rect.width() >= 200) {
             rect.left.coerceIn(0, (screenW - size).coerceAtLeast(0))
         } else {
@@ -200,8 +210,7 @@ class BoardCalibrationOverlay(
         }
     }
 
-    private fun dp(value: Int): Int =
-        (value * context.resources.displayMetrics.density).toInt()
+    private fun dp(value: Int): Int = (value * context.resources.displayMetrics.density).toInt()
 
     @SuppressLint("ViewConstructor")
     private class CalibrationCanvasView(
@@ -217,11 +226,11 @@ class BoardCalibrationOverlay(
         private var lastX = 0f
         private var lastY = 0f
 
-        private val handleRadius = 26f * context.resources.displayMetrics.density
+        private val handleRadius = 28f * context.resources.displayMetrics.density
         private val minBoxSize = 180f * context.resources.displayMetrics.density
 
         private val scrimPaint = Paint().apply {
-            color = Color.argb(125, 0, 0, 0)
+            color = Color.argb(120, 0, 0, 0)
             style = Paint.Style.FILL
         }
         private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -243,19 +252,24 @@ class BoardCalibrationOverlay(
             style = Paint.Style.FILL
         }
         private val coordTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(220, 255, 255, 255)
+            color = Color.argb(225, 255, 255, 255)
             textSize = 12f * context.resources.displayMetrics.density
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
         }
         private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = 14f * context.resources.displayMetrics.density
+            textSize = 13.5f * context.resources.displayMetrics.density
             textAlign = Paint.Align.CENTER
             typeface = Typeface.DEFAULT_BOLD
         }
 
         fun setFlipped(flipped: Boolean) {
             this.flipped = flipped
+            invalidate()
+        }
+
+        fun setRect(rect: Rect) {
+            box.set(rect)
             invalidate()
         }
 
@@ -269,13 +283,11 @@ class BoardCalibrationOverlay(
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
 
-            // Dim outside the board rect
             canvas.drawRect(0f, 0f, width.toFloat(), box.top, scrimPaint)
             canvas.drawRect(0f, box.bottom, width.toFloat(), height.toFloat(), scrimPaint)
             canvas.drawRect(0f, box.top, box.left, box.bottom, scrimPaint)
             canvas.drawRect(box.right, box.top, width.toFloat(), box.bottom, scrimPaint)
 
-            // Faint 8x8 grid preview
             val step = box.width() / 8f
             for (i in 1..7) {
                 val x = box.left + i * step
@@ -284,10 +296,8 @@ class BoardCalibrationOverlay(
                 canvas.drawLine(box.left, y, box.right, y, gridPaint)
             }
 
-            // Outer border
             canvas.drawRect(box, borderPaint)
 
-            // Corner rank/file orientation markers
             val bottomFiles = if (flipped) "hgfedcba" else "abcdefgh"
             val leftRanks = if (flipped) "12345678" else "87654321"
             for (i in 0..7) {
@@ -305,7 +315,6 @@ class BoardCalibrationOverlay(
                 )
             }
 
-            // Corner resize handles
             val r = 10f * context.resources.displayMetrics.density
             val corners = arrayOf(
                 box.left to box.top,
@@ -318,10 +327,9 @@ class BoardCalibrationOverlay(
                 canvas.drawCircle(cx, cy, r * 0.45f, handleInnerPaint)
             }
 
-            // Top instruction text
-            val hintY = (box.top - 24f).coerceAtLeast(110f)
+            val hintY = (box.top - 22f).coerceAtLeast(100f)
             canvas.drawText(
-                "Align 8×8 grid over chessboard • Drag corners to resize",
+                "Tap Auto-Detect or drag corners over chessboard",
                 width / 2f,
                 hintY,
                 hintPaint

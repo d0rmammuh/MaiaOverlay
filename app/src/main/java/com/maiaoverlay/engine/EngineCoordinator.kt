@@ -1,7 +1,9 @@
 package com.maiaoverlay.engine
 
+import android.content.Context
 import com.maiaoverlay.assets.ModelManager
 import com.maiaoverlay.chess.ChessBoard
+import com.maiaoverlay.data.EngineMode
 import com.maiaoverlay.data.OverlayPreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -14,17 +16,18 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * Coordinates Maia-3 (ELO 1 & ELO 2) and Stockfish concurrently.
- * Emits Maia predictions immediately upon completion and updates with Stockfish
- * once its UCI search finishes, cancelling stale jobs whenever the position changes.
+ * Coordinates Maia-3 (ELO 1 & ELO 2 locally via ONNX Runtime) and Hybrid Stockfish
+ * (Cloud Lichess/Stockfish.online when online -> automatic local libstockfish.so fallback).
  */
 class EngineCoordinator(
+    context: Context,
     private val modelManager: ModelManager,
     private val scope: CoroutineScope
 ) : AutoCloseable {
 
     private val maiaEngine = Maia3Engine()
-    private val stockfishEngine = StockfishEngine()
+    private val localStockfish = StockfishEngine()
+    private val cloudStockfish = CloudStockfishEngine(context.applicationContext)
 
     private val _analysisResult = MutableStateFlow(AnalysisResult())
     val analysisResult: StateFlow<AnalysisResult> = _analysisResult.asStateFlow()
@@ -34,7 +37,7 @@ class EngineCoordinator(
     suspend fun initializeEngines(): Pair<Boolean, Boolean> {
         modelManager.refreshStatus()
         val maiaOk = modelManager.getMaiaModelFile()?.let { maiaEngine.loadModel(it) } ?: false
-        val sfOk = modelManager.getStockfishBinaryFile()?.let { stockfishEngine.start(it) } ?: false
+        val sfOk = modelManager.getStockfishBinaryFile()?.let { localStockfish.start(it) } ?: false
         return maiaOk to sfOk
     }
 
@@ -45,11 +48,12 @@ class EngineCoordinator(
     ) {
         val fen = board.toFen()
         activeJob?.cancel()
-        stockfishEngine.cancelActiveSearch()
+        localStockfish.cancelActiveSearch()
 
         _analysisResult.value = AnalysisResult(
             fen = fen,
             isAnalyzing = true,
+            usedCloud = prefs.engineMode != EngineMode.OFFLINE_ONLY && cloudStockfish.isNetworkAvailable(),
             timestampMs = System.currentTimeMillis()
         )
 
@@ -68,38 +72,56 @@ class EngineCoordinator(
             }
 
             val sfDeferred = async(Dispatchers.IO) {
-                if (prefs.showStockfish && stockfishEngine.isRunning) {
-                    stockfishEngine.analyze(
+                if (!prefs.showStockfish && !prefs.showEvalBar && !prefs.showThreatArrow) {
+                    return@async Triple<EngineMoveRecommendation?, com.maiaoverlay.chess.Move?, Boolean>(null, null, false)
+                }
+
+                val allowCloud = prefs.engineMode != EngineMode.OFFLINE_ONLY
+                if (allowCloud && cloudStockfish.isNetworkAvailable()) {
+                    val cloudRes = cloudStockfish.analyze(fen, prefs.stockfishDepth)
+                    if (cloudRes != null) {
+                        return@async Triple(cloudRes.recommendation, cloudRes.threatMove, true)
+                    }
+                }
+
+                // Seamless fallback to local offline Stockfish binary
+                if (localStockfish.isRunning) {
+                    val localRes = localStockfish.analyze(
                         fen = fen,
                         sideToMove = board.sideToMove,
                         depth = prefs.stockfishDepth,
                         moveTimeMs = prefs.stockfishMoveTimeMs,
                         useMoveTime = prefs.useStockfishMoveTime
                     )
-                } else {
-                    null
+                    if (localRes != null) {
+                        return@async Triple(localRes.recommendation, localRes.threatMove, false)
+                    }
                 }
+
+                Triple(null, null, false)
             }
 
-            // Emit Maia results immediately (typically 15-40ms) without blocking on Stockfish
+            // Emit Maia-3 arrows immediately (~15-40ms) without waiting on Stockfish
             val (maia1, maia2) = maiaDeferred.await()
             if (!isActive) return@launch
             _analysisResult.value = _analysisResult.value.copy(
                 fen = fen,
                 maia1 = maia1,
                 maia2 = maia2,
-                isAnalyzing = prefs.showStockfish && stockfishEngine.isRunning,
+                isAnalyzing = prefs.showStockfish || prefs.showEvalBar,
                 timestampMs = System.currentTimeMillis()
             )
 
-            // Emit Stockfish result once ready
-            val sfRec = sfDeferred.await()
+            // Emit Stockfish + Eval Bar + Threat Move once ready
+            val (sfRec, threat, usedCloud) = sfDeferred.await()
             if (!isActive) return@launch
             _analysisResult.value = AnalysisResult(
                 fen = fen,
                 maia1 = maia1,
                 maia2 = maia2,
                 stockfish = sfRec,
+                threatMove = threat,
+                usedCloud = usedCloud,
                 isAnalyzing = false,
                 timestampMs = System.currentTimeMillis()
             )
@@ -108,13 +130,13 @@ class EngineCoordinator(
 
     fun clearAnalysis() {
         activeJob?.cancel()
-        stockfishEngine.cancelActiveSearch()
+        localStockfish.cancelActiveSearch()
         _analysisResult.value = AnalysisResult()
     }
 
     override fun close() {
         activeJob?.cancel()
         maiaEngine.close()
-        stockfishEngine.close()
+        localStockfish.close()
     }
 }

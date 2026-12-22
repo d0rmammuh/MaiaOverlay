@@ -14,10 +14,16 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.util.concurrent.atomic.AtomicBoolean
 
+data class StockfishOutput(
+    val recommendation: EngineMoveRecommendation,
+    val threatMove: Move? = null
+)
+
 /**
  * Manages the native Stockfish binary packaged in `nativeLibraryDir/libstockfish.so`
  * (compatible with Android 10+ W^X security rules).
- * Communicates asynchronously over UCI and supports immediate search cancellation.
+ * Communicates asynchronously over UCI, parses bestmove + ponder/PV threat move,
+ * and supports immediate search cancellation.
  */
 class StockfishEngine : AutoCloseable {
 
@@ -73,10 +79,6 @@ class StockfishEngine : AutoCloseable {
         }
     }
 
-    /**
-     * Immediately sends `stop` to abort any ongoing search so a new position
-     * can begin without waiting for the previous depth/movetime.
-     */
     fun cancelActiveSearch() {
         if (isSearching.get()) {
             try {
@@ -95,7 +97,7 @@ class StockfishEngine : AutoCloseable {
         depth: Int,
         moveTimeMs: Int,
         useMoveTime: Boolean
-    ): EngineMoveRecommendation? = withContext(Dispatchers.IO) {
+    ): StockfishOutput? = withContext(Dispatchers.IO) {
         cancelActiveSearch()
         mutex.withLock {
             val br = reader ?: return@withLock null
@@ -114,36 +116,45 @@ class StockfishEngine : AutoCloseable {
 
                 var lastCp: Int? = null
                 var lastMate: Int? = null
+                var lastPvReply: String? = null
                 var bestMoveUci: String? = null
+                var ponderUci: String? = null
 
                 while (true) {
                     val line = br.readLine() ?: break
-                    if (line.startsWith("info ") && line.contains(" score ")) {
-                        parseScore(line)?.let { (cp, mate) ->
-                            lastCp = cp
-                            lastMate = mate
+                    if (line.startsWith("info ")) {
+                        if (line.contains(" score ")) {
+                            parseScore(line)?.let { (cp, mate) ->
+                                lastCp = cp
+                                lastMate = mate
+                            }
                         }
+                        parseSecondPvMove(line)?.let { lastPvReply = it }
                     } else if (line.startsWith("bestmove ")) {
                         val tokens = line.split(' ')
                         bestMoveUci = tokens.getOrNull(1)
+                        val ponderIdx = tokens.indexOf("ponder")
+                        if (ponderIdx >= 0) ponderUci = tokens.getOrNull(ponderIdx + 1)
                         break
                     }
                 }
 
                 val move = bestMoveUci?.let { Move.fromUci(it) } ?: return@withLock null
+                val threat = (ponderUci ?: lastPvReply)?.let { Move.fromUci(it) }
 
-                // Convert UCI side-to-move score to standard White-perspective evaluation tag
                 val perspectiveSign = if (sideToMove == Color.WHITE) 1 else -1
                 val whiteCp = lastCp?.times(perspectiveSign)
                 val whiteMate = lastMate?.times(perspectiveSign)
 
-                val tag = formatEvalTag(whiteCp, whiteMate)
-                EngineMoveRecommendation(
-                    source = EngineSource.STOCKFISH,
-                    move = move,
-                    tagText = tag,
-                    centipawns = whiteCp,
-                    mateIn = whiteMate
+                StockfishOutput(
+                    recommendation = EngineMoveRecommendation(
+                        source = EngineSource.STOCKFISH,
+                        move = move,
+                        tagText = formatEvalTag(whiteCp, whiteMate),
+                        centipawns = whiteCp,
+                        mateIn = whiteMate
+                    ),
+                    threatMove = threat
                 )
             } catch (e: Exception) {
                 Log.e(TAG, "Stockfish UCI analysis error", e)
@@ -167,13 +178,19 @@ class StockfishEngine : AutoCloseable {
         }
     }
 
+    private fun parseSecondPvMove(line: String): String? {
+        val tokens = line.split(' ')
+        val pvIdx = tokens.indexOf("pv")
+        if (pvIdx < 0 || pvIdx + 2 >= tokens.size) return null
+        return tokens[pvIdx + 2]
+    }
+
     private fun formatEvalTag(cp: Int?, mate: Int?): String {
         if (mate != null) {
             return if (mate > 0) "+M$mate" else "-M${kotlin.math.abs(mate)}"
         }
         if (cp != null) {
-            val pawns = cp / 100.0
-            return String.format("%+.1f", pawns)
+            return String.format("%+.1f", cp / 100.0)
         }
         return "SF"
     }

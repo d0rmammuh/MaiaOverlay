@@ -12,8 +12,9 @@
     <!-- Android 13+ notification permission for foreground service status -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- Optional model downloads from user-configured URLs -->
+    <!-- Hybrid Cloud Eval API & optional model downloads -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <application
         android:allowBackup="true"

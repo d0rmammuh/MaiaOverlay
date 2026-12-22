@@ -30,8 +30,9 @@ sealed class BoardUpdateResult {
 }
 
 /**
- * Stateful chess tracker that validates recognized 8x8 visual piece matrices
- * against legal chess transitions to reject mid-drag frames, animations, and popups.
+ * Stateful chess tracker supporting both:
+ * - Full 8x8 piece-matrix validation (OnnxPieceClassifier or ZeroModel template sync)
+ * - Direct legal move commits from ZeroModelVisionTracker square-diff detection
  */
 class BoardStateTracker(
     initialBoard: ChessBoard = ChessBoard.startingPosition()
@@ -42,13 +43,11 @@ class BoardStateTracker(
         addLast(initialBoard)
     }
 
-    /** Most recent recognized visual matrix, kept for manual "Force Sync FEN". */
     @Volatile
     private var lastVisualMatrix: Array<Array<Piece?>>? = null
 
     fun getCurrentBoard(): ChessBoard = synchronized(lock) { currentBoard }
 
-    /** Returns up to the last 8 board states (oldest -> newest) for Maia-3 history encoding. */
     fun getRecentHistory(maxFrames: Int = 8): List<ChessBoard> = synchronized(lock) {
         historyBuffer.takeLast(maxFrames)
     }
@@ -70,8 +69,22 @@ class BoardStateTracker(
     }
 
     /**
-     * Evaluates a newly classified 8x8 visual piece grid against the current valid chess state.
+     * Commits 1 or 2 already-verified legal moves detected by ZeroModelVisionTracker.
      */
+    fun applyVerifiedMoves(moves: List<Move>): BoardUpdateResult = synchronized(lock) {
+        if (moves.isEmpty()) return@synchronized BoardUpdateResult.Unchanged
+        var board = currentBoard
+        for (m in moves) {
+            val legal = MoveGenerator.generateLegalMoves(board)
+            val matched = legal.firstOrNull {
+                it.from == m.from && it.to == m.to && (m.promotion == null || it.promotion == m.promotion)
+            } ?: return@synchronized BoardUpdateResult.RejectedNoise("Move ${m.toUci()} is not legal")
+            board = board.applyMove(matched)
+            commitBoard(board)
+        }
+        BoardUpdateResult.Transitioned(board, moves, historyBuffer.toList())
+    }
+
     fun processDetectedMatrix(
         visualMatrix: Array<Array<Piece?>>,
         isFlipped: Boolean
@@ -79,12 +92,10 @@ class BoardStateTracker(
         lastVisualMatrix = visualMatrix
         val detectedSquares = ChessBoard.visualGridToSquares(visualMatrix, isFlipped)
 
-        // 1. Unchanged position
         if (currentBoard.matchesPiecePlacement(detectedSquares)) {
             return@synchronized BoardUpdateResult.Unchanged
         }
 
-        // 2. New game detected (standard starting position)
         val startBoard = ChessBoard.startingPosition()
         if (startBoard.matchesPiecePlacement(detectedSquares)) {
             currentBoard = startBoard
@@ -93,7 +104,6 @@ class BoardStateTracker(
             return@synchronized BoardUpdateResult.ResetToStart(currentBoard, historyBuffer.toList())
         }
 
-        // 3. Single legal move transition (most common case)
         val legalMoves = MoveGenerator.generateLegalMoves(currentBoard)
         for (move in legalMoves) {
             val candidate = currentBoard.applyMove(move)
@@ -107,8 +117,6 @@ class BoardStateTracker(
             }
         }
 
-        // 4. Two-ply legal transition (handles fast premove / bullet move pair within one polling interval)
-        // Quick heuristic: a 2-ply change modifies at most 8 squares.
         val diffCount = countSquareDifferences(currentBoard, detectedSquares)
         if (diffCount in 2..8) {
             for (move1 in legalMoves) {
@@ -132,10 +140,6 @@ class BoardStateTracker(
         BoardUpdateResult.RejectedNoise("Board diff ($diffCount squares) does not match a legal 1- or 2-ply transition")
     }
 
-    /**
-     * Manual fallback ("Force Sync FEN"): accepts the latest recognized visual matrix
-     * directly if the board has valid kings, inferring plausible castling rights.
-     */
     fun forceSyncFromLastMatrix(
         isFlipped: Boolean,
         sideToMove: Color = currentBoard.sideToMove
@@ -150,9 +154,9 @@ class BoardStateTracker(
         isFlipped: Boolean,
         sideToMove: Color = currentBoard.sideToMove
     ): BoardUpdateResult = synchronized(lock) {
+        lastVisualMatrix = visualMatrix
         val squares = ChessBoard.visualGridToSquares(visualMatrix, isFlipped)
 
-        // Basic sanity check: must have exactly 1 white king and 1 black king
         val whiteKings = squares.count { it?.color == Color.WHITE && it.type == PieceType.KING }
         val blackKings = squares.count { it?.color == Color.BLACK && it.type == PieceType.KING }
         if (whiteKings != 1 || blackKings != 1) {
