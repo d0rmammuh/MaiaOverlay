@@ -17,7 +17,7 @@ import kotlinx.coroutines.launch
 
 /**
  * Coordinates Maia-3 (ELO 1 & ELO 2 locally via ONNX Runtime) and Hybrid Stockfish
- * (Cloud Lichess/Stockfish.online when online -> automatic local libstockfish.so fallback).
+ * (Lichess Cloud MultiPV-3 when cached -> local offline Stockfish MultiPV-3 -> Stockfish.online fallback).
  */
 class EngineCoordinator(
     context: Context,
@@ -31,6 +31,9 @@ class EngineCoordinator(
 
     private val _analysisResult = MutableStateFlow(AnalysisResult())
     val analysisResult: StateFlow<AnalysisResult> = _analysisResult.asStateFlow()
+
+    val isMaiaLoaded: Boolean get() = maiaEngine.isLoaded
+    val isLocalStockfishRunning: Boolean get() = localStockfish.isRunning
 
     private var activeJob: Job? = null
 
@@ -84,25 +87,52 @@ class EngineCoordinator(
                 }
 
                 val allowCloud = prefs.engineMode != EngineMode.OFFLINE_ONLY
+                var singleMoveCloudFallback: CloudEvalResult? = null
+
                 if (allowCloud && cloudStockfish.isNetworkAvailable()) {
                     val cloudRes = cloudStockfish.analyze(fen, prefs.stockfishDepth)
                     if (cloudRes != null) {
-                        return@async SfBundle(cloudRes.recommendation, cloudRes.threatMove, true, cloudRes.altRecommendations)
+                        // Use Cloud immediately if it already has MultiPV Top-3 (e.g. Lichess Cloud Eval)
+                        // OR if local Stockfish isn't available.
+                        if (cloudRes.altRecommendations.isNotEmpty() || !localStockfish.isRunning) {
+                            return@async SfBundle(
+                                primary = cloudRes.recommendation,
+                                threat = cloudRes.threatMove,
+                                usedCloud = true,
+                                alts = cloudRes.altRecommendations
+                            )
+                        }
+                        singleMoveCloudFallback = cloudRes
                     }
                 }
 
-                // Seamless fallback to local offline Stockfish binary
+                // Local offline Stockfish with native MultiPV=3 guarantees Top-3 on middlegame/endgame positions
                 if (localStockfish.isRunning) {
                     val localRes = localStockfish.analyze(
                         fen = fen,
                         sideToMove = board.sideToMove,
                         depth = prefs.stockfishDepth,
                         moveTimeMs = prefs.stockfishMoveTimeMs,
-                        useMoveTime = prefs.useStockfishMoveTime
+                        useMoveTime = prefs.useStockfishMoveTime,
+                        multiPv = 3
                     )
                     if (localRes != null) {
-                        return@async SfBundle(localRes.recommendation, localRes.threatMove, false, emptyList())
+                        return@async SfBundle(
+                            primary = localRes.recommendation,
+                            threat = localRes.threatMove,
+                            usedCloud = false,
+                            alts = localRes.altRecommendations
+                        )
                     }
+                }
+
+                if (singleMoveCloudFallback != null) {
+                    return@async SfBundle(
+                        primary = singleMoveCloudFallback.recommendation,
+                        threat = singleMoveCloudFallback.threatMove,
+                        usedCloud = true,
+                        alts = singleMoveCloudFallback.altRecommendations
+                    )
                 }
 
                 SfBundle()
@@ -123,7 +153,7 @@ class EngineCoordinator(
                 timestampMs = System.currentTimeMillis()
             )
 
-            // Emit Stockfish + Multi-PV + Eval Bar + Threat Move once ready
+            // Emit Stockfish + MultiPV-3 + Eval Bar + Threat Move once ready
             val sfBundle = sfDeferred.await()
             if (!isActive) return@launch
             _analysisResult.value = AnalysisResult(

@@ -83,12 +83,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -199,7 +202,8 @@ private data class WebHudUiState(
     val isReviewOpen: Boolean = false,
     val reviewSummary: GameReviewSummary = GameReviewSummary(0, 0, 0, 0, 0, 0, 100, null, null),
     val lastBadge: LiveMoveBadge? = null,
-    val preMovePreviews: List<PreMovePreviewItem> = emptyList()
+    val preMovePreviews: List<PreMovePreviewItem> = emptyList(),
+    val engineStatusLabel: String = "SF MultiPV-3"
 )
 
 /**
@@ -546,7 +550,14 @@ class WebChessActivity : ComponentActivity() {
         val mateText = res.evalWhiteMate?.let { m ->
             if (abs(m) <= 5) "👑 Forced Mate in ${abs(m)}" else null
         }
+        val engLabel = when {
+            engineCoordinator.isMaiaLoaded && engineCoordinator.isLocalStockfishRunning -> "Maia-3 + SF MultiPV-3"
+            engineCoordinator.isMaiaLoaded -> "Maia-3 + Cloud SF"
+            engineCoordinator.isLocalStockfishRunning -> "SF MultiPV-3 (Local)"
+            else -> "Cloud SF"
+        }
         hudState = hudState.copy(
+            engineStatusLabel = engLabel,
             evalScore = formatEvalText(res),
             whiteWinPct = computeWhiteWinPct(res.evalWhiteCp, res.evalWhiteMate),
             accuracyPct = summary.estimatedAccuracyPct,
@@ -1398,7 +1409,8 @@ private fun WebStudioHudOverlay(
             }
         }
 
-        // Material 3 Right-Side Studio Drawer
+        // Material 3 Right-Side Studio Drawer (v14.1 Sleek 3-Tab Frosted Glass)
+        var selectedTab by remember { mutableIntStateOf(0) }
         AnimatedVisibility(
             visible = state.isPanelOpen,
             enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
@@ -1406,30 +1418,31 @@ private fun WebStudioHudOverlay(
             modifier = Modifier.align(Alignment.CenterEnd)
         ) {
             Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = ComposeColor(0xF50F172A),
-                border = BorderStroke(1.dp, ComposeColor(0xFF334155)),
-                shadowElevation = 14.dp,
+                shape = RoundedCornerShape(24.dp),
+                color = ComposeColor(0xF50B1120),
+                border = BorderStroke(1.dp, ComposeColor(0xFF1E293B)),
+                shadowElevation = 18.dp,
                 modifier = Modifier
-                    .widthIn(min = 290.dp, max = 330.dp)
+                    .widthIn(min = 286.dp, max = 324.dp)
                     .padding(bottom = 64.dp)
             ) {
                 Column(
                     modifier = Modifier
                         .verticalScroll(rememberScrollState())
                         .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(9.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    // Clean Header
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = ComposeColor.White)
+                        IconButton(onClick = onBack, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = ComposeColor(0xFFE2E8F0))
                         }
                         Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
                             Text(
-                                text = "Maia Studio v14.0",
+                                text = "Maia Studio v14.1",
                                 color = ComposeColor.White,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold
@@ -1443,201 +1456,289 @@ private fun WebStudioHudOverlay(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        IconButton(onClick = onTogglePanel, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Close", tint = ComposeColor(0xFFCBD5E1))
+                        IconButton(onClick = onTogglePanel, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Close", tint = ComposeColor(0xFF94A3B8))
                         }
                     }
 
-                    // 3 Play-Style Modes: Human (Maia-First) / Balanced / Engine
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        PlayStyleMode.entries.forEach { mode ->
-                            val selected = state.playStyle == mode
-                            val color = when (mode) {
-                                PlayStyleMode.HUMAN -> ComposeColor(0xFF059669)
-                                PlayStyleMode.BALANCED -> ComposeColor(0xFFD97706)
-                                PlayStyleMode.ENGINE -> ComposeColor(0xFF2563EB)
-                            }
-                            FilterChip(
-                                selected = selected,
-                                onClick = { onSelectPlayStyle(mode) },
-                                label = { Text(mode.label, fontSize = 11.sp, fontWeight = FontWeight.Bold) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = color,
-                                    selectedLabelColor = ComposeColor.White
-                                ),
-                                modifier = Modifier.weight(1f).height(33.dp)
-                            )
-                        }
-                    }
-
-                    // Site Switcher
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilledTonalButton(
-                            onClick = { onLoadSite(WebChessActivity.URL_CHESS_COM) },
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = ComposeColor(0xFF15803D),
-                                contentColor = ComposeColor.White
-                            ),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            modifier = Modifier.weight(1f).height(35.dp)
-                        ) { Text("Chess.com", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-
-                        FilledTonalButton(
-                            onClick = { onLoadSite(WebChessActivity.URL_LICHESS) },
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = ComposeColor(0xFF1D4ED8),
-                                contentColor = ComposeColor.White
-                            ),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            modifier = Modifier.weight(1f).height(35.dp)
-                        ) { Text("Lichess", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-                    }
-
-                    // Opening & Auto-ELO Opp +100 Row
+                    // 3-Tab Segmented Bar (Play | Engine | Display)
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = ComposeColor(0x3314A5E9),
+                        shape = RoundedCornerShape(14.dp),
+                        color = ComposeColor(0xFF111827),
+                        border = BorderStroke(1.dp, ComposeColor(0xFF1E293B)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        val accText = if (state.moveCount >= 2) " • Acc ${state.accuracyPct}%" else ""
-                        Text(
-                            text = "${state.openingName}$accText",
-                            color = ComposeColor(0xFF7DD3FC),
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                        )
+                        Row(
+                            modifier = Modifier.padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            listOf("Play", "Engine", "Display").forEachIndexed { idx, title ->
+                                val active = selectedTab == idx
+                                Surface(
+                                    shape = RoundedCornerShape(11.dp),
+                                    color = if (active) ComposeColor(0xFF1E293B) else ComposeColor.Transparent,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable { selectedTab = idx }
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(vertical = 7.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = title,
+                                            color = if (active) ComposeColor(0xFF38BDF8) else ComposeColor(0xFF94A3B8),
+                                            fontSize = 12.sp,
+                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
-                    // Speed Profile Row
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        SpeedPreset.entries.forEach { preset ->
-                            val selected = state.prefs.speedPreset == preset
-                            FilterChip(
-                                selected = selected,
-                                onClick = { onSelectSpeed(preset) },
-                                label = { Text(preset.shortLabel, fontSize = 10.5.sp) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = ComposeColor(0xFF0284C7),
-                                    selectedLabelColor = ComposeColor.White
-                                ),
-                                modifier = Modifier.weight(1f).height(31.dp)
+                    when (selectedTab) {
+                        0 -> {
+                            // TAB 0: PLAY (Mode, Speed, Quick Controls, Site, Review)
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = ComposeColor(0xFF111827),
+                                border = BorderStroke(1.dp, ComposeColor(0xFF1E293B)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                val accText = if (state.moveCount >= 2) " • Acc ${state.accuracyPct}%" else ""
+                                Text(
+                                    text = "${state.openingName}$accText",
+                                    color = ComposeColor(0xFFCBD5E1),
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                )
+                            }
+
+                            Text("PLAY STYLE", color = ComposeColor(0xFF64748B), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = ComposeColor(0xFF111827),
+                                border = BorderStroke(1.dp, ComposeColor(0xFF1E293B)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(modifier = Modifier.padding(3.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    PlayStyleMode.entries.forEach { mode ->
+                                        val active = state.playStyle == mode
+                                        val activeBg = when (mode) {
+                                            PlayStyleMode.HUMAN -> ComposeColor(0xFF059669)
+                                            PlayStyleMode.BALANCED -> ComposeColor(0xFF0284C7)
+                                            PlayStyleMode.ENGINE -> ComposeColor(0xFF4F46E5)
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(9.dp),
+                                            color = if (active) activeBg else ComposeColor.Transparent,
+                                            modifier = Modifier.weight(1f).clickable { onSelectPlayStyle(mode) }
+                                        ) {
+                                            Box(Modifier.padding(vertical = 7.dp), contentAlignment = Alignment.Center) {
+                                                Text(
+                                                    text = mode.label,
+                                                    color = if (active) ComposeColor.White else ComposeColor(0xFF94A3B8),
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Text("SPEED PROFILE", color = ComposeColor(0xFF64748B), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = ComposeColor(0xFF111827),
+                                border = BorderStroke(1.dp, ComposeColor(0xFF1E293B)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(modifier = Modifier.padding(3.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    SpeedPreset.entries.forEach { preset ->
+                                        val active = state.prefs.speedPreset == preset
+                                        Surface(
+                                            shape = RoundedCornerShape(9.dp),
+                                            color = if (active) ComposeColor(0xFF1E293B) else ComposeColor.Transparent,
+                                            border = if (active) BorderStroke(1.dp, ComposeColor(0xFF38BDF8).copy(alpha = 0.5f)) else null,
+                                            modifier = Modifier.weight(1f).clickable { onSelectSpeed(preset) }
+                                        ) {
+                                            Box(Modifier.padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
+                                                Text(
+                                                    text = preset.shortLabel,
+                                                    color = if (active) ComposeColor.White else ComposeColor(0xFF94A3B8),
+                                                    fontSize = 11.sp,
+                                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Text("QUICK ACTIONS", color = ComposeColor(0xFF64748B), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                StudioChip(
+                                    label = if (state.myTurnOnly) "My Turn: ON" else "My Turn",
+                                    selected = state.myTurnOnly,
+                                    accent = ComposeColor(0xFF059669),
+                                    onClick = onToggleMyTurn
+                                )
+                                StudioChip(
+                                    label = if (state.isFlipped) "Flip: B" else "Flip: W",
+                                    selected = state.isFlipped,
+                                    accent = ComposeColor(0xFF334155),
+                                    onClick = onToggleFlip
+                                )
+                                StudioChip("Sync", true, ComposeColor(0xFF1D4ED8), onForceSync)
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val turnText = when (state.manualTurnOverride) {
+                                    com.maiaoverlay.chess.Color.WHITE -> "Turn: W*"
+                                    com.maiaoverlay.chess.Color.BLACK -> "Turn: B*"
+                                    null -> "Turn: Auto"
+                                }
+                                StudioChip(turnText, state.manualTurnOverride != null, ComposeColor(0xFF0284C7), onToggleTurnOverride)
+                                if (state.opponentRating != null) {
+                                    StudioChip("Opp ${state.opponentRating} (+100)", true, ComposeColor(0xFF0D9488), onApplyOppAutoElo)
+                                }
+                            }
+
+                            HorizontalDivider(color = ComposeColor(0xFF1E293B))
+
+                            // Compact Site Switch + Review / PGN
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilledTonalButton(
+                                    onClick = { onLoadSite(WebChessActivity.URL_CHESS_COM) },
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = if (state.site == "Chess.com") ComposeColor(0xFF1E293B) else ComposeColor(0xFF111827),
+                                        contentColor = if (state.site == "Chess.com") ComposeColor(0xFF34D399) else ComposeColor(0xFF94A3B8)
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier.weight(1f).height(34.dp)
+                                ) { Text("Chess.com", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold) }
+
+                                FilledTonalButton(
+                                    onClick = { onLoadSite(WebChessActivity.URL_LICHESS) },
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = if (state.site == "Lichess") ComposeColor(0xFF1E293B) else ComposeColor(0xFF111827),
+                                        contentColor = if (state.site == "Lichess") ComposeColor(0xFF38BDF8) else ComposeColor(0xFF94A3B8)
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier.weight(1f).height(34.dp)
+                                ) { Text("Lichess", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold) }
+                            }
+
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilledTonalButton(
+                                    onClick = onOpenReview,
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = ComposeColor(0xFF0F766E),
+                                        contentColor = ComposeColor.White
+                                    ),
+                                    modifier = Modifier.weight(1f).height(36.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Assessment, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("Review", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                                FilledTonalButton(
+                                    onClick = onCopyPgn,
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = ComposeColor(0xFF1E293B),
+                                        contentColor = ComposeColor(0xFFE2E8F0)
+                                    ),
+                                    modifier = Modifier.weight(1f).height(36.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp)
+                                ) {
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("Copy PGN", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+
+                        1 -> {
+                            // TAB 1: ENGINE (Status + Smooth Continuous Sliders)
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = ComposeColor(0xFF111827),
+                                border = BorderStroke(1.dp, ComposeColor(0xFF059669).copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("Active Engine", color = ComposeColor(0xFF94A3B8), fontSize = 11.sp)
+                                    Text(state.engineStatusLabel, color = ComposeColor(0xFF34D399), fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+
+                            StudioSlider(
+                                label = "Maia Primary ELO: ${state.prefs.maiaElo1}",
+                                accent = ComposeColor(0xFF34D399),
+                                value = state.prefs.maiaElo1.toFloat(),
+                                range = 600f..2600f,
+                                steps = 0,
+                                onValueChange = { onElo1Change((it / 50f).roundToInt() * 50) },
+                                onFinished = onEloCommit
+                            )
+                            StudioSlider(
+                                label = "Maia Secondary ELO: ${state.prefs.maiaElo2}",
+                                accent = ComposeColor(0xFF38BDF8),
+                                value = state.prefs.maiaElo2.toFloat(),
+                                range = 600f..2600f,
+                                steps = 0,
+                                onValueChange = { onElo2Change((it / 50f).roundToInt() * 50) },
+                                onFinished = onEloCommit
+                            )
+                            StudioSlider(
+                                label = "Stockfish Depth: ${state.prefs.stockfishDepth}",
+                                accent = ComposeColor(0xFF818CF8),
+                                value = state.prefs.stockfishDepth.toFloat(),
+                                range = 6f..22f,
+                                steps = 0,
+                                onValueChange = { onDepthChange(it.roundToInt()) },
+                                onFinished = onDepthCommit
                             )
                         }
-                    }
 
-                    // Quick Controls + Auto Opp +100 ELO
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (state.opponentRating != null) {
-                            StudioChip("Opp ${state.opponentRating} (+100)", true, ComposeColor(0xFF0D9488), onApplyOppAutoElo)
-                        }
-                        val turnText = when (state.manualTurnOverride) {
-                            com.maiaoverlay.chess.Color.WHITE -> "Turn: W*"
-                            com.maiaoverlay.chess.Color.BLACK -> "Turn: B*"
-                            null -> "Turn: Auto"
-                        }
-                        StudioChip(turnText, state.manualTurnOverride != null, ComposeColor(0xFFB45309), onToggleTurnOverride)
-                        StudioChip(if (state.myTurnOnly) "My Turn: ON" else "My Turn", state.myTurnOnly, ComposeColor(0xFF059669), onToggleMyTurn)
-                        StudioChip(if (state.isFlipped) "Flip: B" else "Flip: W", state.isFlipped, ComposeColor(0xFF475569), onToggleFlip)
-                        StudioChip("Sync", true, ComposeColor(0xFF2563EB), onForceSync)
-                    }
-
-                    HorizontalDivider(color = ComposeColor(0xFF1E293B))
-
-                    StudioSlider(
-                        label = "Maia ELO 1 (Primary): ${state.prefs.maiaElo1}",
-                        accent = ComposeColor(0xFF34D399),
-                        value = state.prefs.maiaElo1.toFloat(),
-                        range = 600f..2600f,
-                        steps = 39,
-                        onValueChange = { onElo1Change((it / 50f).roundToInt() * 50) },
-                        onFinished = onEloCommit
-                    )
-                    StudioSlider(
-                        label = "Maia ELO 2 (Secondary): ${state.prefs.maiaElo2}",
-                        accent = ComposeColor(0xFFFB923C),
-                        value = state.prefs.maiaElo2.toFloat(),
-                        range = 600f..2600f,
-                        steps = 39,
-                        onValueChange = { onElo2Change((it / 50f).roundToInt() * 50) },
-                        onFinished = onEloCommit
-                    )
-                    StudioSlider(
-                        label = "Stockfish Guard Depth: ${state.prefs.stockfishDepth}",
-                        accent = ComposeColor(0xFF60A5FA),
-                        value = state.prefs.stockfishDepth.toFloat(),
-                        range = 6f..22f,
-                        steps = 15,
-                        onValueChange = { onDepthChange(it.roundToInt()) },
-                        onFinished = onDepthCommit
-                    )
-                    StudioSlider(
-                        label = "Arrow Opacity: ${(state.prefs.arrowOpacity * 100f).roundToInt()}%",
-                        accent = ComposeColor(0xFFCBD5E1),
-                        value = state.prefs.arrowOpacity,
-                        range = 0.30f..1.0f,
-                        steps = 0,
-                        onValueChange = onOpacityChange,
-                        onFinished = onOpacityCommit
-                    )
-
-                    HorizontalDivider(color = ComposeColor(0xFF1E293B))
-
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        StudioChip("Top-3", state.showMultiPv, ComposeColor(0xFF0284C7), onToggleMultiPv)
-                        StudioChip("Badges", state.showMoveBadges, ComposeColor(0xFF81B64C), onToggleMoveBadges)
-                        StudioChip("Tactics", state.showTactics, ComposeColor(0xFFF59E0B), onToggleTactics)
-                        StudioChip("Threat", state.prefs.showThreatArrow, ComposeColor(0xFFDC2626)) { onTogglePref { it.copy(showThreatArrow = !it.showThreatArrow) } }
-                        StudioChip("Hang", state.prefs.showHangingPieces, ComposeColor(0xFFEA580C)) { onTogglePref { it.copy(showHangingPieces = !it.showHangingPieces) } }
-                        StudioChip("Tags", state.prefs.showEvalTags, ComposeColor(0xFF475569)) { onTogglePref { it.copy(showEvalTags = !it.showEvalTags) } }
-                        StudioChip("Eval Bar", state.prefs.showEvalBar, ComposeColor(0xFF475569)) { onTogglePref { it.copy(showEvalBar = !it.showEvalBar) } }
-                        StudioChip("Dots", state.prefs.stealthDotMode, ComposeColor(0xFF7C3AED)) { onTogglePref { it.copy(stealthDotMode = !it.stealthDotMode) } }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilledTonalButton(
-                            onClick = onOpenReview,
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = ComposeColor(0xFF0F766E),
-                                contentColor = ComposeColor.White
-                            ),
-                            modifier = Modifier.weight(1f).height(36.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp)
-                        ) {
-                            Icon(Icons.Rounded.Assessment, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Review", fontSize = 12.sp)
-                        }
-                        FilledTonalButton(
-                            onClick = onCopyPgn,
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = ComposeColor(0xFF3730A3),
-                                contentColor = ComposeColor.White
-                            ),
-                            modifier = Modifier.weight(1f).height(36.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp)
-                        ) {
-                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Copy PGN", fontSize = 12.sp)
+                        else -> {
+                            // TAB 2: DISPLAY (Clean M3 Switch Rows + Opacity)
+                            StudioToggleRow("Top-3 Candidate Moves", state.showMultiPv, onToggleMultiPv)
+                            StudioToggleRow("Move Quality Badges", state.showMoveBadges, onToggleMoveBadges)
+                            StudioToggleRow("Tactics (Fork & Pin)", state.showTactics, onToggleTactics)
+                            StudioToggleRow("Opponent Threat Arrow", state.prefs.showThreatArrow) {
+                                onTogglePref { it.copy(showThreatArrow = !it.showThreatArrow) }
+                            }
+                            StudioToggleRow("Hanging Piece Rings", state.prefs.showHangingPieces) {
+                                onTogglePref { it.copy(showHangingPieces = !it.showHangingPieces) }
+                            }
+                            StudioToggleRow("Eval Bar & Score", state.prefs.showEvalBar) {
+                                onTogglePref { it.copy(showEvalBar = !it.showEvalBar) }
+                            }
+                            StudioToggleRow("Arrow Eval Labels", state.prefs.showEvalTags) {
+                                onTogglePref { it.copy(showEvalTags = !it.showEvalTags) }
+                            }
+                            StudioToggleRow("Stealth Dot Mode", state.prefs.stealthDotMode) {
+                                onTogglePref { it.copy(stealthDotMode = !it.stealthDotMode) }
+                            }
+                            HorizontalDivider(color = ComposeColor(0xFF1E293B))
+                            StudioSlider(
+                                label = "Arrow Opacity: ${(state.prefs.arrowOpacity * 100f).roundToInt()}%",
+                                accent = ComposeColor(0xFF38BDF8),
+                                value = state.prefs.arrowOpacity,
+                                range = 0.30f..1.0f,
+                                steps = 0,
+                                onValueChange = onOpacityChange,
+                                onFinished = onOpacityCommit
+                            )
                         }
                     }
                 }
@@ -1804,6 +1905,41 @@ private fun StudioChip(
         ),
         modifier = Modifier.height(31.dp)
     )
+}
+
+@Composable
+private fun StudioToggleRow(
+    title: String,
+    checked: Boolean,
+    onToggle: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable { onToggle() }
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = title,
+            color = if (checked) ComposeColor.White else ComposeColor(0xFF94A3B8),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = { onToggle() },
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = ComposeColor.White,
+                checkedTrackColor = ComposeColor(0xFF059669),
+                uncheckedThumbColor = ComposeColor(0xFF94A3B8),
+                uncheckedTrackColor = ComposeColor(0xFF1E293B),
+                uncheckedBorderColor = ComposeColor(0xFF334155)
+            )
+        )
+    }
 }
 
 @Composable
@@ -2037,10 +2173,10 @@ private class WebBoardArrowView(context: Context) : View(context) {
                 }
             }
         } else {
-            // Balanced / Engine Mode
-            if (playStyle == PlayStyleMode.ENGINE && showMultiPv && prefs.showStockfish && !prefs.stealthDotMode) {
+            // Balanced / Engine / Human-fallback Mode: ALWAYS draw Top-3 MultiPV moves when Top-3 is ON
+            if (showMultiPv && prefs.showStockfish && !prefs.stealthDotMode) {
                 val bestCp = analysis.evalWhiteCp
-                analysis.altStockfishMoves.forEachIndexed { idx, altRec ->
+                analysis.altStockfishMoves.take(2).forEachIndexed { idx, altRec ->
                     val tier = classifyPreMoveAlt(bestCp, altRec.centipawns)
                     drawAlternativeArrow(canvas, altRec, sqSize, idx + 2, tier)
                 }

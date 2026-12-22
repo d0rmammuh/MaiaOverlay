@@ -13,17 +13,26 @@ import java.io.File
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 
 data class StockfishOutput(
     val recommendation: EngineMoveRecommendation,
-    val threatMove: Move? = null
+    val threatMove: Move? = null,
+    val altRecommendations: List<EngineMoveRecommendation> = emptyList()
+)
+
+private data class PvLineData(
+    val moveUci: String,
+    val replyUci: String?,
+    val cp: Int?,
+    val mate: Int?
 )
 
 /**
  * Manages the native Stockfish binary packaged in `nativeLibraryDir/libstockfish.so`
  * (compatible with Android 10+ W^X security rules).
- * Communicates asynchronously over UCI, parses bestmove + ponder/PV threat move,
- * and supports immediate search cancellation.
+ * Supports native MultiPV (Top-3 candidate lines with exact centipawn/mate scores),
+ * ponder/PV threat extraction, and immediate search cancellation.
  */
 class StockfishEngine : AutoCloseable {
 
@@ -32,6 +41,7 @@ class StockfishEngine : AutoCloseable {
     private var reader: BufferedReader? = null
     private var writer: BufferedWriter? = null
     private val isSearching = AtomicBoolean(false)
+    private var currentMultiPv: Int = 1
 
     val isRunning: Boolean get() = process?.isAlive == true
 
@@ -63,13 +73,15 @@ class StockfishEngine : AutoCloseable {
                 val threads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
                 sendLine(bw, "setoption name Threads value $threads")
                 sendLine(bw, "setoption name Hash value 32")
+                sendLine(bw, "setoption name MultiPV value 3")
+                currentMultiPv = 3
                 sendLine(bw, "isready")
                 if (!waitForToken(br, "readyok", 3_000L)) {
                     stopProcessInternal()
                     return@withLock false
                 }
 
-                Log.i(TAG, "Stockfish UCI engine started (threads=$threads)")
+                Log.i(TAG, "Stockfish UCI engine started (threads=$threads, MultiPV=3)")
                 true
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to start Stockfish process", e)
@@ -96,7 +108,8 @@ class StockfishEngine : AutoCloseable {
         sideToMove: Color,
         depth: Int,
         moveTimeMs: Int,
-        useMoveTime: Boolean
+        useMoveTime: Boolean,
+        multiPv: Int = 3
     ): StockfishOutput? = withContext(Dispatchers.IO) {
         cancelActiveSearch()
         mutex.withLock {
@@ -106,30 +119,30 @@ class StockfishEngine : AutoCloseable {
 
             isSearching.set(true)
             try {
+                val desiredPv = multiPv.coerceIn(1, 3)
+                if (desiredPv != currentMultiPv) {
+                    sendLine(bw, "setoption name MultiPV value $desiredPv")
+                    currentMultiPv = desiredPv
+                }
+
                 sendLine(bw, "position fen $fen")
                 val goCmd = if (useMoveTime) {
-                    "go movetime ${moveTimeMs.coerceIn(100, 5000)}"
+                    "go movetime ${moveTimeMs.coerceIn(140, 5000)}"
                 } else {
-                    "go depth ${depth.coerceIn(6, 26)}"
+                    "go depth ${depth.coerceIn(6, 24)}"
                 }
                 sendLine(bw, goCmd)
 
-                var lastCp: Int? = null
-                var lastMate: Int? = null
-                var lastPvReply: String? = null
+                val pvMap = LinkedHashMap<Int, PvLineData>(4)
                 var bestMoveUci: String? = null
                 var ponderUci: String? = null
 
                 while (true) {
                     val line = br.readLine() ?: break
-                    if (line.startsWith("info ")) {
-                        if (line.contains(" score ")) {
-                            parseScore(line)?.let { (cp, mate) ->
-                                lastCp = cp
-                                lastMate = mate
-                            }
+                    if (line.startsWith("info ") && line.contains(" pv ")) {
+                        parseInfoPvLine(line)?.let { (pvIdx, data) ->
+                            pvMap[pvIdx] = data
                         }
-                        parseSecondPvMove(line)?.let { lastPvReply = it }
                     } else if (line.startsWith("bestmove ")) {
                         val tokens = line.split(' ')
                         bestMoveUci = tokens.getOrNull(1)
@@ -139,22 +152,43 @@ class StockfishEngine : AutoCloseable {
                     }
                 }
 
-                val move = bestMoveUci?.let { Move.fromUci(it) } ?: return@withLock null
-                val threat = (ponderUci ?: lastPvReply)?.let { Move.fromUci(it) }
-
                 val perspectiveSign = if (sideToMove == Color.WHITE) 1 else -1
-                val whiteCp = lastCp?.times(perspectiveSign)
-                val whiteMate = lastMate?.times(perspectiveSign)
+
+                val pv1 = pvMap[1]
+                val primaryMoveUci = pv1?.moveUci ?: bestMoveUci
+                val primaryMove = primaryMoveUci?.let { Move.fromUci(it) } ?: return@withLock null
+                val primaryWhiteCp = pv1?.cp?.times(perspectiveSign)
+                val primaryWhiteMate = pv1?.mate?.times(perspectiveSign)
+                val threat = (ponderUci ?: pv1?.replyUci)?.let { Move.fromUci(it) }
+
+                val alts = ArrayList<EngineMoveRecommendation>(2)
+                for (rank in 2..desiredPv) {
+                    val pvd = pvMap[rank] ?: continue
+                    val altMove = Move.fromUci(pvd.moveUci) ?: continue
+                    if (altMove == primaryMove) continue
+                    val wCp = pvd.cp?.times(perspectiveSign)
+                    val wMate = pvd.mate?.times(perspectiveSign)
+                    alts.add(
+                        EngineMoveRecommendation(
+                            source = EngineSource.STOCKFISH,
+                            move = altMove,
+                            tagText = formatEvalTag(wCp, wMate),
+                            centipawns = wCp,
+                            mateIn = wMate
+                        )
+                    )
+                }
 
                 StockfishOutput(
                     recommendation = EngineMoveRecommendation(
                         source = EngineSource.STOCKFISH,
-                        move = move,
-                        tagText = formatEvalTag(whiteCp, whiteMate),
-                        centipawns = whiteCp,
-                        mateIn = whiteMate
+                        move = primaryMove,
+                        tagText = formatEvalTag(primaryWhiteCp, primaryWhiteMate),
+                        centipawns = primaryWhiteCp,
+                        mateIn = primaryWhiteMate
                     ),
-                    threatMove = threat
+                    threatMove = threat,
+                    altRecommendations = alts
                 )
             } catch (e: Exception) {
                 Log.e(TAG, "Stockfish UCI analysis error", e)
@@ -165,29 +199,46 @@ class StockfishEngine : AutoCloseable {
         }
     }
 
-    private fun parseScore(line: String): Pair<Int?, Int?>? {
-        val tokens = line.split(' ')
-        val scoreIdx = tokens.indexOf("score")
-        if (scoreIdx < 0 || scoreIdx + 2 >= tokens.size) return null
-        val kind = tokens[scoreIdx + 1]
-        val value = tokens[scoreIdx + 2].toIntOrNull() ?: return null
-        return when (kind) {
-            "cp" -> value to null
-            "mate" -> null to value
-            else -> null
-        }
-    }
+    private fun parseInfoPvLine(line: String): Pair<Int, PvLineData>? {
+        val tokens = line.split(' ').filter { it.isNotBlank() }
+        val pvIdxPos = tokens.indexOf("pv")
+        if (pvIdxPos < 0 || pvIdxPos + 1 >= tokens.size) return null
 
-    private fun parseSecondPvMove(line: String): String? {
-        val tokens = line.split(' ')
-        val pvIdx = tokens.indexOf("pv")
-        if (pvIdx < 0 || pvIdx + 2 >= tokens.size) return null
-        return tokens[pvIdx + 2]
+        val firstMove = tokens[pvIdxPos + 1]
+        val secondMove = tokens.getOrNull(pvIdxPos + 2)
+
+        val mpvPos = tokens.indexOf("multipv")
+        val mpvRank = if (mpvPos >= 0 && mpvPos + 1 < tokens.size) {
+            tokens[mpvPos + 1].toIntOrNull() ?: 1
+        } else {
+            1
+        }
+
+        var cp: Int? = null
+        var mate: Int? = null
+        val scorePos = tokens.indexOf("score")
+        if (scorePos >= 0 && scorePos + 2 < tokens.size) {
+            val kind = tokens[scorePos + 1]
+            val value = tokens[scorePos + 2].toIntOrNull()
+            if (value != null) {
+                when (kind) {
+                    "cp" -> cp = value
+                    "mate" -> mate = value
+                }
+            }
+        }
+
+        return mpvRank to PvLineData(
+            moveUci = firstMove,
+            replyUci = secondMove,
+            cp = cp,
+            mate = mate
+        )
     }
 
     private fun formatEvalTag(cp: Int?, mate: Int?): String {
         if (mate != null) {
-            return if (mate > 0) "+M$mate" else "-M${kotlin.math.abs(mate)}"
+            return if (mate > 0) "+M$mate" else "-M${abs(mate)}"
         }
         if (cp != null) {
             return String.format("%+.1f", cp / 100.0)
@@ -231,6 +282,7 @@ class StockfishEngine : AutoCloseable {
         process = null
         reader = null
         writer = null
+        currentMultiPv = 1
         isSearching.set(false)
     }
 

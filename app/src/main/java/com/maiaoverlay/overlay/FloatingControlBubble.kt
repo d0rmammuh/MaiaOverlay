@@ -309,7 +309,7 @@ class FloatingControlBubble(
             typeface = titleTypeface
         }
         val subtitle = TextView(context).apply {
-            text = "v14.0 • Humanized Pro"
+            text = "v14.1 • MultiPV-3 Glass UI"
             setTextColor(Color.parseColor("#94A3B8"))
             textSize = 10.5f
             typeface = bodyTypeface
