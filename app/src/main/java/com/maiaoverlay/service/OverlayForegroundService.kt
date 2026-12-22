@@ -43,7 +43,8 @@ import com.maiaoverlay.vision.BoardStateTracker
 import com.maiaoverlay.vision.BoardUpdateResult
 import com.maiaoverlay.vision.MoveListOcrSync
 import com.maiaoverlay.vision.OnnxPieceClassifier
-import com.maiaoverlay.vision.ZeroModelVisionTracker
+import com.maiaoverlay.vision.BoardSightDecision
+import com.maiaoverlay.vision.BoardSightEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -72,7 +73,9 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
     private lateinit var prefsRepo: PreferencesRepository
     private lateinit var modelManager: ModelManager
     private lateinit var pieceClassifier: OnnxPieceClassifier
-    private lateinit var zeroModelVision: ZeroModelVisionTracker
+    private lateinit var boardSight: BoardSightEngine
+    @Volatile
+    private var lastBoardSightScore: Int = 64
     private lateinit var moveListOcrSync: MoveListOcrSync
     private var ocrLoopJob: kotlinx.coroutines.Job? = null
     private lateinit var boardTracker: BoardStateTracker
@@ -105,7 +108,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
         prefsRepo = PreferencesRepository(applicationContext)
         modelManager = ModelManager(applicationContext)
         pieceClassifier = OnnxPieceClassifier()
-        zeroModelVision = ZeroModelVisionTracker()
+        boardSight = BoardSightEngine()
         moveListOcrSync = MoveListOcrSync()
         boardTracker = BoardStateTracker()
         gameReview = GameReviewTracker()
@@ -294,11 +297,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
                     val ch = r.height().coerceAtLeast(32).coerceAtMost(cleanFull.height - ct)
                     val cleanCrop = Bitmap.createBitmap(cleanFull, cl, ct, cw, ch)
                     try {
-                        zeroModelVision.learnTemplates(
-                            cleanCrop,
-                            boardTracker.getCurrentBoard(),
-                            currentPrefs.isBoardFlipped
-                        )
+                        boardSight.reset()
                         val prev = lastCroppedFrameCopy
                         lastCroppedFrameCopy = cleanCrop.copy(Bitmap.Config.ARGB_8888, false)
                         prev?.let { if (!it.isRecycled) it.recycle() }
@@ -314,7 +313,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
             val cleanForOcr = captureManager.captureFullScreenBitmap()
             if (cleanForOcr != null) {
                 val ocrRes = try {
-                    moveListOcrSync.syncFromFullScreen(cleanForOcr, currentPrefs.boardRect(), controlBubble.getPanelScreenRect())
+                    moveListOcrSync.syncFromFullScreen(cleanForOcr, currentPrefs.boardRect(), currentPrefs.isBoardFlipped, controlBubble.getPanelScreenRect())
                 } catch (_: Exception) {
                     null
                 } finally {
@@ -373,89 +372,129 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
             lastCroppedFrameCopy = croppedBoard.copy(Bitmap.Config.ARGB_8888, false)
             prevCopy?.let { if (!it.isRecycled) it.recycle() }
 
-            // Dual-Engine Watchdog (v8.0):
-            // OCR owns boardTracker ONLY while actively healthy (seen within 1800ms & panel clear).
-            // Whenever OCR is scrolled mid-game, blocked by the panel, or misses a figurine,
-            // ZeroModelVisionTracker seamlessly takes over so the overlay NEVER freezes!
-            if (!pieceClassifier.isReady && moveListOcrSync.isHealthy(1800L)) {
+            if (pieceClassifier.isReady) {
+                val visualMatrix = pieceClassifier.recognizeBoard(croppedBoard) ?: return
+                val update = boardTracker.processDetectedMatrix(visualMatrix, currentPrefs.isBoardFlipped)
+                handleBoardTrackerUpdate(update)
                 return
             }
 
-            val update: BoardUpdateResult = if (pieceClassifier.isReady) {
-                val visualMatrix = pieceClassifier.recognizeBoard(croppedBoard) ?: return
-                boardTracker.processDetectedMatrix(visualMatrix, currentPrefs.isBoardFlipped)
-            } else {
-                val detectedMoves = zeroModelVision.detectLegalMoveFromDiff(
-                    boardBitmap = croppedBoard,
-                    currentBoard = boardTracker.getCurrentBoard(),
-                    isFlipped = currentPrefs.isBoardFlipped
-                )
-                if (detectedMoves != null) {
-                    boardTracker.applyVerifiedMoves(detectedMoves)
-                } else {
-                    BoardUpdateResult.Unchanged
-                }
-            }
+            // MaiaOverlay v9.0: Direct 64-Square BoardSight Engine (arrow-blind & zero-drift)
+            val cropRect = Rect(0, 0, croppedBoard.width, croppedBoard.height)
+            val decision = boardSight.evaluateFrame(
+                fullScreen = croppedBoard,
+                boardRect = cropRect,
+                isFlipped = currentPrefs.isBoardFlipped,
+                currentBoard = boardTracker.getCurrentBoard(),
+                history = boardTracker.getRecentHistory(16)
+            ) ?: return
 
-            when (update) {
-                is BoardUpdateResult.Transitioned -> {
-                    val now = SystemClock.elapsedRealtime()
-                    if (currentPrefs.speedPreset == SpeedPreset.AUTO && lastMoveTimestampMs > 0L) {
-                        val delta = now - lastMoveTimestampMs
-                        val adaptiveInterval = when {
-                            delta < 2500L -> SpeedPreset.BULLET.pollingMs
-                            delta < 6500L -> SpeedPreset.BLITZ.pollingMs
-                            else -> SpeedPreset.RAPID.pollingMs
-                        }
-                        captureManager.updatePollingInterval(adaptiveInterval.toLong())
-                        zeroModelVision.setConfirmFrames(if (delta < 4000L) 1 else 2)
-                    }
-                    lastMoveTimestampMs = now
-
-                    lastMovedByColor = update.board.sideToMove.opposite()
-                    pendingBlunderCheck = true
-                    update.appliedMoves.forEach { gameReview.recordMove(it.toUci()) }
-
-                    controlBubble.updateState(
-                        prefs = currentPrefs,
-                        paused = isPaused.get(),
-                        turn = update.board.sideToMove,
-                        opening = formatPanelBadge()
-                    )
-                    // Refresh baseline WITHOUT our drawn arrows on every single move so it never freezes mid-game
-                    captureCleanBaselineAfterMove(update.board)
-                    engineCoordinator.analyzePosition(update.board, update.history, currentPrefs)
+            when (decision) {
+                is BoardSightDecision.InSync -> {
+                    lastBoardSightScore = decision.matchScore
                 }
 
-                is BoardUpdateResult.ResetToStart -> {
+                is BoardSightDecision.DetectedMoves -> {
+                    lastBoardSightScore = decision.matchScore
+                    val update = boardTracker.applyVerifiedMoves(decision.moves)
+                    handleBoardTrackerUpdate(update)
+                }
+
+                is BoardSightDecision.ResetToStart -> {
+                    lastBoardSightScore = decision.matchScore
+                    val reset = boardTracker.reset()
                     gameReview.reset()
+                    moveListOcrSync.reset()
                     midGameScrollHintShown = false
-        lastMoveTimestampMs = 0L
-                    captureCleanBaselineAndAnalyze()
-                }
-
-                is BoardUpdateResult.ForceSynced -> {
+                    lastMoveTimestampMs = 0L
                     controlBubble.updateState(
                         prefs = currentPrefs,
                         paused = isPaused.get(),
-                        turn = update.board.sideToMove,
+                        turn = reset.board.sideToMove,
                         opening = formatPanelBadge()
                     )
-                    engineCoordinator.analyzePosition(update.board, update.history, currentPrefs)
+                    engineCoordinator.analyzePosition(reset.board, reset.history, currentPrefs)
                 }
 
-                BoardUpdateResult.Unchanged -> Unit
-                is BoardUpdateResult.RejectedNoise -> Unit
+                is BoardSightDecision.RewindToHistory -> {
+                    lastBoardSightScore = decision.matchScore
+                    val rewound = boardTracker.rewindToBoard(decision.targetBoard)
+                    controlBubble.updateState(
+                        prefs = currentPrefs,
+                        paused = isPaused.get(),
+                        turn = rewound.board.sideToMove,
+                        opening = formatPanelBadge()
+                    )
+                    engineCoordinator.analyzePosition(rewound.board, rewound.history, currentPrefs)
+                }
+
+                is BoardSightDecision.Desynced -> {
+                    lastBoardSightScore = decision.currentMatchScore
+                    controlBubble.updateState(
+                        prefs = currentPrefs,
+                        paused = isPaused.get(),
+                        turn = boardTracker.getCurrentBoard().sideToMove,
+                        opening = formatPanelBadge()
+                    )
+                }
             }
         } finally {
             if (!croppedBoard.isRecycled) croppedBoard.recycle()
         }
     }
 
-    /**
-     * Captures a quick 1-frame arrow-free board snapshot after each confirmed move
-     * so ZeroModelVisionTracker's reference baseline NEVER contains our drawn arrows.
-     */
+    private fun handleBoardTrackerUpdate(update: BoardUpdateResult) {
+        when (update) {
+            is BoardUpdateResult.Transitioned -> {
+                val now = SystemClock.elapsedRealtime()
+                if (currentPrefs.speedPreset == SpeedPreset.AUTO && lastMoveTimestampMs > 0L) {
+                    val delta = now - lastMoveTimestampMs
+                    val adaptiveInterval = when {
+                        delta < 2500L -> SpeedPreset.BULLET.pollingMs
+                        delta < 6500L -> SpeedPreset.BLITZ.pollingMs
+                        else -> SpeedPreset.RAPID.pollingMs
+                    }
+                    captureManager.updatePollingInterval(adaptiveInterval.toLong())
+                    boardSight.setConfirmFrames(if (delta < 4000L) 1 else 2)
+                }
+                lastMoveTimestampMs = now
+
+                lastMovedByColor = update.board.sideToMove.opposite()
+                pendingBlunderCheck = true
+                update.appliedMoves.forEach { gameReview.recordMove(it.toUci()) }
+
+                controlBubble.updateState(
+                    prefs = currentPrefs,
+                    paused = isPaused.get(),
+                    turn = update.board.sideToMove,
+                    opening = formatPanelBadge()
+                )
+                engineCoordinator.analyzePosition(update.board, update.history, currentPrefs)
+            }
+
+            is BoardUpdateResult.ResetToStart -> {
+                gameReview.reset()
+                moveListOcrSync.reset()
+                midGameScrollHintShown = false
+                lastMoveTimestampMs = 0L
+                engineCoordinator.analyzePosition(update.board, update.history, currentPrefs)
+            }
+
+            is BoardUpdateResult.ForceSynced -> {
+                controlBubble.updateState(
+                    prefs = currentPrefs,
+                    paused = isPaused.get(),
+                    turn = update.board.sideToMove,
+                    opening = formatPanelBadge()
+                )
+                engineCoordinator.analyzePosition(update.board, update.history, currentPrefs)
+            }
+
+            BoardUpdateResult.Unchanged -> Unit
+            is BoardUpdateResult.RejectedNoise -> Unit
+        }
+    }
+
     private fun captureCleanBaselineAfterMove(boardAfterMove: com.maiaoverlay.chess.ChessBoard) {
         baselineRefreshJob?.cancel()
         baselineRefreshJob = serviceScope.launch {
@@ -469,11 +508,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
                     val ch = r.height().coerceAtLeast(32).coerceAtMost(cleanFull.height - ct)
                     val cleanCrop = Bitmap.createBitmap(cleanFull, cl, ct, cw, ch)
                     try {
-                        zeroModelVision.updateCleanBaseline(
-                            cleanCrop,
-                            boardAfterMove,
-                            currentPrefs.isBoardFlipped
-                        )
+                        boardSight.reset()
                     } finally {
                         cleanCrop.recycle()
                     }
@@ -504,7 +539,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
 
                 val full = captureManager.captureFullScreenBitmap() ?: continue
                 val syncRes = try {
-                    moveListOcrSync.syncFromFullScreen(full, currentPrefs.boardRect(), controlBubble.getPanelScreenRect())
+                    moveListOcrSync.syncFromFullScreen(full, currentPrefs.boardRect(), currentPrefs.isBoardFlipped, controlBubble.getPanelScreenRect())
                 } catch (e: Exception) {
                     Log.d(TAG, "OCR sync skipped: ${e.message}")
                     null
@@ -522,20 +557,45 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
                 }
 
                 if (syncRes != null) {
-                    val synced = boardTracker.syncToExactBoard(syncRes.board, syncRes.allBoardsFromStart)
-                    lastMovedByColor = synced.board.sideToMove.opposite()
-                    pendingBlunderCheck = true
-                    gameReview.reset()
-                    syncRes.allMovesUci.forEach { gameReview.recordMove(it) }
+                    // Verify OCR candidate against live 64-square BoardSight scan before committing!
+                    val verifyFull = captureManager.captureFullScreenBitmap()
+                    val liveScan = if (verifyFull != null) {
+                        try {
+                            boardSight.scanBoard(verifyFull, currentPrefs.boardRect(), currentPrefs.isBoardFlipped)
+                        } finally {
+                            if (!verifyFull.isRecycled) verifyFull.recycle()
+                        }
+                    } else null
 
-                    controlBubble.updateState(
-                        prefs = currentPrefs,
-                        paused = isPaused.get(),
-                        turn = synced.board.sideToMove,
-                        opening = formatPanelBadge()
-                    )
-                    captureCleanBaselineAfterMove(synced.board)
-                    engineCoordinator.analyzePosition(synced.board, synced.history, currentPrefs)
+                    val curBoard = boardTracker.getCurrentBoard()
+                    val ocrAllowed = if (liveScan != null) {
+                        val ocrMm = boardSight.countHardMismatches(syncRes.board, liveScan)
+                        val curMm = boardSight.countHardMismatches(curBoard, liveScan)
+                        if (ocrMm <= 2 && (ocrMm < curMm || (ocrMm <= 1 && syncRes.board.toFen() != curBoard.toFen()))) {
+                            lastBoardSightScore = 64 - ocrMm
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        syncRes.board.toFen() != curBoard.toFen()
+                    }
+
+                    if (ocrAllowed) {
+                        val synced = boardTracker.syncToExactBoard(syncRes.board, syncRes.allBoardsFromStart)
+                        lastMovedByColor = synced.board.sideToMove.opposite()
+                        pendingBlunderCheck = true
+                        gameReview.reset()
+                        syncRes.allMovesUci.forEach { gameReview.recordMove(it) }
+
+                        controlBubble.updateState(
+                            prefs = currentPrefs,
+                            paused = isPaused.get(),
+                            turn = synced.board.sideToMove,
+                            opening = formatPanelBadge()
+                        )
+                        engineCoordinator.analyzePosition(synced.board, synced.history, currentPrefs)
+                    }
                 }
             }
         }
@@ -543,7 +603,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
 
     private fun applySpeedPresetToPipeline(preset: SpeedPreset) {
         captureManager.updatePollingInterval(preset.pollingMs.toLong())
-        zeroModelVision.setConfirmFrames(if (preset == SpeedPreset.RAPID) 2 else 1)
+        boardSight.setConfirmFrames(if (preset == SpeedPreset.RAPID) 2 else 1)
     }
 
     private fun triggerBlunderAlert() {
@@ -601,11 +661,11 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
 
     private fun formatPanelBadge(): String {
         val op = OpeningBook.lookup(gameReview.getUciMoves())
-        val ocrHealthy = moveListOcrSync.isHealthy(1800L)
+        val score = lastBoardSightScore
         val status = when {
-            ocrHealthy -> moveListOcrSync.lastStatusText
-            moveListOcrSync.needsScrollToMoveOne -> "VISION • Scroll 1. to lock OCR"
-            else -> "VISION • Live Tracking"
+            score >= 62 -> "BoardSight $score/64 ✓"
+            moveListOcrSync.needsScrollToMoveOne -> "Sync $score/64 • Scroll 1."
+            else -> "Sync $score/64 • Recovering..."
         }
         return if (op != null) "$status • $op" else status
     }
@@ -643,7 +703,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
 
     private fun handleCalibrationConfirmed(rect: Rect, flipped: Boolean) {
         isCalibrating.set(false)
-        zeroModelVision.reset()
+        boardSight.reset()
         serviceScope.launch {
             prefsRepo.saveBoardCalibration(rect, flipped)
             captureManager.updateBoardRect(rect)
@@ -674,7 +734,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
         serviceScope.launch {
             val detected = captureAndAutoDetectClean()
             if (detected != null) {
-                zeroModelVision.reset()
+                boardSight.reset()
                 prefsRepo.saveBoardCalibration(detected, currentPrefs.isBoardFlipped)
                 captureManager.updateBoardRect(detected)
                 showToast("Board auto-detected & locked!")
@@ -697,7 +757,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
     override fun onFlipBoard() {
         serviceScope.launch {
             prefsRepo.setBoardFlipped(!currentPrefs.isBoardFlipped)
-            zeroModelVision.reset()
+            boardSight.reset()
             captureCleanBaselineAndAnalyze()
         }
     }
@@ -761,7 +821,7 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
     override fun onResetGame() {
         val reset = boardTracker.reset()
         gameReview.reset()
-        zeroModelVision.reset()
+        boardSight.reset()
         moveListOcrSync.reset()
         midGameScrollHintShown = false
         lastMoveTimestampMs = 0L

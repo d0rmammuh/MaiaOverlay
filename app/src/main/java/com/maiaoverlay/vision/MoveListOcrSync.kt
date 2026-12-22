@@ -1,6 +1,7 @@
 package com.maiaoverlay.vision
 
 import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
 import android.graphics.Rect
 import android.os.SystemClock
 import android.util.Log
@@ -15,6 +16,7 @@ import com.maiaoverlay.chess.Square
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import kotlin.math.abs
+import kotlin.math.sqrt
 
 data class OcrSyncResult(
     val board: ChessBoard,
@@ -29,12 +31,15 @@ data class OcrSyncResult(
 private data class ParsedMoveRow(
     val moveNumber: Int,
     val whiteToken: String?,
-    val blackToken: String?
+    val blackToken: String?,
+    val whiteHasFigurine: Boolean = false,
+    val blackHasFigurine: Boolean = false
 )
 
 private data class OcrToken(
     val text: String,
-    val box: Rect
+    val box: Rect,
+    val hasFigurineIcon: Boolean = false
 )
 
 /**
@@ -102,6 +107,7 @@ class MoveListOcrSync : AutoCloseable {
     suspend fun syncFromFullScreen(
         fullScreen: Bitmap,
         boardRect: Rect,
+        isFlipped: Boolean = false,
         panelExcludeRect: Rect? = null
     ): OcrSyncResult? {
         val region = computeMoveListRegion(fullScreen.width, fullScreen.height, boardRect) ?: return null
@@ -118,7 +124,12 @@ class MoveListOcrSync : AutoCloseable {
         }
 
         val tokens = try {
-            recognizeTokens(crop)
+            val rawTokens = recognizeTokens(crop)
+            // Detect Chess.com figurine icons (♘/♗/♕/♖/♔) to the left of each token BEFORE recycling crop
+            rawTokens.map { tok ->
+                val hasFig = detectLeadingFigurineIcon(crop, tok.box)
+                tok.copy(hasFigurineIcon = hasFig)
+            }
         } finally {
             if (!crop.isRecycled) crop.recycle()
         }
@@ -136,7 +147,7 @@ class MoveListOcrSync : AutoCloseable {
             if (panelExcludeRect != null && panelExcludeRect.contains(screenBox.centerX(), screenBox.centerY())) {
                 null
             } else {
-                OcrToken(tok.text, screenBox)
+                OcrToken(tok.text, screenBox, tok.hasFigurineIcon)
             }
         }
 
@@ -144,8 +155,149 @@ class MoveListOcrSync : AutoCloseable {
         val rows = parseMoveRows(filtered)
         if (rows.isEmpty()) return null
 
+        val boardHighlightScores = computeBoardHighlightScores(fullScreen, boardRect, isFlipped)
         hasDetectedMoveList = true
-        return reconstructBoardFromRows(rows)
+        return reconstructBoardFromRows(rows, boardHighlightScores)
+    }
+
+    /**
+     * Detects whether a Chess.com piece figurine icon (♘ ♗ ♖ ♕ ♔) sits immediately to the left
+     * of an OCR token (e.g. `♗f5` where ML Kit dropped the bishop icon and returned `"f5"`).
+     * Ignores 1-2px vertical highlight borders by requiring >= 30% bright column coverage.
+     */
+    private fun detectLeadingFigurineIcon(crop: Bitmap, localBox: Rect): Boolean {
+        val h = localBox.height().coerceAtLeast(12)
+        val probeW = (h * 1.15f).toInt().coerceAtLeast(10)
+        val probeRight = (localBox.left - 2).coerceIn(0, crop.width - 1)
+        val probeLeft = (probeRight - probeW).coerceIn(0, probeRight)
+        val actualW = probeRight - probeLeft
+        if (actualW < 8) return false
+
+        // Inset vertically by 20% to ignore top/bottom horizontal lines of Chess.com's active-move box
+        val probeTop = (localBox.top + (h * 0.20f).toInt()).coerceIn(0, crop.height - 1)
+        val probeBottom = (localBox.bottom - (h * 0.20f).toInt()).coerceIn(probeTop + 1, crop.height)
+        val actualH = probeBottom - probeTop
+        if (actualH < 5) return false
+
+        // Estimate background luminance from the far-left edge of the probe strip
+        var minLum = 255f
+        val lums = FloatArray(actualW * actualH)
+        var idx = 0
+        for (y in probeTop until probeBottom) {
+            for (x in probeLeft until probeRight) {
+                val p = crop.getPixel(x, y)
+                val lum = 0.299f * AndroidColor.red(p) + 0.587f * AndroidColor.green(p) + 0.114f * AndroidColor.blue(p)
+                lums[idx++] = lum
+                if (lum < minLum) minLum = lum
+            }
+        }
+
+        val threshold = (minLum + 52f).coerceAtMost(210f)
+        var brightCols = 0
+        var totalBright = 0
+        for (dx in 0 until actualW) {
+            var colBright = 0
+            for (dy in 0 until actualH) {
+                if (lums[dy * actualW + dx] > threshold) {
+                    colBright++
+                    totalBright++
+                }
+            }
+            if (colBright >= 2) brightCols++
+        }
+
+        val colRatio = brightCols.toFloat() / actualW.toFloat()
+        val areaRatio = totalBright.toFloat() / (actualW * actualH).toFloat()
+        // A 1-2px box outline has colRatio <= 0.16; a real Chess.com figurine has colRatio >= 0.30 & area >= 0.12
+        return colRatio >= 0.30f && areaRatio >= 0.12f
+    }
+
+    /**
+     * Computes a 64-element highlight score (indexed by ChessBoard square index 0..63)
+     * by sampling the 4 inner corners of each square (never occluded by chess pieces!)
+     * and measuring color deviation from the median light/dark square background RGB.
+     * Works on every Chess.com & Lichess board theme (green, brown, blue, dark).
+     */
+    private fun computeBoardHighlightScores(
+        fullScreen: Bitmap,
+        boardRect: Rect,
+        isFlipped: Boolean
+    ): FloatArray? {
+        if (boardRect.width() < 64 || boardRect.height() < 64) return null
+        val sqW = boardRect.width() / 8f
+        val sqH = boardRect.height() / 8f
+
+        val sqR = FloatArray(64)
+        val sqG = FloatArray(64)
+        val sqB = FloatArray(64)
+        val lightR = ArrayList<Float>(32)
+        val lightG = ArrayList<Float>(32)
+        val lightB = ArrayList<Float>(32)
+        val darkR = ArrayList<Float>(32)
+        val darkG = ArrayList<Float>(32)
+        val darkB = ArrayList<Float>(32)
+
+        val cornerOffsets = arrayOf(
+            0.12f to 0.12f,
+            0.88f to 0.12f,
+            0.12f to 0.88f,
+            0.88f to 0.88f
+        )
+
+        for (sqIdx in 0 until 64) {
+            val sq = Square(sqIdx)
+            val (row, col) = ChessBoard.squareToVisualRowCol(sq, isFlipped)
+            val baseX = boardRect.left + col * sqW
+            val baseY = boardRect.top + row * sqH
+
+            var rSum = 0f
+            var gSum = 0f
+            var bSum = 0f
+            var count = 0
+            for ((ox, oy) in cornerOffsets) {
+                val px = (baseX + ox * sqW).toInt().coerceIn(0, fullScreen.width - 1)
+                val py = (baseY + oy * sqH).toInt().coerceIn(0, fullScreen.height - 1)
+                val c = fullScreen.getPixel(px, py)
+                rSum += AndroidColor.red(c)
+                gSum += AndroidColor.green(c)
+                bSum += AndroidColor.blue(c)
+                count++
+            }
+            val mr = rSum / count
+            val mg = gSum / count
+            val mb = bSum / count
+            sqR[sqIdx] = mr
+            sqG[sqIdx] = mg
+            sqB[sqIdx] = mb
+
+            val isLight = ((sq.file + sq.rank) and 1) == 1
+            if (isLight) {
+                lightR.add(mr); lightG.add(mg); lightB.add(mb)
+            } else {
+                darkR.add(mr); darkG.add(mg); darkB.add(mb)
+            }
+        }
+
+        fun median(list: List<Float>): Float {
+            if (list.isEmpty()) return 128f
+            val s = list.sorted()
+            return s[s.size / 2]
+        }
+
+        val lR = median(lightR); val lG = median(lightG); val lB = median(lightB)
+        val dR = median(darkR); val dG = median(darkG); val dB = median(darkB)
+
+        val scores = FloatArray(64)
+        for (sqIdx in 0 until 64) {
+            val sq = Square(sqIdx)
+            val isLight = ((sq.file + sq.rank) and 1) == 1
+            val dr = sqR[sqIdx] - if (isLight) lR else dR
+            val dg = sqG[sqIdx] - if (isLight) lG else dG
+            val db = sqB[sqIdx] - if (isLight) lB else dB
+            // Normalized RGB Euclidean distance (0..1)
+            scores[sqIdx] = (sqrt(dr * dr + dg * dg + db * db) / 441.67f).coerceIn(0f, 1f)
+        }
+        return scores
     }
 
     private fun computeMoveListRegion(screenW: Int, screenH: Int, boardRect: Rect): Rect? {
@@ -241,12 +393,20 @@ class MoveListOcrSync : AutoCloseable {
             val valid = moveTokensRaw.filter { isPotentialSanToken(it.text) }
             if (valid.isEmpty()) continue
 
-            val whiteTok = valid.getOrNull(0)?.text
-            val blackTok = valid.getOrNull(1)?.text
+            val whiteObj = valid.getOrNull(0)
+            val blackObj = valid.getOrNull(1)
+            val whiteTok = whiteObj?.text
+            val blackTok = blackObj?.text
             val existing = dedup[moveNum]
             // Prefer the entry with more moves (e.g. both White & Black parsed)
             if (existing == null || (existing.blackToken == null && blackTok != null)) {
-                dedup[moveNum] = ParsedMoveRow(moveNum, whiteTok, blackTok)
+                dedup[moveNum] = ParsedMoveRow(
+                    moveNumber = moveNum,
+                    whiteToken = whiteTok,
+                    blackToken = blackTok,
+                    whiteHasFigurine = whiteObj?.hasFigurineIcon == true,
+                    blackHasFigurine = blackObj?.hasFigurineIcon == true
+                )
             }
         }
 
@@ -259,7 +419,7 @@ class MoveListOcrSync : AutoCloseable {
         return Regex("""[a-h][1-8]""").containsMatchIn(t)
     }
 
-    private fun reconstructBoardFromRows(rows: List<ParsedMoveRow>): OcrSyncResult? {
+    private fun reconstructBoardFromRows(rows: List<ParsedMoveRow>, boardHighlightScores: FloatArray?): OcrSyncResult? {
         if (rows.isEmpty()) return null
 
         // Always prefer anchoring from move 1 if present; otherwise anchor from earliest known ply
@@ -289,13 +449,17 @@ class MoveListOcrSync : AutoCloseable {
         var lastSan = ""
         var matchedRows = 0
 
+        val lastMoveNumber = rows.lastOrNull()?.moveNumber ?: -1
+
         for (row in rows) {
             if (row.moveNumber < anchorRow.moveNumber) continue
             val expectedWhitePly = (row.moveNumber - 1) * 2
             if (baseBoards.size - 1 != expectedWhitePly) break
 
+            val isLastRow = row.moveNumber == lastMoveNumber
             val wTok = row.whiteToken ?: break
-            val wMove = matchTokenToLegalMove(wTok, board)
+            val wHighlights = if (isLastRow && row.blackToken == null) boardHighlightScores else null
+            val wMove = matchTokenToLegalMove(wTok, row.whiteHasFigurine, board, wHighlights)
             if (wMove == null) {
                 Log.d(TAG, "OCR stopped at ${row.moveNumber}. '$wTok' (fen=${board.toFen()})")
                 break
@@ -309,7 +473,8 @@ class MoveListOcrSync : AutoCloseable {
 
             val bTok = row.blackToken
             if (bTok != null) {
-                val bMove = matchTokenToLegalMove(bTok, board)
+                val bHighlights = if (isLastRow) boardHighlightScores else null
+                val bMove = matchTokenToLegalMove(bTok, row.blackHasFigurine, board, bHighlights)
                 if (bMove == null) {
                     Log.d(TAG, "OCR stopped at ${row.moveNumber}... '$bTok' (fen=${board.toFen()})")
                     break
@@ -389,7 +554,12 @@ class MoveListOcrSync : AutoCloseable {
      * 3. Capture + destSq match (ignores corrupted figurine prefix chars)
      * 4. Pure destination-square match (handles any Chess.com figurine OCR artifact like `2f3`, `dc4`, `§c5`)
      */
-    private fun matchTokenToLegalMove(rawToken: String, board: ChessBoard): Move? {
+    private fun matchTokenToLegalMove(
+        rawToken: String,
+        hasFigurineIcon: Boolean,
+        board: ChessBoard,
+        highlightScores: FloatArray?
+    ): Move? {
         val cleaned = normalizeRawMoveToken(rawToken)
         val legal = MoveGenerator.generateLegalMoves(board)
         if (legal.isEmpty()) return null
@@ -438,6 +608,30 @@ class MoveListOcrSync : AutoCloseable {
         if (allToDest.isEmpty()) return null
         if (allToDest.size == 1) return allToDest.first()
 
+        // Tier 0 (v8.1): Live Board Highlight Cross-Check on the latest move!
+        // Resolves EVERY ambiguity (e.g. `4... ♗f5` vs `4... f5`, `4... ♗c5` vs `4... c5`, `Nbd2` vs `Nfd2`)
+        // directly from the real highlighted `from` square on the chessboard.
+        if (highlightScores != null) {
+            val ranked = allToDest.sortedByDescending { mv ->
+                highlightScores[mv.from.index] + 0.35f * highlightScores[mv.to.index]
+            }
+            val top = ranked[0]
+            val second = ranked[1]
+            val topFromScore = highlightScores[top.from.index]
+            val secondFromScore = highlightScores[second.from.index]
+            if (topFromScore >= 0.12f && (topFromScore - secondFromScore) >= 0.06f) {
+                return top
+            }
+        }
+
+        // Tier 0.5 (v8.1): Visual Figurine Icon Disambiguation on ALL rows!
+        // When Chess.com draws `♗f5` and ML Kit drops the `♗` icon leaving `"f5"`,
+        // `hasFigurineIcon == true` proves it is a PIECE move (never a Pawn push like `f7-f5`)!
+        if (hasFigurineIcon && pieceHint == null && !isCapture) {
+            val nonPawn = allToDest.filter { board.pieceAt(it.from)?.type != PieceType.PAWN }
+            if (nonPawn.size == 1) return nonPawn.first()
+        }
+
         // Tier A: Exact pawn capture (e.g. "exd4", "dxe5")
         if (pieceHint == null && isCapture && prefixNoX.length == 1 && prefixNoX[0] in 'a'..'h') {
             val fileIdx = prefixNoX[0] - 'a'
@@ -475,10 +669,12 @@ class MoveListOcrSync : AutoCloseable {
             if (pieceCaps.size == 1) return pieceCaps.first()
         }
 
-        // Tier D: Empty prefix usually means pawn push (e.g. "e4", "d4", "c5")
+        // Tier D: Empty prefix means pawn push ONLY when no figurine icon sits to the left
         if (prefixNoX.isEmpty() && !isCapture) {
-            val pawnPush = allToDest.filter { board.pieceAt(it.from)?.type == PieceType.PAWN }
-            if (pawnPush.size == 1) return pawnPush.first()
+            if (!hasFigurineIcon) {
+                val pawnPush = allToDest.filter { board.pieceAt(it.from)?.type == PieceType.PAWN }
+                if (pawnPush.size == 1) return pawnPush.first()
+            }
             val pieceMove = allToDest.filter { board.pieceAt(it.from)?.type != PieceType.PAWN }
             if (pieceMove.size == 1) return pieceMove.first()
         }

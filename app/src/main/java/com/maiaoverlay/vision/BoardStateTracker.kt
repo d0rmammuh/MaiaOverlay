@@ -74,6 +74,20 @@ class BoardStateTracker(
     /**
      * Authoritatively replaces board state & history from ground-truth Move-List OCR.
      */
+    fun rewindToBoard(targetBoard: ChessBoard): BoardUpdateResult.ForceSynced = synchronized(lock) {
+        val list = historyBuffer.toList()
+        val idx = list.indexOfLast { it.toFen() == targetBoard.toFen() }
+        historyBuffer.clear()
+        if (idx >= 0) {
+            list.subList(0, idx + 1).forEach { historyBuffer.addLast(it) }
+            currentBoard = list[idx]
+        } else {
+            currentBoard = targetBoard
+            historyBuffer.addLast(targetBoard)
+        }
+        BoardUpdateResult.ForceSynced(currentBoard, historyBuffer.toList())
+    }
+
     fun syncToExactBoard(board: ChessBoard, fullBoardsFromStart: List<ChessBoard>): BoardUpdateResult.ForceSynced = synchronized(lock) {
         currentBoard = board
         historyBuffer.clear()
