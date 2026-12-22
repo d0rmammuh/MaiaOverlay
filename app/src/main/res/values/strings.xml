@@ -1,9 +1,5 @@
 <resources>
     <string name="app_name">MaiaOverlay</string>
-    <string name="notification_channel_name">Chess Overlay Analyzer</string>
-    <string name="notification_channel_description">Keeps real-time chessboard capture and engine analysis active.</string>
-    <string name="notification_title">MaiaOverlay Active</string>
-    <string name="notification_text">Analyzing chessboard in real time</string>
-    <string name="notification_paused">Overlay paused — tap bubble to resume</string>
-    <string name="accessibility_service_description">Reads the live chess move list from Chess.com and Lichess so MaiaOverlay can track moves instantaneously without OCR errors.</string>
+    <string name="app_author">Made by @Dormammuh</string>
+    <string name="app_description">MaiaOverlay Chess Studio — Made by @Dormammuh</string>
 </resources>

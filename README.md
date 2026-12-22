@@ -10,7 +10,7 @@
 [![Kotlin](https://img.shields.io/badge/Kotlin-17-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org/)
 [![Compose M3](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white)](https://developer.android.com/jetpack/compose)
 [![ONNX Runtime](https://img.shields.io/badge/Maia--3-ONNX%20Runtime%201.20-005CED?style=flat-square&logo=onnx&logoColor=white)](https://onnxruntime.ai/)
-[![Release](https://img.shields.io/badge/Version-v16.0%20Lite%20Pro-10B981?style=flat-square)](https://github.com/d0rmammuh/MaiaOverlay)
+[![Release](https://img.shields.io/badge/Version-v16.1%20Lite%20Pro-10B981?style=flat-square)](https://github.com/d0rmammuh/MaiaOverlay)
 
 [Features](#-key-features) • [Play Modes](#-play-styles--engines) • [Architecture](#-architecture) • [Build & Install](#-build--installation) • [Tech Stack](#-tech-stack) • [Disclaimer](#-fair-play--disclaimer)
 

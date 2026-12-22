@@ -71,14 +71,14 @@ private fun LiteHubScreen(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = "MaiaOverlay v16.0",
+                text = "MaiaOverlay v16.1",
                 color = Color.White,
                 fontSize = 26.sp,
                 fontWeight = FontWeight.ExtraBold
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "WebView Lite Pro • Maia-3 + Stockfish MultiPV-3",
+                text = "WebView Lite Pro • Made by @Dormammuh",
                 color = Color(0xFF38BDF8),
                 fontSize = 13.sp
             )

@@ -137,7 +137,12 @@ import com.maiaoverlay.engine.AnalysisResult
 import com.maiaoverlay.engine.EngineCoordinator
 import com.maiaoverlay.engine.EngineMoveRecommendation
 import com.maiaoverlay.engine.EngineSource
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -149,17 +154,7 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private enum class PlayStyleMode(val label: String) {
-    HUMAN("Human"),
-    BALANCED("Balanced"),
-    ENGINE("Engine")
-}
 
-private enum class ProProfile(val label: String) {
-    HUMAN_CHILL("Human Chill"),
-    BULLET_RUSH("Bullet Rush"),
-    DEEP_STUDY("Deep Study")
-}
 
 private data class ArrowColorPalette(
     val maia1Hex: String = "#10B981",     // Vibrant Emerald (Maia #1)
@@ -225,7 +220,7 @@ private data class PreMovePreviewItem(
 
 private data class WebHudUiState(
     val prefs: OverlayPreferences = OverlayPreferences(),
-    val playStyle: PlayStyleMode = PlayStyleMode.HUMAN,
+    val pureStockfishMode: Boolean = false,
     val site: String = "Chess.com",
     val turnLabel: String = "W",
     val turnSource: String = "",
@@ -254,11 +249,14 @@ private data class WebHudUiState(
     val palette: ArrowColorPalette = ArrowColorPalette(),
     val adBlockEnabled: Boolean = true,
     val zenMode: Boolean = false,
-    val continuationLine: String? = null
+    val continuationLine: String? = null,
+    val autoMatchOppElo: Boolean = true,
+    val opponentBlunderBanner: String? = null,
+    val openingBookStrip: String? = null
 )
 
 /**
- * MaiaOverlay v16.0 — Humanized Pro Edition.
+ * MaiaOverlay v16.1 — Humanized Pro Edition.
  *
  * 1) Maia-First Humanized Engine: Human (Maia Top-3 + Silent Stockfish Blunder Guard), Balanced, & Engine modes + Auto ELO (Opp +100).
  * 2) Tactical & Endgame Intelligence: Pure-Kotlin Fork/Pin badges + Forced Mate (M1-M4) banner.
@@ -297,6 +295,9 @@ class WebChessActivity : ComponentActivity() {
     private var arrowPalette: ArrowColorPalette = ArrowColorPalette()
     @Volatile private var adBlockEnabled: Boolean = true
     @Volatile private var zenMode: Boolean = false
+    @Volatile private var autoMatchOppElo: Boolean = true
+    private var lastAutoMatchedOppRating: Int? = null
+    private var lastOpeningExplorerFen: String = ""
     private var lowClockAlerted: Boolean = false
     private var lastMateAlertFen: String = ""
     private var lastPlayedUci: String? = null
@@ -340,13 +341,14 @@ class WebChessActivity : ComponentActivity() {
 
         prefsRepo = PreferencesRepository(applicationContext)
         arrowPalette = loadArrowPalette()
-        hudState = hudState.copy(palette = arrowPalette, adBlockEnabled = adBlockEnabled, zenMode = zenMode)
+        hudState = hudState.copy(palette = arrowPalette, adBlockEnabled = adBlockEnabled, zenMode = zenMode, autoMatchOppElo = autoMatchOppElo)
         modelManager = ModelManager(applicationContext)
         engineCoordinator = EngineCoordinator(applicationContext, modelManager, lifecycleScope)
 
         val studioSp = getSharedPreferences("maia_studio_lite", Context.MODE_PRIVATE)
         adBlockEnabled = studioSp.getBoolean("ad_block", true)
         zenMode = studioSp.getBoolean("zen_mode", false)
+        autoMatchOppElo = studioSp.getBoolean("auto_match_elo", true)
         val savedUrl = studioSp.getString("last_url", URL_CHESS_COM) ?: URL_CHESS_COM
         val startUrl = intent.getStringExtra(EXTRA_START_URL) ?: savedUrl
 
@@ -431,11 +433,12 @@ class WebChessActivity : ComponentActivity() {
                         onTogglePanel = {
                             hudState = hudState.copy(isPanelOpen = !hudState.isPanelOpen, isReviewOpen = false)
                         },
-                        onSelectPlayStyle = { mode ->
-                            hudState = hudState.copy(playStyle = mode)
+                        onTogglePureStockfish = {
+                            hudState = hudState.copy(pureStockfishMode = !hudState.pureStockfishMode)
                             updateHudFromAnalysis(lastAnalysis)
                             pushCanvasState()
                         },
+                        onToggleAutoMatchElo = { toggleAutoMatchElo() },
                         onApplyOppAutoElo = { applyOpponentAutoElo() },
                         onSelectSpeed = { selectSpeedPreset(it) },
                         onToggleTurnOverride = { cycleTurnOverride() },
@@ -507,7 +510,6 @@ class WebChessActivity : ComponentActivity() {
                         },
                         onCopyPgn = { copyPgnToClipboard() },
                         onUpdatePalette = { updated -> updateArrowPalette(updated) },
-                        onApplyProProfile = { profile -> applyProProfile(profile) },
                         onToggleAdBlock = { toggleAdBlock() },
                         onToggleZenMode = { toggleZenMode() },
                         onImportMaiaModel = { maiaModelPicker.launch(arrayOf("*/*")) }
@@ -540,14 +542,16 @@ class WebChessActivity : ComponentActivity() {
         webView.loadUrl(startUrl)
     }
 
-    private fun applyOpponentAutoElo() {
+    private fun applyOpponentAutoElo(silent: Boolean = false) {
         val opp = hudState.opponentRating ?: return
         val elo1 = (((opp + 100) / 50) * 50).coerceIn(600, 2600)
         val elo2 = (((opp + 250) / 50) * 50).coerceIn(600, 2600)
         currentPrefs = currentPrefs.copy(maiaElo1 = elo1, maiaElo2 = elo2)
         hudState = hudState.copy(prefs = currentPrefs)
         saveElosAndReanalyze()
-        Toast.makeText(this, "Auto ELO: Maia $elo1 / $elo2 (vs $opp)", Toast.LENGTH_SHORT).show()
+        if (!silent) {
+            Toast.makeText(this, "Auto ELO: Maia $elo1 / $elo2 (vs $opp)", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun loadArrowPalette(): ArrowColorPalette {
@@ -604,8 +608,18 @@ class WebChessActivity : ComponentActivity() {
                 deltaPawns = gameReview.lastDeltaPawns
             )
 
-            if (cls == MoveClassification.BLUNDER && currentPrefs.blunderVibrationEnabled) {
-                triggerBlunderHaptic()
+            val playerColor = if (lastPlayerIsWhite) com.maiaoverlay.chess.Color.WHITE else com.maiaoverlay.chess.Color.BLACK
+            val oppJustBlundered = (cls == MoveClassification.BLUNDER) && (lastMovedByColor != playerColor)
+            if (oppJustBlundered) {
+                hudState = hudState.copy(opponentBlunderBanner = "⚡ Opp Blundered! Punish now")
+                if (currentPrefs.blunderVibrationEnabled) triggerDoubleTapHaptic()
+            } else {
+                if (hudState.opponentBlunderBanner != null) {
+                    hudState = hudState.copy(opponentBlunderBanner = null)
+                }
+                if (cls == MoveClassification.BLUNDER && currentPrefs.blunderVibrationEnabled) {
+                    triggerBlunderHaptic()
+                }
             }
         } else if (prevEvalWhiteCp == null) {
             prevEvalWhiteCp = newCp
@@ -630,26 +644,48 @@ class WebChessActivity : ComponentActivity() {
         val bestCp = bestSf?.centipawns
         var safetyNote: String? = null
 
-        if (hudState.playStyle == PlayStyleMode.HUMAN && res.maiaTopMoves.isNotEmpty()) {
-            // Maia-First: show Maia Top-3 human probabilities + Silent Stockfish Blunder Guard
+        if (!hudState.pureStockfishMode && res.maiaTopMoves.isNotEmpty()) {
+            // Maia-First Humanized Mode + Human Trap Detector
             val sfMove = bestSf?.move
+            val safeSfMoves = buildSet {
+                if (sfMove != null) add(sfMove)
+                res.altStockfishMoves.forEach { alt ->
+                    val altCp = alt.centipawns
+                    if (bestCp == null || altCp == null) {
+                        add(alt.move)
+                    } else {
+                        val w1 = gameReview.whiteWinProbability(bestCp)
+                        val w2 = gameReview.whiteWinProbability(altCp)
+                        val loss = if (sideWhite) (w1 - w2) else (w2 - w1)
+                        if (loss <= 8.5f) add(alt.move)
+                    }
+                }
+            }
             val maiaTop = res.maiaTopMoves
+            val maia1 = maiaTop.first()
+            val isHumanTrap = sfMove != null && (maia1.probability ?: 0f) >= 0.20f && maia1.move !in safeSfMoves
             val maiaAgree = sfMove != null && maiaTop.any { it.move == sfMove }
+
             safetyNote = when {
                 res.evalWhiteMate != null && abs(res.evalWhiteMate!!) <= 4 -> "👑 Mate in ${abs(res.evalWhiteMate!!)}"
+                isHumanTrap -> "⚠ Human Trap (${maia1.move.toUci()}) • Try ${sfMove!!.toUci()}"
                 maiaAgree -> "✓ Safe Human"
-                sfMove != null -> "⚠ Check ${sfMove.toUci()}"
+                sfMove != null -> "Guard: ${sfMove.toUci()}"
                 else -> null
             }
 
             val humanColors = listOf(arrowPalette.maia1Hex, arrowPalette.maia2Hex, arrowPalette.maia3Hex)
             maiaTop.take(3).forEachIndexed { idx, rec ->
+                val trapped = (idx == 0 && isHumanTrap)
                 val tier = when {
+                    trapped -> MoveBadgeTier.BLUNDER
                     sfMove != null && rec.move == sfMove -> MoveBadgeTier.BEST
                     idx == 0 -> MoveBadgeTier.EXCELLENT
                     else -> MoveBadgeTier.GOOD
                 }
-                list.add(PreMovePreviewItem("M${idx + 1} ${rec.move.toUci()}", tier, rec.tagText, humanColors[idx.coerceAtMost(2)]))
+                val label = if (trapped) "⚠ ${rec.move.toUci()}" else "M${idx + 1} ${rec.move.toUci()}"
+                val colHex = if (trapped) "#EF4444" else humanColors[idx.coerceAtMost(2)]
+                list.add(PreMovePreviewItem(label, tier, rec.tagText, colHex))
             }
             return list to safetyNote
         }
@@ -721,7 +757,7 @@ class WebChessActivity : ComponentActivity() {
         arrowCanvas.updateVisualState(
             res = lastAnalysis,
             p = currentPrefs,
-            playStyle = hudState.playStyle,
+            pureStockfishMode = hudState.pureStockfishMode,
             multiPv = hudState.showMultiPv,
             moveBadge = if (hudState.showMoveBadges) activeMoveBadge else null,
             hanging = hangingSquares,
@@ -975,63 +1011,63 @@ class WebChessActivity : ComponentActivity() {
         injectCleanCssJs()
     }
 
-    private fun applyProProfile(profile: ProProfile) {
-        when (profile) {
-            ProProfile.HUMAN_CHILL -> {
-                currentPrefs = currentPrefs.copy(
-                    speedPreset = SpeedPreset.AUTO,
-                    showThreatArrow = true,
-                    showHangingPieces = true,
-                    stealthDotMode = false
-                )
-                hudState = hudState.copy(
-                    playStyle = PlayStyleMode.HUMAN,
-                    showMultiPv = true,
-                    showMoveBadges = true,
-                    showTactics = true,
-                    prefs = currentPrefs
-                )
-                if (hudState.opponentRating != null) applyOpponentAutoElo()
+    private fun toggleAutoMatchElo() {
+        autoMatchOppElo = !autoMatchOppElo
+        getSharedPreferences("maia_studio_lite", Context.MODE_PRIVATE).edit().putBoolean("auto_match_elo", autoMatchOppElo).apply()
+        hudState = hudState.copy(autoMatchOppElo = autoMatchOppElo)
+        if (autoMatchOppElo && hudState.opponentRating != null) {
+            lastAutoMatchedOppRating = hudState.opponentRating
+            applyOpponentAutoElo(silent = false)
+        }
+    }
+
+    private fun fetchLiveOpeningBookStrip(fen: String) {
+        if (fen == lastOpeningExplorerFen) return
+        lastOpeningExplorerFen = fen
+        lifecycleScope.launch(Dispatchers.IO) {
+            val strip = try {
+                val enc = URLEncoder.encode(fen, "UTF-8")
+                val url = URL("https://explorer.lichess.ovh/lichess?fen=$enc&speeds=blitz,rapid&ratings=1600,1800,2000&moves=3")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 900
+                    readTimeout = 900
+                    requestMethod = "GET"
+                    setRequestProperty("Accept", "application/json")
+                    setRequestProperty("User-Agent", "MaiaOverlay-Android/16.1")
+                }
+                try {
+                    if (conn.responseCode != 200) null
+                    else {
+                        val body = conn.inputStream.bufferedReader().use { it.readText() }
+                        val movesArr = JSONObject(body).optJSONArray("moves")
+                        if (movesArr == null || movesArr.length() == 0) null
+                        else {
+                            val parts = ArrayList<String>(3)
+                            for (i in 0 until minOf(movesArr.length(), 3)) {
+                                val m = movesArr.getJSONObject(i)
+                                val san = m.optString("san", "")
+                                val w = m.optInt("white", 0)
+                                val d = m.optInt("draws", 0)
+                                val b = m.optInt("black", 0)
+                                val tot = (w + d + b).coerceAtLeast(1)
+                                val winPct = ((w + d * 0.5) * 100.0 / tot).roundToInt()
+                                if (san.isNotEmpty()) parts.add("$san $winPct%")
+                            }
+                            if (parts.isEmpty()) null else "📖 " + parts.joinToString(" • ")
+                        }
+                    }
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (_: Exception) {
+                null
             }
-            ProProfile.BULLET_RUSH -> {
-                currentPrefs = currentPrefs.copy(
-                    speedPreset = SpeedPreset.BULLET,
-                    stockfishDepth = 10,
-                    stockfishMoveTimeMs = 140,
-                    showThreatArrow = false,
-                    showHangingPieces = false
-                )
-                hudState = hudState.copy(
-                    playStyle = PlayStyleMode.HUMAN,
-                    showMultiPv = true,
-                    showMoveBadges = false,
-                    showTactics = false,
-                    prefs = currentPrefs
-                )
-            }
-            ProProfile.DEEP_STUDY -> {
-                currentPrefs = currentPrefs.copy(
-                    speedPreset = SpeedPreset.RAPID,
-                    stockfishDepth = 18,
-                    stockfishMoveTimeMs = 550,
-                    showThreatArrow = true,
-                    showHangingPieces = true,
-                    showEvalBar = true,
-                    showEvalTags = true,
-                    stealthDotMode = false
-                )
-                hudState = hudState.copy(
-                    playStyle = PlayStyleMode.ENGINE,
-                    showMultiPv = true,
-                    showMoveBadges = true,
-                    showTactics = true,
-                    prefs = currentPrefs
-                )
+            if (fen == lastFen) {
+                withContext(Dispatchers.Main) {
+                    hudState = hudState.copy(openingBookStrip = strip)
+                }
             }
         }
-        persistVisibilityAndRedraw()
-        saveDepthAndReanalyze()
-        Toast.makeText(this, "Profile: ${profile.label}", Toast.LENGTH_SHORT).show()
     }
 
     private fun triggerDoubleTapHaptic() {
@@ -1116,6 +1152,10 @@ class WebChessActivity : ComponentActivity() {
                     arrowCanvas.updateGeometry(boardRect, flipped)
                     if (hudState.isFlipped != flipped || (oppRating != null && hudState.opponentRating != oppRating)) {
                         hudState = hudState.copy(isFlipped = flipped, opponentRating = oppRating ?: hudState.opponentRating)
+                        if (autoMatchOppElo && oppRating != null && oppRating != lastAutoMatchedOppRating) {
+                            lastAutoMatchedOppRating = oppRating
+                            applyOpponentAutoElo(silent = true)
+                        }
                     }
                 }
 
@@ -1199,6 +1239,11 @@ class WebChessActivity : ComponentActivity() {
 
                     if (legalNow.isNotEmpty()) {
                         engineCoordinator.analyzePosition(parsed, historyBuffer.toList(), currentPrefs)
+                        if (gameReview.getUciMoves().size <= 10) {
+                            fetchLiveOpeningBookStrip(fen)
+                        } else if (hudState.openingBookStrip != null) {
+                            runOnUiThread { hudState = hudState.copy(openingBookStrip = null) }
+                        }
                     } else {
                         engineCoordinator.clearAnalysis()
                     }
@@ -1512,7 +1557,8 @@ private fun WebStudioHudOverlay(
     onLoadSite: (String) -> Unit,
     onToggleArrows: () -> Unit,
     onTogglePanel: () -> Unit,
-    onSelectPlayStyle: (PlayStyleMode) -> Unit,
+    onTogglePureStockfish: () -> Unit,
+    onToggleAutoMatchElo: () -> Unit,
     onApplyOppAutoElo: () -> Unit,
     onSelectSpeed: (SpeedPreset) -> Unit,
     onToggleTurnOverride: () -> Unit,
@@ -1534,7 +1580,6 @@ private fun WebStudioHudOverlay(
     onCloseReview: () -> Unit,
     onCopyPgn: () -> Unit,
     onUpdatePalette: (ArrowColorPalette) -> Unit,
-    onApplyProProfile: (ProProfile) -> Unit,
     onToggleAdBlock: () -> Unit,
     onToggleZenMode: () -> Unit,
     onImportMaiaModel: () -> Unit
@@ -1590,7 +1635,7 @@ private fun WebStudioHudOverlay(
             verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             // Forced Mate or Silent Blunder Guard Banner
-            val bannerText = state.mateBanner ?: state.safetyGuardNote
+            val bannerText = state.mateBanner ?: state.opponentBlunderBanner ?: state.safetyGuardNote
             if (bannerText != null && state.arrowsEnabled) {
                 val isMate = state.mateBanner != null
                 Surface(
@@ -1696,11 +1741,9 @@ private fun WebStudioHudOverlay(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        val modeDotColor = when (state.playStyle) {
-                            PlayStyleMode.HUMAN -> ComposeColor(Color.parseColor(state.palette.maia1Hex))
-                            PlayStyleMode.BALANCED -> ComposeColor(Color.parseColor(state.palette.maia2Hex))
-                            PlayStyleMode.ENGINE -> ComposeColor(Color.parseColor(state.palette.stockfishHex))
-                        }
+                        val modeDotColor = ComposeColor(
+                            Color.parseColor(if (state.pureStockfishMode) state.palette.stockfishHex else state.palette.maia1Hex)
+                        )
                         Box(
                             modifier = Modifier
                                 .size(7.dp)
@@ -1708,7 +1751,7 @@ private fun WebStudioHudOverlay(
                                 .background(modeDotColor)
                         )
                         Text(
-                            text = state.playStyle.label,
+                            text = if (state.pureStockfishMode) "SF" else "Maia",
                             color = ComposeColor(0xFFE2E8F0),
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold
@@ -1818,7 +1861,7 @@ private fun WebStudioHudOverlay(
                         }
                         Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
                             Text(
-                                text = "Maia Studio v16.0",
+                                text = "Maia Studio v16.1",
                                 color = ComposeColor.White,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold
@@ -1893,52 +1936,32 @@ private fun WebStudioHudOverlay(
                                 )
                             }
 
-                            Text("PRO PROFILES", color = ComposeColor(0xFF64748B), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                ProProfile.entries.forEach { prof ->
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = ComposeColor(0xFF111827),
-                                        border = BorderStroke(1.dp, ComposeColor(0xFF1E293B)),
-                                        modifier = Modifier.weight(1f).clickable { onApplyProProfile(prof) }
-                                    ) {
-                                        Box(Modifier.padding(vertical = 6.dp, horizontal = 4.dp), contentAlignment = Alignment.Center) {
-                                            Text(prof.label, color = ComposeColor(0xFFCBD5E1), fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        }
-                                    }
+                            if (state.openingBookStrip != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = ComposeColor(0x1F10B981),
+                                    border = BorderStroke(1.dp, ComposeColor(0xFF10B981).copy(alpha = 0.4f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = state.openingBookStrip,
+                                        color = ComposeColor(0xFF6EE7B7),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                    )
                                 }
                             }
 
-                            Text("PLAY STYLE", color = ComposeColor(0xFF64748B), fontSize = 10.sp, fontWeight = FontWeight.Bold)
                             Surface(
-                                shape = RoundedCornerShape(12.dp),
+                                shape = RoundedCornerShape(14.dp),
                                 color = ComposeColor(0xFF111827),
                                 border = BorderStroke(1.dp, ComposeColor(0xFF1E293B)),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Row(modifier = Modifier.padding(3.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    PlayStyleMode.entries.forEach { mode ->
-                                        val active = state.playStyle == mode
-                                        val activeBg = when (mode) {
-                                            PlayStyleMode.HUMAN -> ComposeColor(0xFF059669)
-                                            PlayStyleMode.BALANCED -> ComposeColor(0xFF0284C7)
-                                            PlayStyleMode.ENGINE -> ComposeColor(0xFF4F46E5)
-                                        }
-                                        Surface(
-                                            shape = RoundedCornerShape(9.dp),
-                                            color = if (active) activeBg else ComposeColor.Transparent,
-                                            modifier = Modifier.weight(1f).clickable { onSelectPlayStyle(mode) }
-                                        ) {
-                                            Box(Modifier.padding(vertical = 7.dp), contentAlignment = Alignment.Center) {
-                                                Text(
-                                                    text = mode.label,
-                                                    color = if (active) ComposeColor.White else ComposeColor(0xFF94A3B8),
-                                                    fontSize = 11.5.sp,
-                                                    fontWeight = FontWeight.SemiBold
-                                                )
-                                            }
-                                        }
-                                    }
+                                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
+                                    val oppSub = if (state.opponentRating != null) " (${state.opponentRating} +100)" else " (+100)"
+                                    StudioToggleRow("Auto-Match Opp ELO$oppSub", state.autoMatchOppElo, onToggleAutoMatchElo)
                                 }
                             }
 
@@ -2100,6 +2123,7 @@ private fun WebStudioHudOverlay(
                                 onFinished = onDepthCommit
                             )
                             HorizontalDivider(color = ComposeColor(0xFF1E293B))
+                            StudioToggleRow("Pure Stockfish Study Mode", state.pureStockfishMode, onTogglePureStockfish)
                             FilledTonalButton(
                                 onClick = onImportMaiaModel,
                                 colors = ButtonDefaults.filledTonalButtonColors(
@@ -2163,6 +2187,21 @@ private fun WebStudioHudOverlay(
                                 onUpdatePalette(state.palette.copy(threatHex = hex))
                             }
                         }
+                    }
+
+                    // Creator Signature Footer
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp, bottom = 2.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "MaiaOverlay v16.1 • Made by @Dormammuh",
+                            color = ComposeColor(0xFF64748B),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium
+                        )
                     }
                 }
             }
@@ -2568,7 +2607,7 @@ private fun StudioSlider(
 }
 
 /**
- * MaiaOverlay v16.0 Pro Canvas:
+ * MaiaOverlay v16.1 Pro Canvas:
  * - PlayStyle-aware rendering: Human (Maia Top-3 Emerald/Teal/Mint + Silent Guard), Balanced, & Engine.
  * - Tactical Fork (⚡) & Pin (📌) micro-badges on live board squares.
  * - Chess.com / Lichess animated Evaluation Bar + Post-Move Classification Badges.
@@ -2578,7 +2617,7 @@ private class WebBoardArrowView(context: Context) : View(context) {
     private var isFlipped = false
     private var analysis = AnalysisResult()
     private var prefs = OverlayPreferences()
-    private var playStyle = PlayStyleMode.HUMAN
+    private var pureStockfishMode: Boolean = false
     private var showMultiPv = true
     private var liveBadge: LiveMoveBadge? = null
     private var hangingSquares: Set<Int> = emptySet()
@@ -2695,7 +2734,7 @@ private class WebBoardArrowView(context: Context) : View(context) {
     fun updateVisualState(
         res: AnalysisResult,
         p: OverlayPreferences,
-        playStyle: PlayStyleMode,
+        pureStockfishMode: Boolean,
         multiPv: Boolean,
         moveBadge: LiveMoveBadge?,
         hanging: Set<Int>,
@@ -2706,7 +2745,7 @@ private class WebBoardArrowView(context: Context) : View(context) {
         this.palette = palette
         analysis = res
         prefs = p
-        this.playStyle = playStyle
+        this.pureStockfishMode = pureStockfishMode
         showMultiPv = multiPv
         liveBadge = moveBadge
         hangingSquares = hanging
@@ -2743,7 +2782,7 @@ private class WebBoardArrowView(context: Context) : View(context) {
             drawThreatArrow(canvas, analysis.threatMove!!, sqSize)
         }
 
-        if (playStyle == PlayStyleMode.HUMAN && analysis.maiaTopMoves.isNotEmpty()) {
+        if (!pureStockfishMode && analysis.maiaTopMoves.isNotEmpty()) {
             // Maia-First Humanized Mode: distinct user-customizable colors for M1 / M2 / M3 + SF Star
             val top = if (showMultiPv) analysis.maiaTopMoves.take(3) else analysis.maiaTopMoves.take(1)
             val humanPalette = intArrayOf(
@@ -2769,8 +2808,15 @@ private class WebBoardArrowView(context: Context) : View(context) {
                 drawCustomArrow(canvas, rec.move, arrowCol, 0f, sqSize, alphaScale, widthScale)
                 if (prefs.showEvalTags) {
                     val isSfAgree = sfBest != null && rec.move == sfBest
-                    val prefix = if (isSfAgree) "★ M${rank + 1}" else "M${rank + 1}"
-                    drawSingleTagPill(canvas, tx, ty, sqSize, "$prefix ${rec.tagText}", arrowCol, isSfAgree)
+                    val inSfAlts = analysis.altStockfishMoves.any { it.move == rec.move }
+                    val isTrap = (rank == 0 && sfBest != null && !isSfAgree && !inSfAlts && (rec.probability ?: 0f) >= 0.20f)
+                    val prefix = when {
+                        isTrap -> "⚠ Trap"
+                        isSfAgree -> "★ M${rank + 1}"
+                        else -> "M${rank + 1}"
+                    }
+                    val pillColor = if (isTrap) Color.parseColor("#EF4444") else arrowCol
+                    drawSingleTagPill(canvas, tx, ty, sqSize, "$prefix ${rec.tagText}", pillColor, isSfAgree)
                 }
             }
         } else {
@@ -2785,7 +2831,7 @@ private class WebBoardArrowView(context: Context) : View(context) {
 
             val recs = analysis.activeRecommendations(
                 showMaia1 = prefs.showMaia1,
-                showMaia2 = prefs.showMaia2 && playStyle != PlayStyleMode.ENGINE,
+                showMaia2 = prefs.showMaia2 && !pureStockfishMode,
                 showStockfish = prefs.showStockfish
             ).asReversed()
 

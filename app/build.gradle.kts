@@ -8,12 +8,15 @@ android {
     namespace = "com.maiaoverlay"
     compileSdk = 35
 
+    val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+
     defaultConfig {
         applicationId = "com.maiaoverlay"
         minSdk = 26
         targetSdk = 35
-        versionCode = 16
-        versionName = "16.0.0"
+        // Auto-increments on every GitHub Actions build for smooth in-place APK updates
+        versionCode = 1600 + ciRunNumber
+        versionName = "16.1.0 • Made by @Dormammuh"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -24,9 +27,22 @@ android {
         }
     }
 
+    signingConfigs {
+        getByName("debug") {
+            val fixedKeystore = file("maia_debug.keystore")
+            if (fixedKeystore.exists()) {
+                storeFile = fixedKeystore
+                storePassword = "android"
+                keyAlias = "maiaoverlay"
+                keyPassword = "android"
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -34,6 +50,7 @@ android {
         }
         debug {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 
