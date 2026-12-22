@@ -118,6 +118,7 @@ import com.maiaoverlay.chess.ChessBoard
 import com.maiaoverlay.chess.GameReviewSummary
 import com.maiaoverlay.chess.GameReviewTracker
 import com.maiaoverlay.chess.Move
+import com.maiaoverlay.chess.MoveClassification
 import com.maiaoverlay.chess.MoveGenerator
 import com.maiaoverlay.chess.OpeningBook
 import com.maiaoverlay.chess.PieceType
@@ -149,31 +150,66 @@ private enum class PlayStyleMode(val label: String) {
     ENGINE("Engine")
 }
 
+private data class ArrowColorPalette(
+    val maia1Hex: String = "#10B981",     // Vibrant Emerald (Maia #1)
+    val maia2Hex: String = "#F59E0B",     // Warm Amber Gold (Maia #2 / Alt #2)
+    val maia3Hex: String = "#A855F7",     // Electric Violet (Maia #3 / Alt #3)
+    val stockfishHex: String = "#38BDF8", // Bright Sky Blue (Stockfish Best)
+    val threatHex: String = "#EF4444"     // Crimson Red (Opponent Threat)
+)
+
+private val PRESET_ARROW_SWATCHES = listOf(
+    "#10B981", // Emerald
+    "#38BDF8", // Sky Blue
+    "#F59E0B", // Amber Gold
+    "#A855F7", // Violet
+    "#EF4444", // Crimson
+    "#EC4899", // Pink
+    "#2DD4BF", // Teal
+    "#84CC16"  // Lime
+)
+
 private enum class MoveBadgeTier(
     val symbol: String,
     val label: String,
     val colorHex: String
 ) {
-    BRILLIANT("!!", "Brilliant", "#26C2A3"),
-    GREAT("!", "Great", "#38BDF8"),
-    BOOK("B", "Book", "#A88865"),
+    BRILLIANT("!!", "Brilliant", "#1BADA6"),
+    GREAT("!", "Great", "#5C8BB0"),
     BEST("★", "Best", "#81B64C"),
-    GOOD("✓", "Good", "#96BC4B"),
-    INACCURACY("?!", "Risky", "#F7C631"),
-    MISTAKE("?", "Weak", "#E6912C"),
-    BLUNDER("??", "Blunder", "#CA3431")
+    EXCELLENT("✓", "Excellent", "#96BC4B"),
+    GOOD("○", "Good", "#95AF8A"),
+    BOOK("📖", "Book", "#A88865"),
+    INACCURACY("?!", "Inaccuracy", "#F7C631"),
+    MISTAKE("?", "Mistake", "#E6912C"),
+    BLUNDER("??", "Blunder", "#CA3431");
+
+    companion object {
+        fun fromClassification(c: MoveClassification): MoveBadgeTier = when (c) {
+            MoveClassification.BRILLIANT -> BRILLIANT
+            MoveClassification.GREAT -> GREAT
+            MoveClassification.BEST -> BEST
+            MoveClassification.EXCELLENT -> EXCELLENT
+            MoveClassification.GOOD -> GOOD
+            MoveClassification.BOOK -> BOOK
+            MoveClassification.INACCURACY -> INACCURACY
+            MoveClassification.MISTAKE -> MISTAKE
+            MoveClassification.BLUNDER -> BLUNDER
+        }
+    }
 }
 
 private data class LiveMoveBadge(
     val targetSquare: Square,
     val tier: MoveBadgeTier,
-    val deltaPawns: Float?
+    val deltaPawns: Float? = null
 )
 
 private data class PreMovePreviewItem(
     val uci: String,
     val tier: MoveBadgeTier,
-    val evalLabel: String
+    val evalLabel: String,
+    val accentHex: String = tier.colorHex
 )
 
 private data class WebHudUiState(
@@ -203,11 +239,12 @@ private data class WebHudUiState(
     val reviewSummary: GameReviewSummary = GameReviewSummary(0, 0, 0, 0, 0, 0, 100, null, null),
     val lastBadge: LiveMoveBadge? = null,
     val preMovePreviews: List<PreMovePreviewItem> = emptyList(),
-    val engineStatusLabel: String = "SF MultiPV-3"
+    val engineStatusLabel: String = "SF MultiPV-3",
+    val palette: ArrowColorPalette = ArrowColorPalette()
 )
 
 /**
- * MaiaOverlay v14.0 — Humanized Pro Edition.
+ * MaiaOverlay v15.0 — Humanized Pro Edition.
  *
  * 1) Maia-First Humanized Engine: Human (Maia Top-3 + Silent Stockfish Blunder Guard), Balanced, & Engine modes + Auto ELO (Opp +100).
  * 2) Tactical & Endgame Intelligence: Pure-Kotlin Fork/Pin badges + Forced Mate (M1-M4) banner.
@@ -238,6 +275,12 @@ class WebChessActivity : ComponentActivity() {
     private var lastMovedByColor: com.maiaoverlay.chess.Color = com.maiaoverlay.chess.Color.WHITE
     private var lastMoveWasSacrifice: Boolean = false
     private var lastMoveWasBook: Boolean = false
+    private var lastMoveMatchedBest: Boolean = false
+    private var lastMoveSecondBestGapPct: Float = 0f
+    private var pendingBadgeFen: String = ""
+    private var prevBestMoveUci: String? = null
+    private var prevSecondBestGapPct: Float = 0f
+    private var arrowPalette: ArrowColorPalette = ArrowColorPalette()
     private var pendingBadgeEval: Boolean = false
     private var prevEvalWhiteCp: Int? = null
     private var activeMoveBadge: LiveMoveBadge? = null
@@ -254,6 +297,8 @@ class WebChessActivity : ComponentActivity() {
         window.statusBarColor = Color.parseColor("#0B1120")
 
         prefsRepo = PreferencesRepository(applicationContext)
+        arrowPalette = loadArrowPalette()
+        hudState = hudState.copy(palette = arrowPalette)
         modelManager = ModelManager(applicationContext)
         engineCoordinator = EngineCoordinator(applicationContext, modelManager, lifecycleScope)
 
@@ -402,7 +447,8 @@ class WebChessActivity : ComponentActivity() {
                         onCloseReview = {
                             hudState = hudState.copy(isReviewOpen = false)
                         },
-                        onCopyPgn = { copyPgnToClipboard() }
+                        onCopyPgn = { copyPgnToClipboard() },
+                        onUpdatePalette = { updated -> updateArrowPalette(updated) }
                     )
                 }
             }
@@ -442,6 +488,30 @@ class WebChessActivity : ComponentActivity() {
         Toast.makeText(this, "Auto ELO: Maia $elo1 / $elo2 (vs $opp)", Toast.LENGTH_SHORT).show()
     }
 
+    private fun loadArrowPalette(): ArrowColorPalette {
+        val sp = getSharedPreferences("maia_arrow_palette", Context.MODE_PRIVATE)
+        return ArrowColorPalette(
+            maia1Hex = sp.getString("maia1", "#10B981") ?: "#10B981",
+            maia2Hex = sp.getString("maia2", "#F59E0B") ?: "#F59E0B",
+            maia3Hex = sp.getString("maia3", "#A855F7") ?: "#A855F7",
+            stockfishHex = sp.getString("sf", "#38BDF8") ?: "#38BDF8",
+            threatHex = sp.getString("threat", "#EF4444") ?: "#EF4444"
+        )
+    }
+
+    private fun updateArrowPalette(updated: ArrowColorPalette) {
+        arrowPalette = updated
+        getSharedPreferences("maia_arrow_palette", Context.MODE_PRIVATE).edit()
+            .putString("maia1", updated.maia1Hex)
+            .putString("maia2", updated.maia2Hex)
+            .putString("maia3", updated.maia3Hex)
+            .putString("sf", updated.stockfishHex)
+            .putString("threat", updated.threatHex)
+            .apply()
+        hudState = hudState.copy(palette = updated)
+        pushCanvasState()
+    }
+
     private fun handleIncomingEvaluation(res: AnalysisResult) {
         if (res.isAnalyzing) return
         val newCp = when {
@@ -450,41 +520,42 @@ class WebChessActivity : ComponentActivity() {
             else -> return
         }
 
-        if (pendingBadgeEval && lastMoveToSquare != null) {
+        if (pendingBadgeEval && lastMoveToSquare != null && (pendingBadgeFen.isEmpty() || res.fen == pendingBadgeFen)) {
             pendingBadgeEval = false
-            val prev = prevEvalWhiteCp
             prevEvalWhiteCp = newCp
 
-            val isBlunderByTracker = gameReview.recordEvalAfterMove(newCp, lastMovedByColor)
-            val lossCp = if (prev != null) {
-                if (lastMovedByColor == com.maiaoverlay.chess.Color.WHITE) (prev - newCp) else (newCp - prev)
-            } else {
-                0
-            }
-            val gainCp = -lossCp
-
-            val tier = when {
-                lastMoveWasBook -> MoveBadgeTier.BOOK
-                lastMoveWasSacrifice && lossCp <= 20 && gainCp >= -10 -> MoveBadgeTier.BRILLIANT
-                gainCp >= 160 && lossCp <= 0 -> MoveBadgeTier.GREAT
-                lossCp <= 15 -> MoveBadgeTier.BEST
-                lossCp <= 55 -> MoveBadgeTier.GOOD
-                lossCp <= 120 -> MoveBadgeTier.INACCURACY
-                lossCp <= 220 -> MoveBadgeTier.MISTAKE
-                else -> MoveBadgeTier.BLUNDER
-            }
+            val cls = gameReview.classifyAndRecordMove(
+                newEvalWhiteCp = newCp,
+                movedBy = lastMovedByColor,
+                isBookMove = lastMoveWasBook,
+                matchedEngineBest = lastMoveMatchedBest,
+                wasMaterialSacrifice = lastMoveWasSacrifice,
+                secondBestWinGapPct = lastMoveSecondBestGapPct
+            )
+            val tier = MoveBadgeTier.fromClassification(cls)
 
             activeMoveBadge = LiveMoveBadge(
                 targetSquare = lastMoveToSquare!!,
                 tier = tier,
-                deltaPawns = if (prev != null) (-lossCp / 100f) else null
+                deltaPawns = gameReview.lastDeltaPawns
             )
 
-            if ((tier == MoveBadgeTier.BLUNDER || isBlunderByTracker) && currentPrefs.blunderVibrationEnabled) {
+            if (cls == MoveClassification.BLUNDER && currentPrefs.blunderVibrationEnabled) {
                 triggerBlunderHaptic()
             }
         } else if (prevEvalWhiteCp == null) {
             prevEvalWhiteCp = newCp
+        }
+
+        if (res.fen == lastFen) {
+            prevBestMoveUci = res.stockfish?.move?.toUci()
+            val bestCp = res.evalWhiteCp
+            val altCp = res.altStockfishMoves.firstOrNull()?.centipawns
+            prevSecondBestGapPct = if (bestCp != null && altCp != null) {
+                abs(gameReview.whiteWinProbability(bestCp) - gameReview.whiteWinProbability(altCp))
+            } else {
+                0f
+            }
         }
     }
 
@@ -507,34 +578,40 @@ class WebChessActivity : ComponentActivity() {
                 else -> null
             }
 
+            val humanColors = listOf(arrowPalette.maia1Hex, arrowPalette.maia2Hex, arrowPalette.maia3Hex)
             maiaTop.take(3).forEachIndexed { idx, rec ->
                 val tier = when {
                     sfMove != null && rec.move == sfMove -> MoveBadgeTier.BEST
-                    idx == 0 -> MoveBadgeTier.GOOD
-                    else -> MoveBadgeTier.INACCURACY
+                    idx == 0 -> MoveBadgeTier.EXCELLENT
+                    else -> MoveBadgeTier.GOOD
                 }
-                list.add(PreMovePreviewItem(rec.move.toUci(), tier, rec.tagText))
+                list.add(PreMovePreviewItem("M${idx + 1} ${rec.move.toUci()}", tier, rec.tagText, humanColors[idx.coerceAtMost(2)]))
             }
             return list to safetyNote
         }
 
-        // Balanced / Engine mode previews
+        // Balanced / Engine mode previews (Win% based classification + matching arrow colors)
         if (bestSf != null) {
-            list.add(PreMovePreviewItem(bestSf.move.toUci(), MoveBadgeTier.BEST, bestSf.tagText))
+            list.add(PreMovePreviewItem("SF ${bestSf.move.toUci()}", MoveBadgeTier.BEST, bestSf.tagText, arrowPalette.stockfishHex))
         }
-        res.altStockfishMoves.forEach { alt ->
+        val altColors = listOf(arrowPalette.maia2Hex, arrowPalette.maia3Hex)
+        res.altStockfishMoves.take(2).forEachIndexed { idx, alt ->
             val altCp = alt.centipawns
             val tier = if (bestCp != null && altCp != null) {
-                val diff = if (sideWhite) (bestCp - altCp) else (altCp - bestCp)
+                val w1 = gameReview.whiteWinProbability(bestCp)
+                val w2 = gameReview.whiteWinProbability(altCp)
+                val loss = if (sideWhite) (w1 - w2) else (w2 - w1)
                 when {
-                    diff <= 45 -> MoveBadgeTier.GOOD
-                    diff <= 120 -> MoveBadgeTier.INACCURACY
+                    loss <= 2.0f -> MoveBadgeTier.BEST
+                    loss <= 5.0f -> MoveBadgeTier.EXCELLENT
+                    loss <= 9.5f -> MoveBadgeTier.GOOD
+                    loss <= 16.0f -> MoveBadgeTier.INACCURACY
                     else -> MoveBadgeTier.MISTAKE
                 }
             } else {
                 MoveBadgeTier.GOOD
             }
-            list.add(PreMovePreviewItem(alt.move.toUci(), tier, alt.tagText))
+            list.add(PreMovePreviewItem("#${idx + 2} ${alt.move.toUci()}", tier, alt.tagText, altColors[idx.coerceAtMost(1)]))
         }
         if (list.isEmpty()) {
             res.maiaTopMoves.take(2).forEach {
@@ -579,7 +656,8 @@ class WebChessActivity : ComponentActivity() {
             moveBadge = if (hudState.showMoveBadges) activeMoveBadge else null,
             hanging = hangingSquares,
             motifs = if (hudState.showTactics) tacticalMotifs else emptyList(),
-            sideIsWhite = lastBoard?.sideToMove != com.maiaoverlay.chess.Color.BLACK
+            sideIsWhite = lastBoard?.sideToMove != com.maiaoverlay.chess.Color.BLACK,
+            palette = arrowPalette
         )
     }
 
@@ -746,6 +824,14 @@ class WebChessActivity : ComponentActivity() {
         return candidate
     }
 
+    private fun pieceVal(type: PieceType?): Int = when (type) {
+        PieceType.PAWN -> 1
+        PieceType.KNIGHT, PieceType.BISHOP -> 3
+        PieceType.ROOK -> 5
+        PieceType.QUEEN -> 9
+        else -> 0
+    }
+
     private fun materialScore(board: ChessBoard, color: com.maiaoverlay.chess.Color): Int {
         var sum = 0
         for (i in 0 until 64) {
@@ -847,23 +933,31 @@ class WebChessActivity : ComponentActivity() {
                         lastMoveToSquare = moved?.to ?: findChangedDestinationSquare(prevBoard, parsed)
                         lastMoveWasSacrifice = false
                         lastMoveWasBook = false
+                        lastMoveMatchedBest = false
+                        lastMoveSecondBestGapPct = prevSecondBestGapPct
 
                         if (moved != null) {
-                            gameReview.recordMove(moved.toUci())
+                            val uci = moved.toUci()
+                            gameReview.recordMove(uci)
+                            lastMoveMatchedBest = (prevBestMoveUci != null && prevBestMoveUci == uci)
                             val op = OpeningBook.lookup(gameReview.getUciMoves())
                             if (op != null) {
                                 lastOpeningName = op
-                                if (gameReview.getUciMoves().size <= 10) lastMoveWasBook = true
+                                if (gameReview.getUciMoves().size <= 12) lastMoveWasBook = true
                             }
                             val movedPiece = parsed.pieceAt(moved.to)
-                            val beforeMat = materialScore(prevBoard, lastMovedByColor)
-                            val afterMat = materialScore(parsed, lastMovedByColor)
-                            if (movedPiece != null && movedPiece.type != PieceType.PAWN &&
-                                parsed.isSquareAttacked(moved.to, parsed.sideToMove) && afterMat <= beforeMat
+                            val capturedPiece = prevBoard.pieceAt(moved.to)
+                            val movedVal = pieceVal(movedPiece?.type)
+                            val capturedVal = pieceVal(capturedPiece?.type)
+                            val attackedByOpp = parsed.isSquareAttacked(moved.to, parsed.sideToMove)
+                            val defendedBySelf = parsed.isSquareAttacked(moved.to, lastMovedByColor)
+                            if (movedPiece != null && movedVal >= 3 && attackedByOpp &&
+                                !defendedBySelf && (movedVal - capturedVal) >= 2
                             ) {
                                 lastMoveWasSacrifice = true
                             }
                         }
+                        pendingBadgeFen = fen
                         pendingBadgeEval = lastMoveToSquare != null
                     }
 
@@ -1223,7 +1317,8 @@ private fun WebStudioHudOverlay(
     onToggleTactics: () -> Unit,
     onOpenReview: () -> Unit,
     onCloseReview: () -> Unit,
-    onCopyPgn: () -> Unit
+    onCopyPgn: () -> Unit,
+    onUpdatePalette: (ArrowColorPalette) -> Unit
 ) {
     var dockOffsetX by remember { mutableFloatStateOf(0f) }
     var dockOffsetY by remember { mutableFloatStateOf(0f) }
@@ -1297,77 +1392,122 @@ private fun WebStudioHudOverlay(
                 }
             }
 
-            // Pre-Move Quality Preview Strip (shows Maia Top-3 or SF Top-3 BEFORE you move!)
+            // Color-Matched Pre-Move Quality Strip (each pill matches its arrow color!)
             if (state.preMovePreviews.isNotEmpty() && state.arrowsEnabled) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = ComposeColor(0xE60F172A),
-                    border = BorderStroke(1.dp, ComposeColor(0xFF334155)),
+                    color = ComposeColor(0xEB0B1120),
+                    border = BorderStroke(1.dp, ComposeColor(0xFF1E293B)),
                     shadowElevation = 6.dp
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         state.preMovePreviews.forEach { item ->
-                            val badgeColor = ComposeColor(Color.parseColor(item.tier.colorHex))
+                            val accent = ComposeColor(Color.parseColor(item.accentHex))
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = badgeColor.copy(alpha = 0.22f),
-                                border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.7f))
+                                color = accent.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, accent.copy(alpha = 0.72f))
                             ) {
-                                Text(
-                                    text = "${item.tier.symbol} ${item.uci} ${item.evalLabel}",
-                                    color = ComposeColor.White,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(accent)
+                                    )
+                                    Text(
+                                        text = "${item.uci} ${item.evalLabel}",
+                                        color = ComposeColor.White,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // Main Compact Floating Pill
+            // Sleek Unified Obsidian Glass Dock Capsule (v15.0)
             Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = ComposeColor(0xEC0F172A),
-                border = BorderStroke(1.dp, ComposeColor(0xFF38BDF8).copy(alpha = 0.45f)),
-                shadowElevation = 10.dp
+                shape = RoundedCornerShape(24.dp),
+                color = ComposeColor(0xEE0B1120),
+                border = BorderStroke(1.dp, ComposeColor(0xFF334155)),
+                shadowElevation = 12.dp
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = ComposeColor(0xFF1E293B),
-                        modifier = Modifier.clickable {
-                            wakeDock()
-                            onTogglePanel()
-                        }
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(ComposeColor(0xFF111827))
+                            .clickable {
+                                wakeDock()
+                                onTogglePanel()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(if (state.turnLabel == "W") ComposeColor(0xFFF8FAFC) else ComposeColor(0xFF64748B))
-                            )
-                            Text(
-                                text = "${state.playStyle.label} • ${state.evalScore}",
-                                color = ComposeColor(0xFF38BDF8),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                        val modeDotColor = when (state.playStyle) {
+                            PlayStyleMode.HUMAN -> ComposeColor(Color.parseColor(state.palette.maia1Hex))
+                            PlayStyleMode.BALANCED -> ComposeColor(Color.parseColor(state.palette.maia2Hex))
+                            PlayStyleMode.ENGINE -> ComposeColor(Color.parseColor(state.palette.stockfishHex))
                         }
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(modeDotColor)
+                        )
+                        Text(
+                            text = state.playStyle.label,
+                            color = ComposeColor(0xFFE2E8F0),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = state.evalScore,
+                            color = ComposeColor(0xFF38BDF8),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .height(20.dp)
+                            .background(ComposeColor(0xFF1E293B))
+                    )
+
+                    IconButton(
+                        onClick = {
+                            wakeDock()
+                            onOpenReview()
+                        },
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(if (state.isReviewOpen) ComposeColor(0xFF0F766E) else ComposeColor.Transparent)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Assessment,
+                            contentDescription = "Game Review",
+                            tint = if (state.isReviewOpen) ComposeColor.White else ComposeColor(0xFFCBD5E1),
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
 
                     IconButton(
@@ -1376,15 +1516,15 @@ private fun WebStudioHudOverlay(
                             onToggleArrows()
                         },
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(34.dp)
                             .clip(CircleShape)
-                            .background(if (state.arrowsEnabled) ComposeColor(0xFF059669) else ComposeColor(0xFF334155))
+                            .background(if (state.arrowsEnabled) ComposeColor(0x2810B981) else ComposeColor.Transparent)
                     ) {
                         Icon(
                             imageVector = if (state.arrowsEnabled) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
                             contentDescription = "Toggle Arrows",
-                            tint = ComposeColor.White,
-                            modifier = Modifier.size(20.dp)
+                            tint = if (state.arrowsEnabled) ComposeColor(0xFF34D399) else ComposeColor(0xFF64748B),
+                            modifier = Modifier.size(18.dp)
                         )
                     }
 
@@ -1394,15 +1534,15 @@ private fun WebStudioHudOverlay(
                             onTogglePanel()
                         },
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(34.dp)
                             .clip(CircleShape)
-                            .background(ComposeColor(0xFF6D28D9))
+                            .background(if (state.isPanelOpen) ComposeColor(0xFF1E293B) else ComposeColor.Transparent)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Tune,
                             contentDescription = "Maia Studio",
-                            tint = ComposeColor.White,
-                            modifier = Modifier.size(20.dp)
+                            tint = if (state.isPanelOpen) ComposeColor(0xFF38BDF8) else ComposeColor(0xFFE2E8F0),
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
@@ -1442,7 +1582,7 @@ private fun WebStudioHudOverlay(
                         }
                         Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
                             Text(
-                                text = "Maia Studio v14.1",
+                                text = "Maia Studio v15.0",
                                 color = ComposeColor.White,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold
@@ -1739,6 +1879,23 @@ private fun WebStudioHudOverlay(
                                 onValueChange = onOpacityChange,
                                 onFinished = onOpacityCommit
                             )
+                            HorizontalDivider(color = ComposeColor(0xFF1E293B))
+                            Text("CUSTOM ARROW COLORS", color = ComposeColor(0xFF64748B), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            ArrowColorPickerRow("Maia #1 (Human)", state.palette.maia1Hex) { hex ->
+                                onUpdatePalette(state.palette.copy(maia1Hex = hex))
+                            }
+                            ArrowColorPickerRow("Maia #2 / Alt #2", state.palette.maia2Hex) { hex ->
+                                onUpdatePalette(state.palette.copy(maia2Hex = hex))
+                            }
+                            ArrowColorPickerRow("Maia #3 / Alt #3", state.palette.maia3Hex) { hex ->
+                                onUpdatePalette(state.palette.copy(maia3Hex = hex))
+                            }
+                            ArrowColorPickerRow("Stockfish Best", state.palette.stockfishHex) { hex ->
+                                onUpdatePalette(state.palette.copy(stockfishHex = hex))
+                            }
+                            ArrowColorPickerRow("Threat Arrow", state.palette.threatHex) { hex ->
+                                onUpdatePalette(state.palette.copy(threatHex = hex))
+                            }
                         }
                     }
                 }
@@ -1770,79 +1927,188 @@ private fun MiniGameReviewCard(
     onClose: () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = ComposeColor(0xFA0F172A),
-        border = BorderStroke(1.dp, ComposeColor(0xFF38BDF8).copy(alpha = 0.5f)),
-        shadowElevation = 18.dp,
-        modifier = Modifier.widthIn(min = 300.dp, max = 380.dp)
+        shape = RoundedCornerShape(24.dp),
+        color = ComposeColor(0xFA0B1120),
+        border = BorderStroke(1.dp, ComposeColor(0xFF334155)),
+        shadowElevation = 20.dp,
+        modifier = Modifier
+            .widthIn(min = 320.dp, max = 396.dp)
+            .padding(vertical = 12.dp)
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(11.dp)
         ) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Mini Game Review", color = ComposeColor.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Text(openingName, color = ComposeColor(0xFF7DD3FC), fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("Game Review", color = ComposeColor.White, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(
+                        text = "$openingName • ${summary.moveCount} moves",
+                        color = ComposeColor(0xFF38BDF8),
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 IconButton(onClick = onClose, modifier = Modifier.size(34.dp)) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = ComposeColor(0xFFCBD5E1))
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = ComposeColor(0xFF94A3B8))
                 }
             }
 
-            // White vs Black Accuracy Cards
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                AccuracyBox("White Accuracy", "${summary.whiteAccuracyPct}%", ComposeColor(0xFFF1F5F9), ComposeColor(0xFF0F172A), Modifier.weight(1f))
-                AccuracyBox("Black Accuracy", "${summary.blackAccuracyPct}%", ComposeColor(0xFF1E293B), ComposeColor(0xFFF8FAFC), Modifier.weight(1f))
-            }
-
-            // Mini Eval Advantage Graph
+            // Chess.com-style Filled White vs Black Eval Area Graph
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = ComposeColor(0xFF1E293B),
-                modifier = Modifier.fillMaxWidth().height(92.dp)
+                color = ComposeColor(0xFF1F242D),
+                border = BorderStroke(1.dp, ComposeColor(0xFF334155)),
+                modifier = Modifier.fillMaxWidth().height(86.dp)
             ) {
                 val points = summary.evalHistoryWhiteCp
                 if (points.size < 2) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("Play 2+ moves to render Eval Graph", color = ComposeColor(0xFF94A3B8), fontSize = 11.5.sp)
+                        Text("Play 2+ moves to render Advantage Graph", color = ComposeColor(0xFF94A3B8), fontSize = 11.sp)
                     }
                 } else {
-                    ComposeCanvas(modifier = Modifier.fillMaxSize().padding(8.dp)) {
+                    ComposeCanvas(modifier = Modifier.fillMaxSize()) {
                         val w = size.width
                         val h = size.height
                         val midY = h / 2f
-                        drawLine(ComposeColor(0xFF475569), Offset(0f, midY), Offset(w, midY), strokeWidth = 2f)
+                        val stepX = w / (points.size - 1).coerceAtLeast(1)
+
+                        val whiteFill = ComposePath().apply {
+                            moveTo(0f, h)
+                            points.forEachIndexed { idx, cp ->
+                                val norm = (cp.coerceIn(-700, 700) / 700f)
+                                val y = (midY - norm * (h * 0.45f)).coerceIn(4f, h - 4f)
+                                lineTo(idx * stepX, y)
+                            }
+                            lineTo(w, h)
+                            close()
+                        }
+                        drawPath(whiteFill, color = ComposeColor(0xFFE2E8F0))
+
+                        drawLine(
+                            color = ComposeColor(0xFF64748B).copy(alpha = 0.7f),
+                            start = Offset(0f, midY),
+                            end = Offset(w, midY),
+                            strokeWidth = 1.5f
+                        )
 
                         val linePath = ComposePath()
-                        val stepX = w / (points.size - 1).coerceAtLeast(1)
                         points.forEachIndexed { idx, cp ->
-                            val norm = (cp.coerceIn(-800, 800) / 800f)
+                            val norm = (cp.coerceIn(-700, 700) / 700f)
                             val x = idx * stepX
-                            val y = midY - norm * (h * 0.44f)
+                            val y = (midY - norm * (h * 0.45f)).coerceIn(4f, h - 4f)
                             if (idx == 0) linePath.moveTo(x, y) else linePath.lineTo(x, y)
                         }
-                        drawPath(linePath, color = ComposeColor(0xFF38BDF8), style = Stroke(width = 4f))
+                        drawPath(linePath, color = ComposeColor(0xFF38BDF8), style = Stroke(width = 2.6f))
                     }
                 }
             }
 
-            // Classification Counts Row
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                StatPill("★ ${summary.best}", ComposeColor(0xFF81B64C))
-                StatPill("✓ ${summary.good}", ComposeColor(0xFF96BC4B))
-                StatPill("?! ${summary.inaccuracy}", ComposeColor(0xFFF7C631))
-                StatPill("? ${summary.mistake}", ComposeColor(0xFFE6912C))
-                StatPill("?? ${summary.blunder}", ComposeColor(0xFFCA3431))
+            // Side-by-Side White vs Black Accuracy & Estimated Game Rating
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                AccuracyBox(
+                    label = "White Accuracy",
+                    value = "${summary.whiteAccuracyPct}%",
+                    subValue = "Est. ${summary.whiteEstElo}",
+                    bg = ComposeColor(0xFFF1F5F9),
+                    fg = ComposeColor(0xFF0F172A),
+                    modifier = Modifier.weight(1f)
+                )
+                AccuracyBox(
+                    label = "Black Accuracy",
+                    value = "${summary.blackAccuracyPct}%",
+                    subValue = "Est. ${summary.blackEstElo}",
+                    bg = ComposeColor(0xFF1E293B),
+                    fg = ComposeColor(0xFFF8FAFC),
+                    modifier = Modifier.weight(1f)
+                )
             }
 
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton(
-                    onClick = onCopyPgn,
-                    colors = ButtonDefaults.filledTonalButtonColors(containerColor = ComposeColor(0xFF2563EB), contentColor = ComposeColor.White),
-                    modifier = Modifier.weight(1f)
-                ) { Text("Copy PGN (${summary.moveCount} moves)", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+            // Chess.com 2-Column Classification Breakdown Table
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = ComposeColor(0xFF111827),
+                border = BorderStroke(1.dp, ComposeColor(0xFF1E293B)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    val wc = summary.whiteCounts
+                    val bc = summary.blackCounts
+                    ReviewMetricRow("Brilliant", "!!", "#1BADA6", wc.brilliant, bc.brilliant)
+                    ReviewMetricRow("Great", "!", "#5C8BB0", wc.great, bc.great)
+                    ReviewMetricRow("Best", "★", "#81B64C", wc.best, bc.best)
+                    ReviewMetricRow("Excellent", "✓", "#96BC4B", wc.excellent, bc.excellent)
+                    ReviewMetricRow("Good", "○", "#95AF8A", wc.good, bc.good)
+                    ReviewMetricRow("Book", "📖", "#A88865", wc.book, bc.book)
+                    ReviewMetricRow("Inaccuracy", "?!", "#F7C631", wc.inaccuracy, bc.inaccuracy)
+                    ReviewMetricRow("Mistake", "?", "#E6912C", wc.mistake, bc.mistake)
+                    ReviewMetricRow("Blunder", "??", "#CA3431", wc.blunder, bc.blunder)
+                }
             }
+
+            FilledTonalButton(
+                onClick = onCopyPgn,
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = ComposeColor(0xFF059669),
+                    contentColor = ComposeColor.White
+                ),
+                modifier = Modifier.fillMaxWidth().height(38.dp)
+            ) {
+                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Copy Full PGN (${summary.moveCount} moves)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReviewMetricRow(
+    label: String,
+    symbol: String,
+    colorHex: String,
+    whiteCount: Int,
+    blackCount: Int
+) {
+    val accent = ComposeColor(Color.parseColor(colorHex))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "$whiteCount",
+            color = if (whiteCount > 0) accent else ComposeColor(0xFF475569),
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.width(34.dp)
+        )
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(accent),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(symbol, color = ComposeColor.White, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold)
+            }
+            Spacer(Modifier.width(7.dp))
+            Text(label, color = ComposeColor(0xFFE2E8F0), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        }
+        Box(modifier = Modifier.width(34.dp), contentAlignment = Alignment.CenterEnd) {
+            Text(
+                text = "$blackCount",
+                color = if (blackCount > 0) accent else ComposeColor(0xFF475569),
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Bold
+            )
         }
     }
 }
@@ -1851,32 +2117,55 @@ private fun MiniGameReviewCard(
 private fun AccuracyBox(
     label: String,
     value: String,
+    subValue: String,
     bg: ComposeColor,
     fg: ComposeColor,
     modifier: Modifier
 ) {
-    Surface(shape = RoundedCornerShape(12.dp), color = bg, modifier = modifier) {
-        Column(modifier = Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    Surface(shape = RoundedCornerShape(14.dp), color = bg, modifier = modifier) {
+        Column(modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(label, color = fg.copy(alpha = 0.72f), fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
-            Text(value, color = fg, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+            Text(value, color = fg, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
+            Text(subValue, color = fg.copy(alpha = 0.65f), fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 }
 
 @Composable
-private fun StatPill(text: String, accent: ComposeColor) {
-    Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = accent.copy(alpha = 0.22f),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.65f))
-    ) {
-        Text(
-            text = text,
-            color = ComposeColor.White,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
-        )
+private fun ArrowColorPickerRow(
+    title: String,
+    selectedHex: String,
+    onSelect: (String) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Text(title, color = ComposeColor(0xFFCBD5E1), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            PRESET_ARROW_SWATCHES.forEach { hex ->
+                val isSelected = selectedHex.equals(hex, ignoreCase = true)
+                val swatchColor = ComposeColor(Color.parseColor(hex))
+                Box(
+                    modifier = Modifier
+                        .size(if (isSelected) 26.dp else 22.dp)
+                        .clip(CircleShape)
+                        .background(swatchColor)
+                        .clickable { onSelect(hex) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isSelected) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(ComposeColor.White)
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1971,7 +2260,7 @@ private fun StudioSlider(
 }
 
 /**
- * MaiaOverlay v14.0 Pro Canvas:
+ * MaiaOverlay v15.0 Pro Canvas:
  * - PlayStyle-aware rendering: Human (Maia Top-3 Emerald/Teal/Mint + Silent Guard), Balanced, & Engine.
  * - Tactical Fork (⚡) & Pin (📌) micro-badges on live board squares.
  * - Chess.com / Lichess animated Evaluation Bar + Post-Move Classification Badges.
@@ -1987,6 +2276,7 @@ private class WebBoardArrowView(context: Context) : View(context) {
     private var hangingSquares: Set<Int> = emptySet()
     private var tacticalMotifs: List<TacticalMotif> = emptyList()
     private var sideIsWhite: Boolean = true
+    private var palette: ArrowColorPalette = ArrowColorPalette()
 
     private var animatedEvalRatio: Float = 0.5f
     private var evalAnimator: ValueAnimator? = null
@@ -2102,8 +2392,10 @@ private class WebBoardArrowView(context: Context) : View(context) {
         moveBadge: LiveMoveBadge?,
         hanging: Set<Int>,
         motifs: List<TacticalMotif>,
-        sideIsWhite: Boolean
+        sideIsWhite: Boolean,
+        palette: ArrowColorPalette
     ) {
+        this.palette = palette
         analysis = res
         prefs = p
         this.playStyle = playStyle
@@ -2144,12 +2436,12 @@ private class WebBoardArrowView(context: Context) : View(context) {
         }
 
         if (playStyle == PlayStyleMode.HUMAN && analysis.maiaTopMoves.isNotEmpty()) {
-            // Maia-First Humanized Mode: draw Maia Top-3 (1st thick emerald, 2nd teal, 3rd mint)
+            // Maia-First Humanized Mode: distinct user-customizable colors for M1 / M2 / M3 + SF Star
             val top = if (showMultiPv) analysis.maiaTopMoves.take(3) else analysis.maiaTopMoves.take(1)
             val humanPalette = intArrayOf(
-                Color.parseColor("#34D399"),
-                Color.parseColor("#2DD4BF"),
-                Color.parseColor("#5EEAD4")
+                Color.parseColor(palette.maia1Hex),
+                Color.parseColor(palette.maia2Hex),
+                Color.parseColor(palette.maia3Hex)
             )
             val sfBest = analysis.stockfish?.move
             for (rank in top.indices.reversed()) {
@@ -2161,15 +2453,16 @@ private class WebBoardArrowView(context: Context) : View(context) {
                 }
                 val alphaScale = when (rank) {
                     0 -> 1.0f
-                    1 -> 0.68f
-                    else -> 0.45f
+                    1 -> 0.85f
+                    else -> 0.72f
                 }
-                val widthScale = if (rank == 0) 1.0f else 0.72f
-                drawCustomArrow(canvas, rec.move, humanPalette[rank.coerceAtMost(2)], 0f, sqSize, alphaScale, widthScale)
+                val widthScale = if (rank == 0) 1.0f else 0.78f
+                val arrowCol = humanPalette[rank.coerceAtMost(2)]
+                drawCustomArrow(canvas, rec.move, arrowCol, 0f, sqSize, alphaScale, widthScale)
                 if (prefs.showEvalTags) {
                     val isSfAgree = sfBest != null && rec.move == sfBest
-                    val tag = if (isSfAgree) "★ ${rec.tagText}" else rec.tagText
-                    drawSingleTagPill(canvas, tx, ty, sqSize, tag, humanPalette[rank.coerceAtMost(2)], isSfAgree)
+                    val prefix = if (isSfAgree) "★ M${rank + 1}" else "M${rank + 1}"
+                    drawSingleTagPill(canvas, tx, ty, sqSize, "$prefix ${rec.tagText}", arrowCol, isSfAgree)
                 }
             }
         } else {
@@ -2386,9 +2679,9 @@ private class WebBoardArrowView(context: Context) : View(context) {
     }
 
     private fun colorForEngine(source: EngineSource): Int = when (source) {
-        EngineSource.MAIA_ELO_1 -> Color.parseColor("#34D399")
-        EngineSource.MAIA_ELO_2 -> Color.parseColor("#FB923C")
-        EngineSource.STOCKFISH -> Color.parseColor("#60A5FA")
+        EngineSource.MAIA_ELO_1 -> Color.parseColor(palette.maia1Hex)
+        EngineSource.MAIA_ELO_2 -> Color.parseColor(palette.maia2Hex)
+        EngineSource.STOCKFISH -> Color.parseColor(palette.stockfishHex)
     }
 
     private fun squareCenter(sq: Square): Pair<Float, Float> {
