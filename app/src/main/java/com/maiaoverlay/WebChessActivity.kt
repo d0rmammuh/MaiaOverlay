@@ -1583,14 +1583,14 @@ private fun WebStudioHudOverlay(
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 StudioChip(
                                     label = if (state.myTurnOnly) "My Turn: ON" else "My Turn",
-                                    selected = state.myTurnOnly,
-                                    accent = ComposeColor(0xFF059669),
+                                    active = state.myTurnOnly,
+                                    activeColor = ComposeColor(0xFF059669),
                                     onClick = onToggleMyTurn
                                 )
                                 StudioChip(
                                     label = if (state.isFlipped) "Flip: B" else "Flip: W",
-                                    selected = state.isFlipped,
-                                    accent = ComposeColor(0xFF334155),
+                                    active = state.isFlipped,
+                                    activeColor = ComposeColor(0xFF334155),
                                     onClick = onToggleFlip
                                 )
                                 StudioChip("Sync", true, ComposeColor(0xFF1D4ED8), onForceSync)
