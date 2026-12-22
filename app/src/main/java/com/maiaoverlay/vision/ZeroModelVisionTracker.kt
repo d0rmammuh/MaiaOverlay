@@ -11,34 +11,33 @@ import com.maiaoverlay.chess.Square
 import kotlin.math.abs
 
 /**
- * MaiaOverlay v3.0 Zero-Contamination Vision Tracker.
+ * MaiaOverlay v4.0 Zero-Stuck Vision Tracker.
  *
- * Fixes the root cause of freezing after move 1 (`1. e4 e6` screenshot bug):
- * 1. **Overlay Arrow Pixel Masking:** Explicitly ignores pixels matching our own drawn
- *    arrow RGB colors (Green #22C55E, Orange #F97316, Blue #3B82F6, Red #EF4444) when
- *    computing piece silhouette edge energy, so an arrow sitting straight across `e2->e4`
- *    is NEVER mistaken for a chess piece remaining on `e2`!
- * 2. **Clean Baseline Capture:** Baseline is always learned with `arrowOverlay` hidden
- *    for 1 frame so arrows are never baked into reference stats.
- * 3. **Dual-Signal Move Matching:** Combines (a) piece occupancy transition (origin vacated,
- *    destination occupied) with (b) Chess.com / Lichess last-move square tint shift boost,
- *    handling rapid Bullet/Blitz moves cleanly without false tap triggers.
+ * Permanently eliminates mid-game freezes:
+ * 1. **Always-Clean Baseline Support (`updateCleanBaseline`):** Called by the service
+ *    after every confirmed move with `arrowOverlay` briefly hidden (~50ms), so drawn
+ *    arrows are NEVER baked into reference stats on ANY move.
+ * 2. **1-Ply + Automatic 2-Ply Catch-Up Search:** If both players move quickly between
+ *    polls (or 1 move is missed mid-animation), runs a fast 2-ply beam search to catch
+ *    back up immediately instead of locking up forever!
+ * 3. **Dual-Signal Occupancy + Last-Move Highlight Tint:** Detects Chess.com/Lichess
+ *    yellow-olive last-move highlights alongside arrow-masked silhouette edge energy.
  */
 class ZeroModelVisionTracker {
 
     private data class SquareStats(
-        val edgeEnergy: Float,     // Clean silhouette edges excluding our overlay arrow pixels
-        val hueTintShift: Float,   // Measures Chess.com/Lichess yellow-olive last-move highlight
-        val luma: IntArray         // Background-normalized inner grayscale patch
+        val edgeEnergy: Float,
+        val hueTintShift: Float,
+        val luma: IntArray
     )
 
     private var baselineStats: Array<SquareStats>? = null
     private val learnedTemplates = HashMap<String, MutableList<SquareStats>>()
 
-    // Single-frame fast confirmation in Bullet/Blitz, 2-frame in Rapid
     private var requiredConfirmFrames: Int = 1
     private var pendingCandidateMoves: List<Move>? = null
     private var pendingConfirmCount: Int = 0
+    private var lastRawDiffStreak: Int = 0
 
     fun setConfirmFrames(frames: Int) {
         requiredConfirmFrames = frames.coerceIn(1, 2)
@@ -49,6 +48,7 @@ class ZeroModelVisionTracker {
         learnedTemplates.clear()
         pendingCandidateMoves = null
         pendingConfirmCount = 0
+        lastRawDiffStreak = 0
     }
 
     /**
@@ -59,6 +59,7 @@ class ZeroModelVisionTracker {
         baselineStats = stats
         pendingCandidateMoves = null
         pendingConfirmCount = 0
+        lastRawDiffStreak = 0
         for (sqIdx in 0 until 64) {
             val piece = board.pieceAtIndex(sqIdx)
             val key = templateKey(piece, sqIdx)
@@ -68,7 +69,26 @@ class ZeroModelVisionTracker {
     }
 
     /**
-     * Detects a legal 1-ply move using arrow-masked piece occupancy + last-move highlight delta.
+     * Updates the reference baseline with a freshly captured arrow-free Bitmap
+     * after a move is confirmed so arrows never accumulate into baselineStats.
+     */
+    fun updateCleanBaseline(boardBitmap: Bitmap, board: ChessBoard, isFlipped: Boolean) {
+        val stats = extractCleanSquareStats(boardBitmap, isFlipped)
+        baselineStats = stats
+        pendingCandidateMoves = null
+        pendingConfirmCount = 0
+        lastRawDiffStreak = 0
+        for (sqIdx in 0 until 64) {
+            val piece = board.pieceAtIndex(sqIdx)
+            val key = templateKey(piece, sqIdx)
+            val list = learnedTemplates.getOrPut(key) { ArrayList(4) }
+            if (list.size < 4) list.add(stats[sqIdx])
+        }
+    }
+
+    /**
+     * Detects a legal 1-ply move — or falls back to a fast 2-ply catch-up sequence
+     * when two moves happen rapidly between frames.
      */
     fun detectLegalMoveFromDiff(
         boardBitmap: Bitmap,
@@ -91,21 +111,100 @@ class ZeroModelVisionTracker {
         val energyDrop = FloatArray(64) { idx -> prev[idx].edgeEnergy - curr[idx].edgeEnergy }
         val energyRise = FloatArray(64) { idx -> curr[idx].edgeEnergy - prev[idx].edgeEnergy }
         val patchDiff = DoubleArray(64) { idx -> normalizedPatchDiff(prev[idx], curr[idx]) }
+        val tintDelta = FloatArray(64) { idx -> abs(curr[idx].hueTintShift - prev[idx].hueTintShift) }
 
-        // Require at least one occupied square to genuinely lose its piece silhouette
-        var anyVacated = false
+        var vacatedCount = 0
+        var changedCount = 0
         for (i in 0 until 64) {
             if (wasOccupied[i] && (!isNowOccupied[i] || energyDrop[i] > MIN_VACATE_ENERGY_DROP)) {
-                anyVacated = true
-                break
+                vacatedCount++
+            }
+            if (wasOccupied[i] != isNowOccupied[i] || patchDiff[i] > 18.0 || tintDelta[i] > 14.0f) {
+                changedCount++
             }
         }
-        if (!anyVacated) {
+
+        if (vacatedCount == 0 && changedCount < 2) {
+            pendingCandidateMoves = null
+            pendingConfirmCount = 0
+            lastRawDiffStreak = 0
+            return null
+        }
+
+        // --- Stage 1: Try exact 1-ply legal move match ---
+        val onePlyResult = findBestOnePlyMove(
+            board = currentBoard,
+            legalMoves = legalMoves,
+            wasOccupied = wasOccupied,
+            isNowOccupied = isNowOccupied,
+            energyDrop = energyDrop,
+            energyRise = energyRise,
+            patchDiff = patchDiff,
+            tintDelta = tintDelta
+        )
+
+        var candidateList: List<Move>? = onePlyResult?.let { listOf(it) }
+
+        // --- Stage 2: Automatic 2-ply catch-up if 1-ply failed & multiple squares changed ---
+        if (candidateList == null && (vacatedCount >= 2 || changedCount >= 3)) {
+            lastRawDiffStreak++
+            if (lastRawDiffStreak >= 1) {
+                candidateList = findBestTwoPlySequence(
+                    board = currentBoard,
+                    legalMoves = legalMoves,
+                    isNowOccupied = isNowOccupied,
+                    energyDrop = energyDrop,
+                    energyRise = energyRise,
+                    patchDiff = patchDiff,
+                    tintDelta = tintDelta
+                )
+            }
+        } else {
+            lastRawDiffStreak = 0
+        }
+
+        if (candidateList == null) {
             pendingCandidateMoves = null
             pendingConfirmCount = 0
             return null
         }
 
+        if (pendingCandidateMoves == candidateList) {
+            pendingConfirmCount++
+        } else {
+            pendingCandidateMoves = candidateList
+            pendingConfirmCount = 1
+        }
+
+        val needed = if (candidateList.size == 2) 1 else requiredConfirmFrames
+        if (pendingConfirmCount >= needed) {
+            var nextBoard = currentBoard
+            val allAffected = HashSet<Int>(8)
+            for (m in candidateList) {
+                allAffected.addAll(affectedSquaresForMove(nextBoard, m))
+                nextBoard = nextBoard.applyMove(m)
+            }
+            baselineStats = curr
+            pendingCandidateMoves = null
+            pendingConfirmCount = 0
+            lastRawDiffStreak = 0
+            updateLearnedTemplatesIncremental(curr, nextBoard, allAffected)
+            return candidateList
+        }
+
+        return null
+    }
+
+    private fun findBestOnePlyMove(
+        board: ChessBoard,
+        legalMoves: List<Move>,
+        wasOccupied: BooleanArray,
+        isNowOccupied: BooleanArray,
+        energyDrop: FloatArray,
+        energyRise: FloatArray,
+        patchDiff: DoubleArray,
+        tintDelta: FloatArray
+    ): Move? {
         var bestMove: Move? = null
         var bestScore = Double.NEGATIVE_INFINITY
         var secondScore = Double.NEGATIVE_INFINITY
@@ -113,46 +212,42 @@ class ZeroModelVisionTracker {
         for (move in legalMoves) {
             val fromIdx = move.from.index
             val toIdx = move.to.index
-            val isCapture = currentBoard.pieceAtIndex(toIdx) != null
+            val isCapture = board.pieceAtIndex(toIdx) != null
 
-            // 1. Origin must clearly lose piece edge energy (arrow pixels are already masked out!)
-            if (energyDrop[fromIdx] < MIN_VACATE_ENERGY_DROP) continue
-            if (isNowOccupied[fromIdx] && energyDrop[fromIdx] < MIN_VACATE_ENERGY_DROP * 1.45f) continue
+            val hasHighlightMatch = tintDelta[fromIdx] > 10.0f || tintDelta[toIdx] > 10.0f
+            val minDrop = if (hasHighlightMatch) MIN_VACATE_ENERGY_DROP * 0.65f else MIN_VACATE_ENERGY_DROP
 
-            // 2. Destination must look occupied (or changed silhouette on capture)
-            if (!isNowOccupied[toIdx] && !isCapture) continue
-            if (!isCapture && energyRise[toIdx] < MIN_ARRIVE_ENERGY_RISE) continue
-            if (isCapture && patchDiff[toIdx] < MIN_CAPTURE_SILHOUETTE_DIFF) continue
+            if (energyDrop[fromIdx] < minDrop && !hasHighlightMatch) continue
+            if (isNowOccupied[fromIdx] && energyDrop[fromIdx] < minDrop * 1.35f && !hasHighlightMatch) continue
 
-            val affected = affectedSquaresForMove(currentBoard, move)
+            if (!isNowOccupied[toIdx] && !isCapture && !hasHighlightMatch) continue
+            if (!isCapture && energyRise[toIdx] < MIN_ARRIVE_ENERGY_RISE * 0.75f && !hasHighlightMatch) continue
+            if (isCapture && patchDiff[toIdx] < MIN_CAPTURE_SILHOUETTE_DIFF && !hasHighlightMatch) continue
+
+            val affected = affectedSquaresForMove(board, move)
             var badFlips = 0
             for (i in 0 until 64) {
                 if (i !in affected && wasOccupied[i] != isNowOccupied[i]) badFlips++
             }
             if (badFlips > 2) continue
 
-            // Castling verification
-            val moving = currentBoard.pieceAtIndex(fromIdx)
+            // Castling check
+            val moving = board.pieceAtIndex(fromIdx)
             if (moving?.type == PieceType.KING && abs(move.to.file - move.from.file) == 2) {
                 val r = move.from.rank
                 val rookFrom = if (move.to.file == 6) (r shl 3) or 7 else (r shl 3) or 0
                 val rookTo = if (move.to.file == 6) (r shl 3) or 5 else (r shl 3) or 3
-                if (energyDrop[rookFrom] < MIN_VACATE_ENERGY_DROP * 0.7f ||
-                    energyRise[rookTo] < MIN_ARRIVE_ENERGY_RISE * 0.7f
+                if (energyDrop[rookFrom] < MIN_VACATE_ENERGY_DROP * 0.6f &&
+                    energyRise[rookTo] < MIN_ARRIVE_ENERGY_RISE * 0.6f
                 ) {
                     continue
                 }
             }
 
-            // Bonus if Chess.com/Lichess moved its yellow/green last-move highlight onto (from, to)
-            val tintBonus = (
-                abs(curr[fromIdx].hueTintShift - prev[fromIdx].hueTintShift) +
-                    abs(curr[toIdx].hueTintShift - prev[toIdx].hueTintShift)
-                ) * 0.65
-
+            val tintBonus = (tintDelta[fromIdx] + tintDelta[toIdx]) * 0.85
             var score = energyDrop[fromIdx].toDouble() +
-                (if (isCapture) patchDiff[toIdx] * 0.45 else energyRise[toIdx].toDouble()) +
-                tintBonus - badFlips * 28.0
+                (if (isCapture) patchDiff[toIdx] * 0.50 else energyRise[toIdx].toDouble()) +
+                tintBonus - badFlips * 22.0
             if (move.promotion == PieceType.QUEEN) score += 8.0
 
             if (score > bestScore) {
@@ -164,34 +259,76 @@ class ZeroModelVisionTracker {
             }
         }
 
-        if (bestMove == null) {
-            pendingCandidateMoves = null
-            pendingConfirmCount = 0
-            return null
+        if (bestMove == null) return null
+        if (bestScore < 10.0) return null
+        if (secondScore > Double.NEGATIVE_INFINITY && (bestScore - secondScore) < 2.2) return null
+        return bestMove
+    }
+
+    /**
+     * Fast 2-ply catch-up beam search when two moves happened between captures.
+     * Pre-filters candidate first moves to those touching changed/vacated squares.
+     */
+    private fun findBestTwoPlySequence(
+        board: ChessBoard,
+        legalMoves: List<Move>,
+        isNowOccupied: BooleanArray,
+        energyDrop: FloatArray,
+        energyRise: FloatArray,
+        patchDiff: DoubleArray,
+        tintDelta: FloatArray
+    ): List<Move>? {
+        val candidateM1 = legalMoves
+            .map { m ->
+                val f = m.from.index
+                val t = m.to.index
+                val s = energyDrop[f] + energyRise[t] + patchDiff[t].toFloat() * 0.4f + tintDelta[f] * 0.5f + tintDelta[t] * 0.5f
+                m to s
+            }
+            .sortedByDescending { it.second }
+            .take(10)
+            .map { it.first }
+
+        var bestPair: List<Move>? = null
+        var bestMismatch = Int.MAX_VALUE
+        var bestScore = Double.NEGATIVE_INFINITY
+
+        for (m1 in candidateM1) {
+            val b1 = board.applyMove(m1)
+            val m2List = MoveGenerator.generateLegalMoves(b1)
+            for (m2 in m2List) {
+                val f2 = m2.from.index
+                val t2 = m2.to.index
+                if (energyDrop[f2] < 3.0f && tintDelta[f2] < 10.0f && patchDiff[f2] < 14.0) continue
+
+                val b2 = b1.applyMove(m2)
+                var mismatch = 0
+                for (i in 0 until 64) {
+                    val occ = b2.pieceAtIndex(i) != null
+                    if (occ != isNowOccupied[i]) {
+                        mismatch++
+                        if (mismatch > 2) break
+                    }
+                }
+                if (mismatch > 2) continue
+
+                val score = (
+                    energyDrop[m1.from.index] + energyRise[m1.to.index] +
+                        energyDrop[f2] + energyRise[t2] +
+                        (tintDelta[f2] + tintDelta[t2]) * 0.9 +
+                        patchDiff[m1.from.index] * 0.25 + patchDiff[t2] * 0.35 -
+                        mismatch * 18.0
+                    )
+
+                if (mismatch < bestMismatch || (mismatch == bestMismatch && score > bestScore)) {
+                    bestMismatch = mismatch
+                    bestScore = score
+                    bestPair = listOf(m1, m2)
+                }
+            }
         }
 
-        if (secondScore > Double.NEGATIVE_INFINITY && (bestScore - secondScore) < 3.0) {
-            return null
-        }
-
-        val candidateList = listOf(bestMove)
-        if (pendingCandidateMoves == candidateList) {
-            pendingConfirmCount++
-        } else {
-            pendingCandidateMoves = candidateList
-            pendingConfirmCount = 1
-        }
-
-        if (pendingConfirmCount >= requiredConfirmFrames) {
-            val nextBoard = currentBoard.applyMove(bestMove)
-            baselineStats = curr
-            pendingCandidateMoves = null
-            pendingConfirmCount = 0
-            updateLearnedTemplatesIncremental(curr, nextBoard, affectedSquaresForMove(currentBoard, bestMove))
-            return candidateList
-        }
-
-        return null
+        return if (bestPair != null && bestScore > 20.0) bestPair else null
     }
 
     fun recognizeWithTemplates(boardBitmap: Bitmap, isFlipped: Boolean): Array<Array<Piece?>>? {
@@ -236,8 +373,8 @@ class ZeroModelVisionTracker {
             }
         }
         val emptyAvg = if (emptyCount > 0) emptySum / emptyCount else 2.2f
-        val occAvg = if (occCount > 0) occSum / occCount else 16.0f
-        return (emptyAvg + (occAvg - emptyAvg) * 0.40f).coerceIn(4.5f, 15.0f)
+        val occAvg = if (occCount > 0) occSum / occCount else 15.0f
+        return (emptyAvg + (occAvg - emptyAvg) * 0.38f).coerceIn(4.2f, 14.5f)
     }
 
     private fun affectedSquaresForMove(board: ChessBoard, move: Move): Set<Int> {
@@ -272,24 +409,20 @@ class ZeroModelVisionTracker {
         }
     }
 
-    /**
-     * Masks out pixels that match our own vivid overlay arrows (#22C55E, #F97316, #3B82F6, #EF4444)
-     * so drawn arrows NEVER corrupt piece-edge energy or cause move freezes.
-     */
     private fun isLikelyOverlayArrowPixel(r: Int, g: Int, b: Int): Boolean {
         val maxC = maxOf(r, g, b)
         val minC = minOf(r, g, b)
         val sat = maxC - minC
-        if (sat < 55) return false // Chess pieces & board squares are much lower saturation
+        if (sat < 50) return false
 
-        // Blue (Stockfish #3B82F6)
-        if (b > r + 40 && b > 130) return true
-        // Orange (Maia 2 #F97316)
-        if (r > 165 && g in 70..165 && b < 95) return true
-        // Red (Threat #EF4444)
-        if (r > 165 && g < 100 && b < 100) return true
-        // Vivid Green (Maia 1 #22C55E — brighter & more saturated than Chess.com green #769656)
-        if (g > 155 && g > r + 45 && b in 45..135) return true
+        // Blue (Stockfish)
+        if (b > r + 35 && b > 120) return true
+        // Orange (Maia 2)
+        if (r > 160 && g in 65..170 && b < 100) return true
+        // Red (Threat)
+        if (r > 160 && g < 105 && b < 105) return true
+        // Vivid Green (Maia 1 — excludes Chess.com olive #769656)
+        if (g > 150 && g > r + 42 && b in 40..145) return true
         return false
     }
 
@@ -331,7 +464,6 @@ class ZeroModelVisionTracker {
                     val cornerLuma = if (cornerCount > 0) {
                         ((cornerR / cornerCount) * 0.299f + (cornerG / cornerCount) * 0.587f + (cornerB / cornerCount) * 0.114f)
                     } else 128f
-                    // Warm yellow-olive tint score (detects Chess.com & Lichess last-move highlights)
                     val tint = if (cornerCount > 0) {
                         ((cornerR + cornerG) / (2f * cornerCount)) - (cornerB / cornerCount)
                     } else 0f
@@ -355,7 +487,7 @@ class ZeroModelVisionTracker {
                         }
                     }
 
-                    val edgeEnergy = if (validCount >= 24) strongEdgeSum / validCount else 0f
+                    val edgeEnergy = if (validCount >= 20) strongEdgeSum / validCount else 0f
                     val relLuma = IntArray(luma.size) { i -> (luma[i] - cornerLuma).toInt() }
 
                     val rank = if (isFlipped) row else 7 - row
@@ -403,8 +535,8 @@ class ZeroModelVisionTracker {
 
     companion object {
         private const val PATCH_SIZE = 24
-        private const val MIN_VACATE_ENERGY_DROP = 5.2f
-        private const val MIN_ARRIVE_ENERGY_RISE = 4.2f
-        private const val MIN_CAPTURE_SILHOUETTE_DIFF = 15.0
+        private const val MIN_VACATE_ENERGY_DROP = 4.6f
+        private const val MIN_ARRIVE_ENERGY_RISE = 3.8f
+        private const val MIN_CAPTURE_SILHOUETTE_DIFF = 13.5
     }
 }

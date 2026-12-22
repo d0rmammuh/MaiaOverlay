@@ -137,11 +137,11 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
-                    primary = Color(0xFF22C55E),
-                    secondary = Color(0xFFF97316),
-                    tertiary = Color(0xFF3B82F6),
-                    background = Color(0xFF0B1120),
-                    surface = Color(0xFF151F32),
+                    primary = Color(0xFF34D399),
+                    secondary = Color(0xFFFB923C),
+                    tertiary = Color(0xFF60A5FA),
+                    background = Color(0xFF080E1A),
+                    surface = Color(0xFF10192B),
                     onBackground = Color(0xFFF8FAFC),
                     onSurface = Color(0xFFF1F5F9)
                 )
@@ -276,9 +276,9 @@ private fun MainDashboardScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text("MaiaOverlay v3.0", fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                        Text("MaiaOverlay v4.0", fontWeight = FontWeight.Bold, fontSize = 21.sp, letterSpacing = (-0.2).sp)
                         Text(
-                            "Clean-Baseline Vision • Hybrid Cloud + Offline Analyzer",
+                            "Zero-Stuck 2-Ply Vision • Sleek Glass UI & Hybrid Engines",
                             fontSize = 12.sp,
                             color = Color(0xFF94A3B8)
                         )
@@ -626,8 +626,9 @@ private fun MainDashboardScreen(
 private fun SectionCard(title: String, content: @Composable () -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF151F32))
+        shape = RoundedCornerShape(20.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF22314E)),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF10192B))
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(

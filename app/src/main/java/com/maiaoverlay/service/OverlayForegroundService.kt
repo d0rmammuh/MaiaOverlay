@@ -364,6 +364,8 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
                         turn = update.board.sideToMove,
                         opening = OpeningBook.lookup(gameReview.getUciMoves())
                     )
+                    // Refresh baseline WITHOUT our drawn arrows on every single move so it never freezes mid-game
+                    captureCleanBaselineAfterMove(update.board)
                     engineCoordinator.analyzePosition(update.board, update.history, currentPrefs)
                 }
 
@@ -383,6 +385,40 @@ class OverlayForegroundService : Service(), FloatingBubbleCallbacks {
             }
         } finally {
             if (!croppedBoard.isRecycled) croppedBoard.recycle()
+        }
+    }
+
+    /**
+     * Captures a quick 1-frame arrow-free board snapshot after each confirmed move
+     * so ZeroModelVisionTracker's reference baseline NEVER contains our drawn arrows.
+     */
+    private fun captureCleanBaselineAfterMove(boardAfterMove: com.maiaoverlay.chess.ChessBoard) {
+        serviceScope.launch {
+            arrowOverlay.visibility = View.INVISIBLE
+            delay(45L)
+            val cleanFull = captureManager.captureFullScreenBitmap()
+            arrowOverlay.visibility = View.VISIBLE
+            if (cleanFull != null) {
+                try {
+                    val r = currentPrefs.boardRect()
+                    val cl = r.left.coerceIn(0, cleanFull.width - 1)
+                    val ct = r.top.coerceIn(0, cleanFull.height - 1)
+                    val cw = r.width().coerceAtLeast(32).coerceAtMost(cleanFull.width - cl)
+                    val ch = r.height().coerceAtLeast(32).coerceAtMost(cleanFull.height - ct)
+                    val cleanCrop = Bitmap.createBitmap(cleanFull, cl, ct, cw, ch)
+                    try {
+                        zeroModelVision.updateCleanBaseline(
+                            cleanCrop,
+                            boardAfterMove,
+                            currentPrefs.isBoardFlipped
+                        )
+                    } finally {
+                        cleanCrop.recycle()
+                    }
+                } finally {
+                    cleanFull.recycle()
+                }
+            }
         }
     }
 

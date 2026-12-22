@@ -16,6 +16,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.PathInterpolator
 import com.maiaoverlay.chess.ChessBoard
 import com.maiaoverlay.chess.Move
 import com.maiaoverlay.chess.Square
@@ -30,12 +31,12 @@ import kotlin.math.hypot
 import kotlin.math.sin
 
 /**
- * Full-screen transparent, non-touchable Canvas overlay featuring:
- * - Smooth animated move arrows OR Stealth Mini-Dot mode
- * - Smart overlap handling (parallel shafts + combined multi-color destination badges)
- * - Live animated Evaluation Bar along the chessboard edge
- * - Optional dashed red Opponent Threat arrow
- * - Optional Hanging / Unprotected Piece highlight borders
+ * Full-screen transparent, non-touchable Canvas overlay (v4.0):
+ * - Sleek Chess.com/Lichess-style translucent arrows with soft glow & drop shadow
+ * - Smooth curved L-bend arrows for Knight moves
+ * - Modern sans-serif-medium frosted pill badges with glowing indicator dots
+ * - Animated Evaluation Bar with clean typography
+ * - Soft halo highlight for hanging / unprotected pieces
  */
 class ArrowOverlayView(context: Context) : View(context) {
 
@@ -63,49 +64,68 @@ class ArrowOverlayView(context: Context) : View(context) {
     private var evalWhiteRatio: Float = 0.5f
     private var evalBarAnimator: ValueAnimator? = null
 
+    private val uiTypeface: Typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+    private val uiRegularTypeface: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+
     private val shaftPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
 
+    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+
+    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        color = Color.argb(90, 5, 10, 20)
+    }
+
     private val threatPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
-        pathEffect = DashPathEffect(floatArrayOf(18f, 12f), 0f)
+        pathEffect = DashPathEffect(floatArrayOf(16f, 12f), 0f)
     }
 
     private val hangingBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 4f
-        color = Color.argb(190, 239, 68, 68)
-        pathEffect = DashPathEffect(floatArrayOf(10f, 8f), 0f)
+        strokeWidth = 4.5f
+        color = Color.argb(185, 248, 113, 113)
+    }
+
+    private val hangingFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.argb(38, 239, 68, 68)
     }
 
     private val headPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
     }
 
-    private val outlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        color = Color.argb(140, 10, 14, 22)
+    private val headShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.argb(85, 5, 10, 20)
     }
 
     private val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.argb(220, 15, 23, 42)
+        color = Color.argb(228, 10, 15, 28)
     }
 
     private val badgeBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 2f
-        color = Color.argb(180, 148, 163, 184)
+        strokeWidth = 1.8f
+        color = Color.argb(120, 203, 213, 225)
     }
 
     private val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
-        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        typeface = uiTypeface
     }
 
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -114,25 +134,26 @@ class ArrowOverlayView(context: Context) : View(context) {
 
     private val evalDarkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.argb(230, 30, 41, 59)
+        color = Color.argb(232, 17, 24, 39)
     }
 
     private val evalLightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.argb(235, 241, 245, 249)
+        color = Color.argb(242, 241, 245, 249)
     }
 
     private val evalBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 2f
-        color = Color.argb(180, 100, 116, 139)
+        strokeWidth = 1.8f
+        color = Color.argb(145, 148, 163, 184)
     }
 
     private val evalTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
-        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        typeface = uiTypeface
     }
 
+    private val arrowPath = Path()
     private val arrowHeadPath = Path()
     private val badgeRect = RectF()
     private val evalRect = RectF()
@@ -218,9 +239,9 @@ class ArrowOverlayView(context: Context) : View(context) {
     private fun animateArrowsIn() {
         post {
             arrowAnimator?.cancel()
-            arrowAnimator = ValueAnimator.ofFloat(0.35f, 1f).apply {
-                duration = 160L
-                interpolator = DecelerateInterpolator()
+            arrowAnimator = ValueAnimator.ofFloat(0.25f, 1f).apply {
+                duration = 210L
+                interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
                 addUpdateListener { anim ->
                     arrowAnimProgress = anim.animatedValue as Float
                     invalidate()
@@ -234,7 +255,7 @@ class ArrowOverlayView(context: Context) : View(context) {
         post {
             evalBarAnimator?.cancel()
             evalBarAnimator = ValueAnimator.ofFloat(evalWhiteRatio, targetRatio).apply {
-                duration = 260L
+                duration = 280L
                 interpolator = DecelerateInterpolator()
                 addUpdateListener { anim ->
                     evalWhiteRatio = anim.animatedValue as Float
@@ -253,12 +274,12 @@ class ArrowOverlayView(context: Context) : View(context) {
         val sqH = boardRect.height() / 8f
         val minSq = minOf(sqW, sqH)
 
-        // 1. Live Evaluation Bar alongside the board
+        // 1. Sleek Evaluation Bar
         if (showEvalBar && (analysisResult.evalWhiteCp != null || analysisResult.evalWhiteMate != null)) {
             drawEvaluationBar(canvas, minSq)
         }
 
-        // 2. Tactical Hanging / Unprotected Piece highlights
+        // 2. Soft Hanging / Unprotected Piece highlights
         if (showHangingPieces && hangingSquares.isNotEmpty()) {
             drawHangingHighlights(canvas, sqW, sqH)
         }
@@ -270,7 +291,7 @@ class ArrowOverlayView(context: Context) : View(context) {
             }
         }
 
-        // 4. Simultaneous 3-engine recommendations (Arrows OR Stealth Mini-Dots)
+        // 4. Simultaneous 3-engine recommendations
         val recs = analysisResult.activeRecommendations(showMaia1, showMaia2, showStockfish)
         if (recs.isEmpty()) return
 
@@ -287,6 +308,10 @@ class ArrowOverlayView(context: Context) : View(context) {
                 continue
             }
 
+            val dFile = abs(baseMove.to.file - baseMove.from.file)
+            val dRank = abs(baseMove.to.rank - baseMove.from.rank)
+            val isKnightMove = (dFile == 1 && dRank == 2) || (dFile == 2 && dRank == 1)
+
             val dx = endX - startX
             val dy = endY - startY
             val dist = hypot(dx, dy)
@@ -294,7 +319,7 @@ class ArrowOverlayView(context: Context) : View(context) {
 
             val perpX = -dy / dist
             val perpY = dx / dist
-            val parallelGap = minSq * 0.14f
+            val parallelGap = minSq * 0.135f
 
             val animEndX = startX + dx * arrowAnimProgress
             val animEndY = startY + dy * arrowAnimProgress
@@ -308,32 +333,46 @@ class ArrowOverlayView(context: Context) : View(context) {
                 val ox = perpX * shiftFactor * parallelGap
                 val oy = perpY * shiftFactor * parallelGap
 
-                drawSingleArrow(
-                    canvas = canvas,
-                    startX = startX + ox,
-                    startY = startY + oy,
-                    endX = animEndX + ox,
-                    endY = animEndY + oy,
-                    color = colorForEngine(rec.source),
-                    squareSize = minSq,
-                    isGrouped = count > 1
-                )
+                if (isKnightMove && count == 1) {
+                    drawCurvedKnightArrow(
+                        canvas = canvas,
+                        startX = startX,
+                        startY = startY,
+                        endX = endX,
+                        endY = endY,
+                        dFile = dFile,
+                        color = colorForEngine(rec.source),
+                        squareSize = minSq
+                    )
+                } else {
+                    drawSleekStraightArrow(
+                        canvas = canvas,
+                        startX = startX + ox,
+                        startY = startY + oy,
+                        endX = animEndX + ox,
+                        endY = animEndY + oy,
+                        color = colorForEngine(rec.source),
+                        squareSize = minSq,
+                        isGrouped = count > 1
+                    )
+                }
             }
 
-            if (showEvalTags && arrowAnimProgress > 0.72f) {
+            if (showEvalTags && arrowAnimProgress > 0.65f) {
                 drawDestinationBadge(canvas, endX, endY, minSq, group)
             }
         }
     }
 
     private fun drawHangingHighlights(canvas: Canvas, sqW: Float, sqH: Float) {
-        val pad = 4f
+        val pad = 5f
         for (sqIdx in hangingSquares) {
             val (row, col) = ChessBoard.squareToVisualRowCol(Square(sqIdx), isFlipped)
             val l = boardRect.left + col * sqW + pad
             val t = boardRect.top + row * sqH + pad
             squareRect.set(l, t, l + sqW - pad * 2f, t + sqH - pad * 2f)
-            canvas.drawRoundRect(squareRect, 8f, 8f, hangingBorderPaint)
+            canvas.drawRoundRect(squareRect, 12f, 12f, hangingFillPaint)
+            canvas.drawRoundRect(squareRect, 12f, 12f, hangingBorderPaint)
         }
     }
 
@@ -344,14 +383,14 @@ class ArrowOverlayView(context: Context) : View(context) {
         squareSize: Float,
         recs: List<EngineMoveRecommendation>
     ) {
-        val r = (squareSize * 0.10f).coerceIn(7f, 13f)
-        val spacing = r * 2.4f
+        val r = (squareSize * 0.105f).coerceIn(7f, 14f)
+        val spacing = r * 2.5f
         val startX = endX - ((recs.size - 1) * spacing) / 2f
-        val alpha = (arrowOpacity * 240).toInt().coerceIn(80, 255)
+        val alpha = (arrowOpacity * 242).toInt().coerceIn(85, 255)
         recs.forEachIndexed { idx, rec ->
             val cx = startX + idx * spacing
-            dotPaint.color = Color.argb(alpha, 15, 23, 42)
-            canvas.drawCircle(cx, endY, r + 2.5f, dotPaint)
+            dotPaint.color = Color.argb(alpha, 10, 15, 28)
+            canvas.drawCircle(cx, endY, r + 3f, dotPaint)
             val c = colorForEngine(rec.source)
             dotPaint.color = Color.argb(alpha, Color.red(c), Color.green(c), Color.blue(c))
             canvas.drawCircle(cx, endY, r, dotPaint)
@@ -359,8 +398,8 @@ class ArrowOverlayView(context: Context) : View(context) {
     }
 
     private fun drawEvaluationBar(canvas: Canvas, squareSize: Float) {
-        val barW = (squareSize * 0.22f).coerceIn(14f, 26f)
-        val gap = 6f
+        val barW = (squareSize * 0.24f).coerceIn(16f, 28f)
+        val gap = 7f
         val barLeft = if (boardRect.left - barW - gap >= 4f) {
             boardRect.left - barW - gap
         } else {
@@ -386,7 +425,7 @@ class ArrowOverlayView(context: Context) : View(context) {
         canvas.drawRoundRect(evalRect, radius, radius, evalBorderPaint)
 
         val label = analysisResult.stockfish?.tagText ?: return
-        evalTextPaint.textSize = (barW * 0.56f).coerceIn(10f, 16f)
+        evalTextPaint.textSize = (barW * 0.50f).coerceIn(9.5f, 14f)
         val whiteBetter = evalWhiteRatio >= 0.5f
         val textOnBottom = (whiteBetter && !isFlipped) || (!whiteBetter && isFlipped)
         evalTextPaint.color = if (whiteBetter) Color.parseColor("#0F172A") else Color.WHITE
@@ -407,33 +446,77 @@ class ArrowOverlayView(context: Context) : View(context) {
         val cosA = cos(angle).toFloat()
         val sinA = sin(angle).toFloat()
 
-        val headLen = squareSize * 0.28f
-        val headHalfW = squareSize * 0.15f
-        val alpha = (arrowOpacity * 195 * arrowAnimProgress).toInt().coerceIn(40, 210)
-        val red = Color.argb(alpha, 239, 68, 68)
+        val headLen = squareSize * 0.27f
+        val headHalfW = squareSize * 0.14f
+        val alpha = (arrowOpacity * 175 * arrowAnimProgress).toInt().coerceIn(35, 185)
+        val red = Color.argb(alpha, 248, 113, 113)
 
         threatPaint.color = red
-        threatPaint.strokeWidth = squareSize * 0.09f
+        threatPaint.strokeWidth = squareSize * 0.075f
         canvas.drawLine(
-            sx + cosA * squareSize * 0.14f,
-            sy + sinA * squareSize * 0.14f,
-            ex - cosA * headLen * 0.85f,
-            ey - sinA * headLen * 0.85f,
+            sx + cosA * squareSize * 0.16f,
+            sy + sinA * squareSize * 0.16f,
+            ex - cosA * headLen * 0.8f,
+            ey - sinA * headLen * 0.8f,
             threatPaint
         )
 
-        val bx = ex - cosA * headLen
-        val by = ey - sinA * headLen
-        arrowHeadPath.reset()
-        arrowHeadPath.moveTo(ex, ey)
-        arrowHeadPath.lineTo(bx - sinA * headHalfW, by + cosA * headHalfW)
-        arrowHeadPath.lineTo(bx + sinA * headHalfW, by - cosA * headHalfW)
-        arrowHeadPath.close()
-        headPaint.color = red
-        canvas.drawPath(arrowHeadPath, headPaint)
+        drawChevronHead(canvas, ex, ey, cosA, sinA, headLen, headHalfW, red, withShadow = false)
     }
 
-    private fun drawSingleArrow(
+    private fun drawCurvedKnightArrow(
+        canvas: Canvas,
+        startX: Float,
+        startY: Float,
+        endX: Float,
+        endY: Float,
+        dFile: Int,
+        color: Int,
+        squareSize: Float
+    ) {
+        // Control point gives an elegant L-bend rounded curve
+        val cx = if (dFile == 1) startX else endX
+        val cy = if (dFile == 1) endY else startY
+
+        val alphaInt = (arrowOpacity * 235 * arrowAnimProgress).toInt().coerceIn(45, 245)
+        val themedColor = Color.argb(alphaInt, Color.red(color), Color.green(color), Color.blue(color))
+        val glowColor = Color.argb((alphaInt * 0.28f).toInt(), Color.red(color), Color.green(color), Color.blue(color))
+        val shaftWidth = squareSize * 0.125f
+
+        val angle = atan2((endY - cy).toDouble(), (endX - cx).toDouble())
+        val cosA = cos(angle).toFloat()
+        val sinA = sin(angle).toFloat()
+        val headLen = squareSize * 0.34f
+        val headHalfW = squareSize * 0.195f
+
+        val endLineX = endX - cosA * (headLen * 0.75f)
+        val endLineY = endY - sinA * (headLen * 0.75f)
+
+        arrowPath.reset()
+        arrowPath.moveTo(startX, startY)
+        arrowPath.quadTo(cx, cy, endLineX, endLineY)
+
+        // Soft shadow
+        shadowPaint.strokeWidth = shaftWidth + 6f
+        canvas.save()
+        canvas.translate(0f, 3f)
+        canvas.drawPath(arrowPath, shadowPaint)
+        canvas.restore()
+
+        // Outer neon glow
+        glowPaint.color = glowColor
+        glowPaint.strokeWidth = shaftWidth + 10f
+        canvas.drawPath(arrowPath, glowPaint)
+
+        // Main smooth shaft
+        shaftPaint.color = themedColor
+        shaftPaint.strokeWidth = shaftWidth
+        canvas.drawPath(arrowPath, shaftPaint)
+
+        drawChevronHead(canvas, endX, endY, cosA, sinA, headLen, headHalfW, themedColor, withShadow = true)
+    }
+
+    private fun drawSleekStraightArrow(
         canvas: Canvas,
         startX: Float,
         startY: Float,
@@ -447,47 +530,72 @@ class ArrowOverlayView(context: Context) : View(context) {
         val cosA = cos(angle).toFloat()
         val sinA = sin(angle).toFloat()
 
-        val headLength = squareSize * if (isGrouped) 0.30f else 0.36f
-        val headHalfWidth = squareSize * if (isGrouped) 0.16f else 0.21f
-        val shaftWidth = squareSize * if (isGrouped) 0.10f else 0.14f
+        val headLen = squareSize * if (isGrouped) 0.28f else 0.35f
+        val headHalfW = squareSize * if (isGrouped) 0.155f else 0.205f
+        val shaftWidth = squareSize * if (isGrouped) 0.088f else 0.128f
 
-        val insetStart = squareSize * 0.14f
+        val insetStart = squareSize * 0.15f
         val sx = startX + cosA * insetStart
         val sy = startY + sinA * insetStart
+        val shaftEndX = endX - cosA * (headLen * 0.72f)
+        val shaftEndY = endY - sinA * (headLen * 0.72f)
 
-        val shaftEndX = endX - cosA * (headLength * 0.85f)
-        val shaftEndY = endY - sinA * (headLength * 0.85f)
+        val alphaInt = (arrowOpacity * 235 * arrowAnimProgress).toInt().coerceIn(45, 245)
+        val themedColor = Color.argb(alphaInt, Color.red(color), Color.green(color), Color.blue(color))
+        val glowColor = Color.argb((alphaInt * 0.26f).toInt(), Color.red(color), Color.green(color), Color.blue(color))
 
-        val alphaInt = (arrowOpacity * 255 * arrowAnimProgress).toInt().coerceIn(40, 255)
-        val themedColor = Color.argb(
-            alphaInt,
-            Color.red(color),
-            Color.green(color),
-            Color.blue(color)
-        )
+        // Drop shadow
+        shadowPaint.strokeWidth = shaftWidth + 5f
+        canvas.drawLine(sx, sy + 3f, shaftEndX, shaftEndY + 3f, shadowPaint)
 
-        outlinePaint.strokeWidth = shaftWidth + 3.5f
-        outlinePaint.alpha = (alphaInt * 0.55f).toInt()
-        canvas.drawLine(sx, sy, shaftEndX, shaftEndY, outlinePaint)
+        // Subtle halo glow
+        glowPaint.color = glowColor
+        glowPaint.strokeWidth = shaftWidth + 9f
+        canvas.drawLine(sx, sy, shaftEndX, shaftEndY, glowPaint)
 
+        // Crisp main shaft
         shaftPaint.color = themedColor
         shaftPaint.strokeWidth = shaftWidth
         canvas.drawLine(sx, sy, shaftEndX, shaftEndY, shaftPaint)
 
-        val baseCenterX = endX - cosA * headLength
-        val baseCenterY = endY - sinA * headLength
-        val leftX = baseCenterX - sinA * headHalfWidth
-        val leftY = baseCenterY + cosA * headHalfWidth
-        val rightX = baseCenterX + sinA * headHalfWidth
-        val rightY = baseCenterY - cosA * headHalfWidth
+        drawChevronHead(canvas, endX, endY, cosA, sinA, headLen, headHalfW, themedColor, withShadow = true)
+    }
+
+    private fun drawChevronHead(
+        canvas: Canvas,
+        endX: Float,
+        endY: Float,
+        cosA: Float,
+        sinA: Float,
+        headLen: Float,
+        headHalfW: Float,
+        color: Int,
+        withShadow: Boolean
+    ) {
+        val bx = endX - cosA * headLen
+        val by = endY - sinA * headLen
+        val notchX = endX - cosA * (headLen * 0.72f)
+        val notchY = endY - sinA * (headLen * 0.72f)
+
+        val leftX = bx - sinA * headHalfW
+        val leftY = by + cosA * headHalfW
+        val rightX = bx + sinA * headHalfW
+        val rightY = by - cosA * headHalfW
 
         arrowHeadPath.reset()
         arrowHeadPath.moveTo(endX, endY)
         arrowHeadPath.lineTo(leftX, leftY)
+        arrowHeadPath.lineTo(notchX, notchY)
         arrowHeadPath.lineTo(rightX, rightY)
         arrowHeadPath.close()
 
-        headPaint.color = themedColor
+        if (withShadow) {
+            canvas.save()
+            canvas.translate(0f, 3f)
+            canvas.drawPath(arrowHeadPath, headShadowPaint)
+            canvas.restore()
+        }
+        headPaint.color = color
         canvas.drawPath(arrowHeadPath, headPaint)
     }
 
@@ -498,14 +606,15 @@ class ArrowOverlayView(context: Context) : View(context) {
         squareSize: Float,
         recs: List<EngineMoveRecommendation>
     ) {
-        val textSizePx = (squareSize * 0.21f).coerceIn(22f, 34f)
+        val textSizePx = (squareSize * 0.20f).coerceIn(21f, 32f)
         badgeTextPaint.textSize = textSizePx
+        badgeTextPaint.typeface = uiTypeface
 
-        val dotRadius = textSizePx * 0.27f
-        val itemGap = textSizePx * 0.45f
+        val dotRadius = textSizePx * 0.25f
+        val itemGap = textSizePx * 0.48f
         val dotTextGap = textSizePx * 0.24f
-        val padH = textSizePx * 0.42f
-        val padV = textSizePx * 0.24f
+        val padH = textSizePx * 0.46f
+        val padV = textSizePx * 0.26f
 
         var contentWidth = 0f
         recs.forEachIndexed { idx, rec ->
@@ -517,7 +626,7 @@ class ArrowOverlayView(context: Context) : View(context) {
         val pillH = textSizePx + padV * 2f
 
         val rawLeft = centerX - pillW / 2f
-        val rawTop = centerY - squareSize * 0.44f - pillH / 2f
+        val rawTop = centerY - squareSize * 0.46f - pillH / 2f
         val clampedLeft = rawLeft.coerceIn(
             boardRect.left + 4f,
             (boardRect.right - pillW - 4f).coerceAtLeast(boardRect.left + 4f)
@@ -530,9 +639,9 @@ class ArrowOverlayView(context: Context) : View(context) {
         badgeRect.set(clampedLeft, clampedTop, clampedLeft + pillW, clampedTop + pillH)
         val cornerR = pillH / 2f
 
-        val alphaScale = (arrowOpacity * arrowAnimProgress).coerceIn(0.4f, 1.0f)
-        badgeBgPaint.alpha = (220 * alphaScale).toInt()
-        badgeBorderPaint.alpha = (180 * alphaScale).toInt()
+        val alphaScale = (arrowOpacity * arrowAnimProgress).coerceIn(0.45f, 1.0f)
+        badgeBgPaint.alpha = (228 * alphaScale).toInt()
+        badgeBorderPaint.alpha = (135 * alphaScale).toInt()
         badgeTextPaint.alpha = (255 * alphaScale).toInt()
 
         canvas.drawRoundRect(badgeRect, cornerR, cornerR, badgeBgPaint)
@@ -577,8 +686,8 @@ class ArrowOverlayView(context: Context) : View(context) {
     }
 
     companion object {
-        val COLOR_MAIA_1: Int = Color.parseColor("#22C55E")
-        val COLOR_MAIA_2: Int = Color.parseColor("#F97316")
-        val COLOR_STOCKFISH: Int = Color.parseColor("#3B82F6")
+        val COLOR_MAIA_1: Int = Color.parseColor("#34D399") // Crisp Emerald Green
+        val COLOR_MAIA_2: Int = Color.parseColor("#FB923C") // Warm Vibrant Orange
+        val COLOR_STOCKFISH: Int = Color.parseColor("#60A5FA") // Sleek Sky Blue
     }
 }
