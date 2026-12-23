@@ -1,0 +1,354 @@
+package com.maiavision
+
+import android.graphics.Color as AndroidColor
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.maiavision.chess.BoardInsights
+import com.maiavision.chess.BoardInsightsAnalyzer
+import com.maiavision.chess.KingSafetyLevel
+import com.maiavision.chess.WdlProbs
+
+/**
+ * Live 3-segment Win / Draw / Loss (WDL %) horizontal probability bar.
+ */
+@Composable
+internal fun LiveWdlBarCard(
+    wdl: WdlProbs,
+    theme: StudioNeonTheme
+) {
+    NeonGlassCard(theme = theme) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "W ${wdl.whitePct}%",
+                color = Color(0xFFF8FAFC),
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "Draw ${wdl.drawPct}%",
+                color = Color(0xFF94A3B8),
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = "B ${wdl.blackPct}%",
+                color = Color(0xFF7DD3FC),
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        val wWeight = wdl.whitePct.coerceAtLeast(1).toFloat()
+        val dWeight = wdl.drawPct.coerceAtLeast(1).toFloat()
+        val bWeight = wdl.blackPct.coerceAtLeast(1).toFloat()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(8.dp)
+                .clip(RoundedCornerShape(99.dp))
+                .border(0.8.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(99.dp))
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(wWeight)
+                    .fillMaxHeight()
+                    .background(Color(0xFFF1F5F9))
+            )
+            Box(
+                modifier = Modifier
+                    .weight(dWeight)
+                    .fillMaxHeight()
+                    .background(Color(0xFF64748B))
+            )
+            Box(
+                modifier = Modifier
+                    .weight(bWeight)
+                    .fillMaxHeight()
+                    .background(Color(0xFF1E293B))
+            )
+        }
+    }
+}
+
+/**
+ * Compact Live Material & Captured Pieces + King Safety Card.
+ */
+@Composable
+internal fun MaterialAndKingSafetyCard(
+    insights: BoardInsights,
+    theme: StudioNeonTheme
+) {
+    val mat = insights.material
+    val wCapStr = mat.whiteCaptured.take(10).joinToString("") { BoardInsightsAnalyzer.pieceGlyph(it, isWhite = false) }
+    val bCapStr = mat.blackCaptured.take(10).joinToString("") { BoardInsightsAnalyzer.pieceGlyph(it, isWhite = true) }
+
+    NeonGlassCard(theme = theme) {
+        // White Row
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("♔", color = Color.White, fontSize = 13.sp)
+                Text(
+                    text = if (wCapStr.isNotEmpty()) wCapStr else "—",
+                    color = Color(0xFFCBD5E1),
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (mat.whiteAdvPawns > 0) {
+                    Text(
+                        text = "+${mat.whiteAdvPawns}",
+                        color = Color(0xFF34D399),
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+            }
+            KingSafetyPill(insights.whiteKingSafety)
+        }
+
+        // Black Row
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("♚", color = Color(0xFF94A3B8), fontSize = 13.sp)
+                Text(
+                    text = if (bCapStr.isNotEmpty()) bCapStr else "—",
+                    color = Color(0xFF94A3B8),
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (mat.whiteAdvPawns < 0) {
+                    Text(
+                        text = "+${-mat.whiteAdvPawns}",
+                        color = Color(0xFF38BDF8),
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+            }
+            KingSafetyPill(insights.blackKingSafety)
+        }
+    }
+}
+
+@Composable
+private fun KingSafetyPill(level: KingSafetyLevel) {
+    val col = Color(AndroidColor.parseColor(level.colorHex))
+    Surface(
+        shape = RoundedCornerShape(99.dp),
+        color = col.copy(alpha = 0.14f),
+        border = BorderStroke(0.8.dp, col.copy(alpha = 0.48f))
+    ) {
+        Text(
+            text = "${level.emoji} ${level.label}",
+            color = Color.White,
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+        )
+    }
+}
+
+/**
+ * Highlights when Maia-3 (Human intuition) and Stockfish (Engine tactics) disagree on the best move.
+ */
+@Composable
+internal fun HumanEngineSplitBanner(
+    splitNote: String,
+    theme: StudioNeonTheme
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = Color(0x22F59E0B),
+        border = BorderStroke(1.dp, Color(0x88F59E0B)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Bolt,
+                contentDescription = null,
+                tint = Color(0xFFFBBF24),
+                modifier = Modifier.size(15.dp)
+            )
+            Text(
+                text = splitNote,
+                color = Color(0xFFFEF3C7),
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+/**
+ * Liquid Glass In-App "What's New" Changelog Modal (v18.5).
+ */
+@Composable
+internal fun ChangelogModal(
+    theme: StudioNeonTheme,
+    onClose: () -> Unit
+) {
+    val shape = RoundedCornerShape(24.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xB8030712))
+            .pointerInput(Unit) { detectTapGestures(onTap = { onClose() }) },
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = shape,
+            color = Color.Transparent,
+            border = BorderStroke(
+                1.4.dp,
+                Brush.linearGradient(listOf(theme.primary.copy(alpha = 0.85f), theme.secondary.copy(alpha = 0.85f)))
+            ),
+            shadowElevation = 24.dp,
+            modifier = Modifier
+                .widthIn(min = 310.dp, max = 440.dp)
+                .padding(horizontal = 16.dp, vertical = 20.dp)
+                .pointerInput(Unit) { detectTapGestures { } }
+        ) {
+            Column(
+                modifier = Modifier
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(theme.surfaceTint.copy(alpha = 0.97f), Color(0xFA070B1A))
+                        )
+                    )
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = theme.primary, modifier = Modifier.size(20.dp))
+                        Column {
+                            Text("What's New in v18.5", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+                            Text("Maia Vision • Made by @Dormammuh", color = Color(0xFF94A3B8), fontSize = 10.5.sp)
+                        }
+                    }
+                    IconButton(onClick = onClose, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color(0xFFCBD5E1), modifier = Modifier.size(18.dp))
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    ChangelogEntry("v18.5", "Wider Chess.com-style Eval Bar (zero 50/50 flicker), Live WDL % bar, Material & Captured Pieces counter, King Safety badges, Human vs Engine Split banner, Passed Pawn glow, Micro-Sound + Haptic alerts, Tablet Docked Side-Panel & refreshed README.")
+                    ChangelogEntry("v18.3", "Maia-First Ultra-Fast Pipeline: Predictive Ponder Cache (~1-4ms RAM hits), Batched Dual-ELO ONNX [2,64,C], and 100% Offline Bullet Fast-Path.")
+                    ChangelogEntry("v18.2", "Scrollable Neon Glass Game Review with Interactive Eval Graph, Tap-to-Filter Move Quality accordion, and In-Modal Mini Chessboard Replay.")
+                    ChangelogEntry("v18.1", "Pixel-verified auto board orientation & 1-tap Floating Dock Flip Lock.")
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = theme.primary.copy(alpha = 0.24f),
+                    border = BorderStroke(1.dp, theme.primary.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onClose() }
+                ) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("Got it", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChangelogEntry(version: String, details: String) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = Color.White.copy(alpha = 0.045f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(version, color = Color(0xFF38BDF8), fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+            Text(details, color = Color(0xFFCBD5E1), fontSize = 11.sp, lineHeight = 15.sp)
+        }
+    }
+}

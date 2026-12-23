@@ -14,23 +14,18 @@ import android.graphics.LinearGradient
 import android.graphics.Shader
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.Region
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
-import android.os.SystemClock
-import android.view.InputDevice
-import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import android.view.ViewConfiguration
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.webkit.CookieManager
@@ -71,6 +66,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -109,6 +105,9 @@ import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.ViewSidebar
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -147,6 +146,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -159,7 +159,11 @@ import java.util.EnumMap
 import androidx.lifecycle.lifecycleScope
 import com.maiavision.assets.ModelManager
 import com.maiavision.assets.ModelType
+import com.maiavision.chess.BoardInsights
+import com.maiavision.chess.BoardInsightsAnalyzer
 import com.maiavision.chess.ChessBoard
+import com.maiavision.chess.PassedPawnInfo
+import com.maiavision.chess.WdlProbs
 import com.maiavision.chess.GameReviewSummary
 import com.maiavision.chess.GameReviewTracker
 import com.maiavision.chess.Move
@@ -311,7 +315,14 @@ private data class WebHudUiState(
     val isImportingMaia: Boolean = false,
     val isTestingMaia: Boolean = false,
     val onnxBanner: OnnxBannerState = OnnxBannerState(),
-    val neonTheme: StudioNeonTheme = StudioNeonTheme.COSMIC_NEON
+    val neonTheme: StudioNeonTheme = StudioNeonTheme.COSMIC_NEON,
+    val boardInsights: BoardInsights = BoardInsights(),
+    val wdlProbs: WdlProbs = WdlProbs(),
+    val humanEngineSplitNote: String? = null,
+    val soundAlertsEnabled: Boolean = true,
+    val showPassedPawns: Boolean = true,
+    val dockedPanelMode: Boolean = false,
+    val isChangelogOpen: Boolean = false
 )
 
 /**
@@ -362,12 +373,12 @@ class WebChessActivity : ComponentActivity() {
     private var lastOpeningExplorerFen: String = ""
     private var lowClockAlerted: Boolean = false
     private var lastMateAlertFen: String = ""
+    private var lastDangerAlertFen: String = ""
+    @Volatile private var soundAlertsEnabled: Boolean = true
+    @Volatile private var showPassedPawns: Boolean = true
+    @Volatile private var dockedPanelMode: Boolean = false
     private var lastPlayedUci: String? = null
     private var lastBestBeforeMove: String? = null
-    private val arrowMoveHandler = Handler(Looper.getMainLooper())
-    private val arrowMoveCallbackToken = Any()
-    private var lastArrowMoveAtMs: Long = 0L
-    @Volatile private var lastSiteBoardFlipped: Boolean = false
 
     private val maiaModelPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -450,6 +461,9 @@ class WebChessActivity : ComponentActivity() {
         val savedDockX = studioSp.getFloat("dock_offset_x", 0f)
         val savedDockY = studioSp.getFloat("dock_offset_y", 0f)
         val savedTheme = StudioNeonTheme.fromName(studioSp.getString("studio_neon_theme", null))
+        soundAlertsEnabled = studioSp.getBoolean("sound_alerts", true)
+        showPassedPawns = studioSp.getBoolean("show_passed_pawns", true)
+        dockedPanelMode = studioSp.getBoolean("docked_panel_mode", false)
         arrowPalette = loadArrowPalette()
         hudState = hudState.copy(
             palette = arrowPalette,
@@ -459,7 +473,10 @@ class WebChessActivity : ComponentActivity() {
             oppEloOffset = oppEloOffset,
             savedDockX = savedDockX,
             savedDockY = savedDockY,
-            neonTheme = savedTheme
+            neonTheme = savedTheme,
+            soundAlertsEnabled = soundAlertsEnabled,
+            showPassedPawns = showPassedPawns,
+            dockedPanelMode = dockedPanelMode
         )
         modelManager = ModelManager(applicationContext)
         engineCoordinator = EngineCoordinator(applicationContext, modelManager, lifecycleScope)
@@ -525,7 +542,6 @@ class WebChessActivity : ComponentActivity() {
             )
             isClickable = false
             isFocusable = false
-            onArrowTap = { move -> performMoveFromArrow(move) }
         }
 
         val composeHud = ComposeView(this).apply {
@@ -653,7 +669,16 @@ class WebChessActivity : ComponentActivity() {
                         onDismissOnnxBanner = { hudState = hudState.copy(onnxBanner = OnnxBannerState()) },
                         onSelectNeonTheme = { selectNeonTheme(it) },
                         onSaveDockOffset = { dx, dy -> saveDockOffset(dx, dy) },
-                        onCheckAppUpdate = { checkForGitHubUpdate() }
+                        onCheckAppUpdate = { checkForGitHubUpdate() },
+                        onToggleSoundAlerts = { toggleSoundAlerts() },
+                        onTogglePassedPawns = { togglePassedPawns() },
+                        onToggleDockedPanel = { toggleDockedPanel() },
+                        onOpenChangelog = {
+                            hudState = hudState.copy(isChangelogOpen = true, isPanelOpen = false)
+                        },
+                        onCloseChangelog = {
+                            hudState = hudState.copy(isChangelogOpen = false)
+                        }
                     )
                 }
             }
@@ -662,6 +687,10 @@ class WebChessActivity : ComponentActivity() {
         // Accidental Back-Gesture Guard during active live games
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                if (hudState.isChangelogOpen) {
+                    hudState = hudState.copy(isChangelogOpen = false)
+                    return
+                }
                 if (hudState.isReviewOpen) {
                     hudState = hudState.copy(isReviewOpen = false)
                     return
@@ -797,6 +826,7 @@ class WebChessActivity : ComponentActivity() {
             if (oppJustBlundered) {
                 hudState = hudState.copy(opponentBlunderBanner = "⚡ Opp Blundered! Punish now")
                 if (currentPrefs.blunderVibrationEnabled) triggerDoubleTapHaptic()
+                playMicroAlert(2)
             } else {
                 if (hudState.opponentBlunderBanner != null) {
                     hudState = hudState.copy(opponentBlunderBanner = null)
@@ -918,6 +948,7 @@ class WebChessActivity : ComponentActivity() {
         if (mateText != null && res.fen.isNotEmpty() && res.fen != lastMateAlertFen) {
             lastMateAlertFen = res.fen
             triggerDoubleTapHaptic()
+            playMicroAlert(1)
         }
         val pvText = if (res.pvLine.size >= 2) res.pvLine.take(3).joinToString(" → ") else null
         val engLabel = when {
@@ -926,11 +957,30 @@ class WebChessActivity : ComponentActivity() {
             engineCoordinator.isLocalStockfishRunning -> "SF MultiPV-3 (Local)"
             else -> "Cloud SF"
         }
+        val hasFreshEval = res.evalWhiteCp != null || res.evalWhiteMate != null
+        val nextEvalScore = if (hasFreshEval || lastFen.isEmpty()) formatEvalText(res) else hudState.evalScore
+        val nextWhiteWinPct = if (hasFreshEval || lastFen.isEmpty()) computeWhiteWinPct(res.evalWhiteCp, res.evalWhiteMate) else hudState.whiteWinPct
+        val nextWdl = if (hasFreshEval) {
+            BoardInsightsAnalyzer.computeWdl(res.evalWhiteCp, res.evalWhiteMate)
+        } else if (lastFen.isEmpty()) {
+            WdlProbs()
+        } else {
+            hudState.wdlProbs
+        }
+        val maia1 = res.maiaTopMoves.firstOrNull()
+        val sfBest = res.stockfish
+        val splitNote = if (!hudState.pureStockfishMode && maia1 != null && sfBest != null && maia1.move != sfBest.move) {
+            "Human vs Engine Split: Maia ${maia1.move.toUci()} ≠ SF ${sfBest.move.toUci()}"
+        } else {
+            null
+        }
         hudState = hudState.copy(
             engineStatusLabel = engLabel,
             maiaDiagnostics = engineCoordinator.getMaiaDiagnostics(),
-            evalScore = formatEvalText(res),
-            whiteWinPct = computeWhiteWinPct(res.evalWhiteCp, res.evalWhiteMate),
+            evalScore = nextEvalScore,
+            whiteWinPct = nextWhiteWinPct,
+            wdlProbs = nextWdl,
+            humanEngineSplitNote = splitNote,
             accuracyPct = summary.estimatedAccuracyPct,
             moveCount = summary.moveCount,
             reviewSummary = summary,
@@ -986,7 +1036,8 @@ class WebChessActivity : ComponentActivity() {
             alertText = alertText,
             alertKind = alertKind,
             immediateThreat = effectiveThreat,
-            openingTrap = trap
+            openingTrap = trap,
+            passedPawns = if (hudState.showPassedPawns) hudState.boardInsights.passedPawns else emptyList()
         )
     }
 
@@ -1003,12 +1054,19 @@ class WebChessActivity : ComponentActivity() {
         tacticalMotifs = emptyList()
         historyBuffer.clear()
         gameReview.reset()
+        lastDangerAlertFen = ""
+        arrowCanvas.resetEvalBar()
         hudState = hudState.copy(
             manualFlipOverride = null,
             manualTurnOverride = null,
             openingName = "Starting Position",
             opponentBlunderBanner = null,
             mateBanner = null,
+            humanEngineSplitNote = null,
+            boardInsights = BoardInsights(),
+            wdlProbs = WdlProbs(),
+            evalScore = "0.0",
+            whiteWinPct = 50,
             reviewSummary = gameReview.summary()
         )
         pushCanvasState()
@@ -1041,11 +1099,17 @@ class WebChessActivity : ComponentActivity() {
             accuracyPct = 0,
             evalScore = "0.0",
             whiteWinPct = 50,
+            boardInsights = BoardInsights(),
+            wdlProbs = WdlProbs(),
+            humanEngineSplitNote = null,
             isPanelOpen = false,
-            isReviewOpen = false
+            isReviewOpen = false,
+            isChangelogOpen = false
         )
+        arrowCanvas.resetEvalBar()
         lowClockAlerted = false
         lastMateAlertFen = ""
+        lastDangerAlertFen = ""
         getSharedPreferences("maia_studio_lite", Context.MODE_PRIVATE).edit().putString("last_url", url).apply()
         webView.loadUrl(url)
     }
@@ -1153,150 +1217,6 @@ class WebChessActivity : ComponentActivity() {
                 Toast.makeText(this, "Move list not clickable during live play (use Mini Board preview)", Toast.LENGTH_SHORT).show()
             }
         }
-    }
-
-    private fun performMoveFromArrow(move: Move) {
-        val board = lastBoard ?: return
-        val now = SystemClock.uptimeMillis()
-        if (now - lastArrowMoveAtMs < 450L) return
-
-        val matchingLegalMoves = MoveGenerator.generateLegalMoves(board).filter {
-            it.from == move.from && it.to == move.to
-        }
-        if (matchingLegalMoves.isEmpty()) {
-            Toast.makeText(
-                this,
-                "Move ${move.toUci()} is not available for the current turn",
-                Toast.LENGTH_SHORT
-            ).show()
-            return
-        }
-
-        val promotionChar = when {
-            move.promotion != null -> move.promotion.promoChar.toString()
-            matchingLegalMoves.first().promotion != null -> "q"
-            else -> ""
-        }
-        lastArrowMoveAtMs = now
-        triggerSubtleAlertHaptic()
-
-        val fromAlg = move.from.toAlgebraic()
-        val toAlg = move.to.toAlgebraic()
-        val js = """
-            (function(){
-              try {
-                var boards = document.querySelectorAll('wc-chess-board, chess-board, [data-cy="board"]');
-                var from = '$fromAlg', to = '$toAlg', promo = '$promotionChar';
-                for (var i = 0; i < boards.length; i++) {
-                  var g = boards[i] && boards[i].game;
-                  if (!g || typeof g.move !== 'function' || typeof g.getLegalMoves !== 'function') continue;
-                  var legal = g.getLegalMoves() || [];
-                  var found = null;
-                  for (var j = 0; j < legal.length; j++) {
-                    var m = legal[j];
-                    if (m.from !== from || m.to !== to) continue;
-                    var mp = String(m.promotion || '').toLowerCase();
-                    mp = ({queen:'q', rook:'r', bishop:'b', knight:'n'})[mp] || mp;
-                    if (!promo || !mp || mp === promo) { found = m; break; }
-                  }
-                  if (!found) return 'fallback';
-                  var payload = Object.assign({}, found, { animate: true, userGenerated: true });
-                  if (found.promotion || promo) payload.promotion = promo || 'q';
-                  g.move(payload);
-                  return 'api-ok';
-                }
-                return 'fallback';
-              } catch (e) { return 'fallback'; }
-            })();
-        """.trimIndent()
-
-        webView.evaluateJavascript(js) { result ->
-            if (result?.trim('"') == "api-ok") {
-                arrowMoveHandler.postAtTime(
-                    Runnable { afterWebMoveDispatched(promotionChar) },
-                    arrowMoveCallbackToken,
-                    SystemClock.uptimeMillis() + 180L
-                )
-            } else {
-                performNativeBoardDrag(move, promotionChar)
-            }
-        }
-    }
-
-    private fun performNativeBoardDrag(move: Move, promotionChar: String) {
-        val fromPt = arrowCanvas.viewSquareCenter(move.from, lastSiteBoardFlipped)
-        val toPt = arrowCanvas.viewSquareCenter(move.to, lastSiteBoardFlipped)
-        if (fromPt == null || toPt == null) return
-
-        val sx = fromPt.first
-        val sy = fromPt.second
-        val ex = toPt.first
-        val ey = toPt.second
-        val downTime = SystemClock.uptimeMillis()
-
-        dispatchWebTouch(MotionEvent.ACTION_DOWN, sx, sy, downTime)
-        for (step in 1..5) {
-            val fraction = step / 6f
-            arrowMoveHandler.postAtTime(
-                Runnable {
-                    dispatchWebTouch(
-                        MotionEvent.ACTION_MOVE,
-                        sx + (ex - sx) * fraction,
-                        sy + (ey - sy) * fraction,
-                        downTime
-                    )
-                },
-                arrowMoveCallbackToken,
-                downTime + step * 20L
-            )
-        }
-        arrowMoveHandler.postAtTime(
-            Runnable {
-                dispatchWebTouch(MotionEvent.ACTION_UP, ex, ey, downTime)
-                arrowMoveHandler.postAtTime(
-                    Runnable { afterWebMoveDispatched(promotionChar) },
-                    arrowMoveCallbackToken,
-                    SystemClock.uptimeMillis() + 180L
-                )
-            },
-            arrowMoveCallbackToken,
-            downTime + 130L
-        )
-    }
-
-    private fun dispatchWebTouch(action: Int, x: Float, y: Float, downTime: Long) {
-        val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0)
-        event.source = InputDevice.SOURCE_TOUCHSCREEN
-        try {
-            webView.dispatchTouchEvent(event)
-        } finally {
-            event.recycle()
-        }
-    }
-
-    private fun afterWebMoveDispatched(promotionChar: String) {
-        if (promotionChar.isNotEmpty()) {
-            val role = when (promotionChar) {
-                "r" -> "rook"
-                "b" -> "bishop"
-                "n" -> "knight"
-                else -> "queen"
-            }
-            val promoJs = """
-                (function(){
-                  var piece = document.querySelector('#promotion-choice piece.$role, .promotion-choice piece.$role');
-                  if (!piece) return false;
-                  var target = piece.closest('square') || piece.parentElement || piece;
-                  target.click();
-                  return true;
-                })();
-            """.trimIndent()
-            webView.evaluateJavascript(promoJs, null)
-        }
-        webView.evaluateJavascript(
-            "window.__maiaPrevGrid = null; if (window.__maiaForceTick) window.__maiaForceTick();",
-            null
-        )
     }
 
     private fun updateArrowCanvasVisibility() {
@@ -1640,6 +1560,49 @@ class WebChessActivity : ComponentActivity() {
         }
     }
 
+    private fun playMicroAlert(kind: Int) {
+        if (!soundAlertsEnabled) return
+        lifecycleScope.launch(Dispatchers.IO) {
+            var tg: ToneGenerator? = null
+            try {
+                tg = ToneGenerator(AudioManager.STREAM_MUSIC, 38)
+                val (tone, durMs) = when (kind) {
+                    1 -> ToneGenerator.TONE_PROP_ACK to 120
+                    2 -> ToneGenerator.TONE_PROP_BEEP2 to 110
+                    else -> ToneGenerator.TONE_PROP_NACK to 85
+                }
+                tg.startTone(tone, durMs)
+                delay(durMs + 90L)
+            } catch (_: Exception) {
+            } finally {
+                try { tg?.release() } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private fun toggleSoundAlerts() {
+        soundAlertsEnabled = !soundAlertsEnabled
+        getSharedPreferences("maia_studio_lite", Context.MODE_PRIVATE).edit()
+            .putBoolean("sound_alerts", soundAlertsEnabled).apply()
+        hudState = hudState.copy(soundAlertsEnabled = soundAlertsEnabled)
+        if (soundAlertsEnabled) playMicroAlert(1)
+    }
+
+    private fun togglePassedPawns() {
+        showPassedPawns = !showPassedPawns
+        getSharedPreferences("maia_studio_lite", Context.MODE_PRIVATE).edit()
+            .putBoolean("show_passed_pawns", showPassedPawns).apply()
+        hudState = hudState.copy(showPassedPawns = showPassedPawns)
+        pushCanvasState()
+    }
+
+    private fun toggleDockedPanel() {
+        dockedPanelMode = !dockedPanelMode
+        getSharedPreferences("maia_studio_lite", Context.MODE_PRIVATE).edit()
+            .putBoolean("docked_panel_mode", dockedPanelMode).apply()
+        hudState = hudState.copy(dockedPanelMode = dockedPanelMode)
+    }
+
     private fun triggerBlunderHaptic() {
         try {
             val vib = getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator ?: return
@@ -1659,7 +1622,6 @@ class WebChessActivity : ComponentActivity() {
                 val obj = JSONObject(jsonStr)
                 val fen = obj.optString("fen", "")
                 val flipped = obj.optBoolean("flipped", false)
-                lastSiteBoardFlipped = flipped
                 val site = obj.optString("site", "Web")
                 val turnSrc = obj.optString("turnSrc", "")
                 val playerIsWhite = obj.optBoolean("playerWhite", !flipped)
@@ -1781,6 +1743,12 @@ class WebChessActivity : ComponentActivity() {
                     immediateThreat = TacticalScanner.findImmediateOpponentThreat(parsed)
                     activeOpeningTrap = OpeningTrapBook.detect(parsed, gameReview.summary().moveCount)
                     tacticalMotifs = TacticalScanner.findTacticalMotifs(parsed)
+                    val insights = BoardInsightsAnalyzer.analyze(parsed)
+                    if (dangerPieces.isNotEmpty() && fen != lastDangerAlertFen) {
+                        lastDangerAlertFen = fen
+                        if (currentPrefs.blunderVibrationEnabled) triggerSubtleAlertHaptic()
+                        playMicroAlert(3)
+                    }
 
                     val turnLabel = if (parsed.sideToMove == com.maiavision.chess.Color.WHITE) "W" else "B"
                     runOnUiThread {
@@ -1790,7 +1758,8 @@ class WebChessActivity : ComponentActivity() {
                             turnSource = turnSrc,
                             openingName = lastOpeningName ?: "Live Game",
                             lastBadge = activeMoveBadge,
-                            opponentRating = oppRating ?: hudState.opponentRating
+                            opponentRating = oppRating ?: hudState.opponentRating,
+                            boardInsights = insights
                         )
                         updateArrowCanvasVisibility()
                         pushCanvasState()
@@ -1825,8 +1794,6 @@ class WebChessActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        arrowMoveHandler.removeCallbacksAndMessages(arrowMoveCallbackToken)
-        arrowCanvas.onArrowTap = null
         engineCoordinator.close()
         webView.destroy()
         super.onDestroy()
@@ -2215,7 +2182,12 @@ private fun WebStudioHudOverlay(
     onDismissOnnxBanner: () -> Unit,
     onSelectNeonTheme: (StudioNeonTheme) -> Unit,
     onSaveDockOffset: (Float, Float) -> Unit,
-    onCheckAppUpdate: () -> Unit
+    onCheckAppUpdate: () -> Unit,
+    onToggleSoundAlerts: () -> Unit,
+    onTogglePassedPawns: () -> Unit,
+    onToggleDockedPanel: () -> Unit,
+    onOpenChangelog: () -> Unit,
+    onCloseChangelog: () -> Unit
 ) {
     var dockOffsetX by remember { mutableFloatStateOf(state.savedDockX) }
     var dockOffsetY by remember { mutableFloatStateOf(state.savedDockY) }
@@ -2466,17 +2438,30 @@ private fun WebStudioHudOverlay(
         // v17.3 Minimal Glassmorphism + Subtle Neon Studio Drawer
         var selectedTab by remember { mutableIntStateOf(0) }
         val theme = state.neonTheme
+        val isTabletWidth = LocalConfiguration.current.screenWidthDp >= 600
+        val isDockedPanel = state.dockedPanelMode && isTabletWidth
         AnimatedVisibility(
             visible = state.isPanelOpen,
             enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(tween(220)),
             exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(tween(180)),
             modifier = Modifier.align(Alignment.CenterEnd)
         ) {
-            val drawerShape = RoundedCornerShape(26.dp)
-            Box(
-                modifier = Modifier
+            val drawerShape = if (isDockedPanel) {
+                RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp, topEnd = 0.dp, bottomEnd = 0.dp)
+            } else {
+                RoundedCornerShape(26.dp)
+            }
+            val drawerBaseMod = if (isDockedPanel) {
+                Modifier
+                    .width(332.dp)
+                    .fillMaxHeight()
+            } else {
+                Modifier
                     .widthIn(min = 296.dp, max = 338.dp)
                     .padding(bottom = 64.dp)
+            }
+            Box(
+                modifier = drawerBaseMod
                     .clip(drawerShape)
                     .background(
                         Brush.verticalGradient(
@@ -2527,7 +2512,11 @@ private fun WebStudioHudOverlay(
                                 .size(34.dp)
                                 .clip(RoundedCornerShape(9.dp))
                         )
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { onOpenChangelog() }
+                        ) {
                             Text(
                                 text = "Maia Vision",
                                 color = ComposeColor.White,
@@ -2537,7 +2526,7 @@ private fun WebStudioHudOverlay(
                             val tc = if (state.detectedTimeControl.isNotEmpty()) " • ${state.detectedTimeControl}" else ""
                             val modeTag = if (state.isPuzzleMode) " • Deep" else ""
                             Text(
-                                text = "v18.3 • ${state.site} • ${state.turnLabel}$tc$modeTag",
+                                text = "v18.5 • ${state.site} • ${state.turnLabel}$tc$modeTag",
                                 color = theme.primary,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Medium,
@@ -2622,6 +2611,23 @@ private fun WebStudioHudOverlay(
                                                 )
                                             }
                                         }
+                                    }
+
+                                    LiveWdlBarCard(
+                                        wdl = state.wdlProbs,
+                                        theme = theme
+                                    )
+
+                                    MaterialAndKingSafetyCard(
+                                        insights = state.boardInsights,
+                                        theme = theme
+                                    )
+
+                                    if (state.humanEngineSplitNote != null) {
+                                        HumanEngineSplitBanner(
+                                            splitNote = state.humanEngineSplitNote,
+                                            theme = theme
+                                        )
                                     }
 
                                     if (state.openingBookStrip != null) {
@@ -3083,6 +3089,33 @@ private fun WebStudioHudOverlay(
                                         onTogglePref { it.copy(showEvalTags = !it.showEvalTags) }
                                     }
                                     NeonToggleCard(
+                                        title = "Passed Pawn Highlight",
+                                        subtitle = "Subtle glow & chevron on passed pawns",
+                                        icon = Icons.Rounded.Flag,
+                                        iconTint = ComposeColor(0xFF34D399),
+                                        checked = state.showPassedPawns,
+                                        theme = theme,
+                                        onToggle = onTogglePassedPawns
+                                    )
+                                    NeonToggleCard(
+                                        title = "Smart Sound & Haptic Alerts",
+                                        subtitle = "Subtle micro-tones on Blunder, Danger & Mate",
+                                        icon = Icons.Rounded.VolumeUp,
+                                        iconTint = ComposeColor(0xFFFBBF24),
+                                        checked = state.soundAlertsEnabled,
+                                        theme = theme,
+                                        onToggle = onToggleSoundAlerts
+                                    )
+                                    NeonToggleCard(
+                                        title = "Tablet Docked Side-Panel",
+                                        subtitle = "Dock Studio flush to right edge on wide screens",
+                                        icon = Icons.Rounded.ViewSidebar,
+                                        iconTint = ComposeColor(0xFF38BDF8),
+                                        checked = state.dockedPanelMode,
+                                        theme = theme,
+                                        onToggle = onToggleDockedPanel
+                                    )
+                                    NeonToggleCard(
                                         title = "Stealth Dot Mode",
                                         subtitle = "Minimal corner dots instead of arrows",
                                         icon = Icons.Rounded.NightsStay,
@@ -3179,15 +3212,17 @@ private fun WebStudioHudOverlay(
                         }
                     }
 
-                    // Creator Signature Footer
+                    // Creator Signature Footer (Tap for What's New)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onOpenChangelog() }
                             .padding(top = 4.dp, bottom = 2.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "Maia Vision v18.3 • Made by @Dormammuh",
+                            text = "Maia Vision v18.5 • Made by @Dormammuh • What's New",
                             color = ComposeColor(0xFF64748B),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Medium
@@ -3212,6 +3247,19 @@ private fun WebStudioHudOverlay(
                 onCopyPgn = onCopyPgn,
                 onJumpToPly = onJumpToPly,
                 onClose = onCloseReview
+            )
+        }
+
+        // In-App "What's New" Changelog Modal (v18.5)
+        AnimatedVisibility(
+            visible = state.isChangelogOpen,
+            enter = fadeIn(tween(220)),
+            exit = fadeOut(tween(180)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            ChangelogModal(
+                theme = state.neonTheme,
+                onClose = onCloseChangelog
             )
         }
     }
@@ -3369,20 +3417,17 @@ private class WebBoardArrowView(context: Context) : View(context) {
     private var boardAlertText: String? = null
     private var boardAlertKind: Int = 0
 
-    var onArrowTap: ((Move) -> Unit)? = null
-    private data class RenderedArrow(val move: Move, val path: Path)
-    private val renderedArrows = ArrayList<RenderedArrow>()
-    private val savedArrowPaths = ArrayList<Path>()
-    private val hitTestPath = Path()
-    private val hitRegion = Region()
-    private val hitClipRegion = Region()
-    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-    private var activeArrowMove: Move? = null
-    private var arrowDownX = 0f
-    private var arrowDownY = 0f
-
     private var animatedEvalRatio: Float = 0.5f
     private var evalAnimator: ValueAnimator? = null
+    private var lastKnownEvalCp: Int? = null
+    private var lastKnownEvalMate: Int? = null
+    private var passedPawns: List<PassedPawnInfo> = emptyList()
+    private val passedPawnFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val passedPawnBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val passedPawnChevronPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.create("sans-serif", Typeface.BOLD)
+    }
     private var dangerPulsePhase: Float = 1.0f
     private var dangerPulseAnimator: ValueAnimator? = null
     private var badgePopScale: Float = 1.0f
@@ -3559,73 +3604,12 @@ private class WebBoardArrowView(context: Context) : View(context) {
         }
     }
 
-    fun viewSquareCenter(sq: Square, flipped: Boolean): Pair<Float, Float>? {
-        if (boardRect.width() < 80 || boardRect.height() < 80) return null
-        val (row, col) = ChessBoard.squareToVisualRowCol(sq, flipped)
-        return (boardRect.left + (col + 0.5f) * (boardRect.width() / 8f)) to
-            (boardRect.top + (row + 0.5f) * (boardRect.height() / 8f))
-    }
-
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (onArrowTap == null || boardRect.width() < 80 || boardRect.height() < 80) return false
-        return when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                val hit = findArrowAt(event.x, event.y)
-                if (hit != null) {
-                    activeArrowMove = hit
-                    arrowDownX = event.x
-                    arrowDownY = event.y
-                    parent?.requestDisallowInterceptTouchEvent(true)
-                    true
-                } else {
-                    false
-                }
-            }
-            MotionEvent.ACTION_MOVE -> activeArrowMove != null
-            MotionEvent.ACTION_UP -> {
-                val downMove = activeArrowMove
-                val movedDistance = hypot(
-                    (event.x - arrowDownX).toDouble(),
-                    (event.y - arrowDownY).toDouble()
-                )
-                val isTap = downMove != null && movedDistance <= touchSlop &&
-                    findArrowAt(event.x, event.y) == downMove
-                activeArrowMove = null
-                parent?.requestDisallowInterceptTouchEvent(false)
-                if (isTap) onArrowTap?.invoke(downMove!!)
-                downMove != null
-            }
-            MotionEvent.ACTION_CANCEL -> {
-                val wasTracking = activeArrowMove != null
-                activeArrowMove = null
-                parent?.requestDisallowInterceptTouchEvent(false)
-                wasTracking
-            }
-            else -> activeArrowMove != null
-        }
-    }
-
-    private fun findArrowAt(x: Float, y: Float): Move? {
-        if (!boardRect.contains(x.toInt(), y.toInt())) return null
-        hitClipRegion.set(
-            boardRect.left - 24, boardRect.top - 24,
-            boardRect.right + 24, boardRect.bottom + 24
-        )
-        val pad = (resources.displayMetrics.density * 6f).coerceIn(5f, 12f)
-        val probes = arrayOf(
-            0f to 0f, pad to 0f, -pad to 0f, 0f to pad, 0f to -pad,
-            pad to pad, -pad to pad, pad to -pad, -pad to -pad
-        )
-        for (i in renderedArrows.indices.reversed()) {
-            val candidate = renderedArrows[i]
-            for ((dx, dy) in probes) {
-                hitTestPath.set(candidate.path)
-                hitTestPath.offset(dx, dy)
-                hitRegion.setPath(hitTestPath, hitClipRegion)
-                if (hitRegion.contains(x.toInt(), y.toInt())) return candidate.move
-            }
-        }
-        return null
+    fun resetEvalBar() {
+        evalAnimator?.cancel()
+        lastKnownEvalCp = null
+        lastKnownEvalMate = null
+        animatedEvalRatio = 0.5f
+        invalidate()
     }
 
     override fun onDetachedFromWindow() {
@@ -3653,7 +3637,8 @@ private class WebBoardArrowView(context: Context) : View(context) {
         alertText: String?,
         alertKind: Int,
         immediateThreat: ImmediateThreat? = null,
-        openingTrap: OpeningTrapAlert? = null
+        openingTrap: OpeningTrapAlert? = null,
+        passedPawns: List<PassedPawnInfo> = emptyList()
     ) {
         this.palette = palette
         analysis = res
@@ -3703,6 +3688,7 @@ private class WebBoardArrowView(context: Context) : View(context) {
         this.sideIsWhite = sideIsWhite
         boardAlertText = alertText
         boardAlertKind = alertKind
+        this.passedPawns = passedPawns
 
         if (p.showHangingPieces && danger.isNotEmpty()) {
             if (dangerPulseAnimator == null || dangerPulseAnimator?.isRunning != true) {
@@ -3724,17 +3710,21 @@ private class WebBoardArrowView(context: Context) : View(context) {
             dangerPulsePhase = 1.0f
         }
 
-        val targetRatio = computeWhiteEvalRatio(res.evalWhiteCp, res.evalWhiteMate)
-        if (abs(targetRatio - animatedEvalRatio) > 0.005f) {
-            evalAnimator?.cancel()
-            evalAnimator = ValueAnimator.ofFloat(animatedEvalRatio, targetRatio).apply {
-                duration = 260L
-                interpolator = DecelerateInterpolator()
-                addUpdateListener {
-                    animatedEvalRatio = it.animatedValue as Float
-                    invalidate()
+        if (res.evalWhiteCp != null || res.evalWhiteMate != null) {
+            lastKnownEvalCp = res.evalWhiteCp
+            lastKnownEvalMate = res.evalWhiteMate
+            val targetRatio = computeWhiteEvalRatio(lastKnownEvalCp, lastKnownEvalMate)
+            if (abs(targetRatio - animatedEvalRatio) > 0.004f) {
+                evalAnimator?.cancel()
+                evalAnimator = ValueAnimator.ofFloat(animatedEvalRatio, targetRatio).apply {
+                    duration = 280L
+                    interpolator = DecelerateInterpolator()
+                    addUpdateListener {
+                        animatedEvalRatio = it.animatedValue as Float
+                        invalidate()
+                    }
+                    start()
                 }
-                start()
             }
         }
         invalidate()
@@ -3742,7 +3732,6 @@ private class WebBoardArrowView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        renderedArrows.clear()
         if (boardRect.width() < 80 || boardRect.height() < 80) return
         placedTagRects.clear()
 
@@ -3751,6 +3740,7 @@ private class WebBoardArrowView(context: Context) : View(context) {
         val sqSize = minOf(sqW, sqH)
 
         if (prefs.showEvalBar) drawChessComLichessEvalBar(canvas, sqSize)
+        if (passedPawns.isNotEmpty()) drawPassedPawnHighlights(canvas, sqW, sqH)
         if (prefs.showHangingPieces && hangingPieces.isNotEmpty()) drawHangingHighlights(canvas, sqW, sqH)
         if (prefs.showHangingPieces && dangerPieces.isNotEmpty()) drawDangerSquarePulses(canvas, sqW, sqH)
         if (prefs.showThreatArrow && immediateThreat != null && !prefs.stealthDotMode) {
@@ -3949,7 +3939,8 @@ private class WebBoardArrowView(context: Context) : View(context) {
     }
 
     private fun drawChessComLichessEvalBar(canvas: Canvas, sqSize: Float) {
-        val barW = (sqSize * 0.28f).coerceIn(20f, 32f)
+        // v18.5: Wider Chess.com-style Eval Bar (28-44px), zero 50/50 flicker, 100% solid fill on forced mate
+        val barW = (sqSize * 0.38f).coerceIn(28f, 44f)
         val gap = 6f
         val barLeft = if (boardRect.left - barW - gap >= 4f) {
             boardRect.left - barW - gap
@@ -3959,19 +3950,26 @@ private class WebBoardArrowView(context: Context) : View(context) {
         val barTop = boardRect.top.toFloat()
         val barBottom = boardRect.bottom.toFloat()
         val barH = barBottom - barTop
-        val corner = 6f
+        val corner = 7f
 
         evalRect.set(barLeft, barTop, barLeft + barW, barBottom)
         canvas.drawRoundRect(evalRect, corner, corner, evalBlackPaint)
 
-        val whiteH = (barH * animatedEvalRatio).coerceIn(barW * 0.7f, barH - barW * 0.7f)
+        val mateVal = lastKnownEvalMate
+        val whiteH = if (mateVal != null) {
+            if (mateVal > 0) barH else 0f
+        } else {
+            (barH * animatedEvalRatio).coerceIn(barW * 0.52f, barH - barW * 0.52f)
+        }
         canvas.save()
         val clipPath = Path().apply { addRoundRect(evalRect, corner, corner, Path.Direction.CW) }
         canvas.clipPath(clipPath)
-        if (!isFlipped) {
-            canvas.drawRect(barLeft, barBottom - whiteH, barLeft + barW, barBottom, evalWhitePaint)
-        } else {
-            canvas.drawRect(barLeft, barTop, barLeft + barW, barTop + whiteH, evalWhitePaint)
+        if (whiteH > 0.5f) {
+            if (!isFlipped) {
+                canvas.drawRect(barLeft, barBottom - whiteH, barLeft + barW, barBottom, evalWhitePaint)
+            } else {
+                canvas.drawRect(barLeft, barTop, barLeft + barW, barTop + whiteH, evalWhitePaint)
+            }
         }
         val midY = barTop + barH * 0.5f
         canvas.drawLine(barLeft + 2f, midY, barLeft + barW - 2f, midY, evalTickPaint)
@@ -3980,20 +3978,48 @@ private class WebBoardArrowView(context: Context) : View(context) {
         canvas.drawRoundRect(evalRect, corner, corner, evalBorderPaint)
 
         val scoreLabel = formatBarEvalLabel()
-        evalTextPaint.textSize = (barW * 0.42f).coerceIn(9f, 13f)
-        val whiteBetter = animatedEvalRatio >= 0.5f
+        evalTextPaint.textSize = (barW * 0.36f).coerceIn(10f, 14.5f)
+        val whiteBetter = if (mateVal != null) mateVal > 0 else animatedEvalRatio >= 0.5f
         val textOnBottom = (whiteBetter && !isFlipped) || (!whiteBetter && isFlipped)
         evalTextPaint.color = if (whiteBetter) Color.parseColor("#262421") else Color.parseColor("#F8FAFC")
-        val textY = if (textOnBottom) barBottom - 8f else barTop + evalTextPaint.textSize + 6f
+        val textY = if (textOnBottom) barBottom - 9f else barTop + evalTextPaint.textSize + 7f
         canvas.drawText(scoreLabel, barLeft + barW / 2f, textY, evalTextPaint)
     }
 
     private fun formatBarEvalLabel(): String {
-        val mate = analysis.evalWhiteMate
-        if (mate != null) return "♔M${abs(mate)}"
-        val cp = analysis.evalWhiteCp ?: return "0.0"
+        val mate = lastKnownEvalMate
+        if (mate != null) return "M${abs(mate)}"
+        val cp = lastKnownEvalCp ?: return "0.0"
         val p = abs(cp) / 100.0
         return if (p >= 10.0) String.format("%.0f", p) else String.format("%.1f", p)
+    }
+
+    private fun drawPassedPawnHighlights(canvas: Canvas, sqW: Float, sqH: Float) {
+        val sqSize = minOf(sqW, sqH)
+        passedPawnBorderPaint.strokeWidth = (sqSize * 0.045f).coerceIn(2f, 4f)
+        passedPawnChevronPaint.textSize = (sqSize * 0.22f).coerceIn(10f, 16f)
+        for (pp in passedPawns) {
+            val (row, col) = ChessBoard.squareToVisualRowCol(pp.square, isFlipped)
+            val left = boardRect.left + col * sqW
+            val top = boardRect.top + row * sqH
+            val accent = if (pp.isWhite) Color.parseColor("#34D399") else Color.parseColor("#38BDF8")
+            passedPawnFillPaint.color = Color.argb(38, Color.red(accent), Color.green(accent), Color.blue(accent))
+            passedPawnBorderPaint.color = Color.argb(175, Color.red(accent), Color.green(accent), Color.blue(accent))
+            val pad = sqSize * 0.08f
+            squareRect.set(left + pad, top + pad, left + sqW - pad, top + sqH - pad)
+            canvas.drawRoundRect(squareRect, sqSize * 0.16f, sqSize * 0.16f, passedPawnFillPaint)
+            canvas.drawRoundRect(squareRect, sqSize * 0.16f, sqSize * 0.16f, passedPawnBorderPaint)
+
+            // Crisp promotion-direction chevron in top-right corner
+            val movingUp = (pp.isWhite && !isFlipped) || (!pp.isWhite && isFlipped)
+            passedPawnChevronPaint.color = accent
+            canvas.drawText(
+                if (movingUp) "▲" else "▼",
+                left + sqW * 0.80f,
+                top + sqH * 0.28f,
+                passedPawnChevronPaint
+            )
+        }
     }
 
     private fun drawHangingHighlights(canvas: Canvas, sqW: Float, sqH: Float) {
@@ -4476,16 +4502,6 @@ private class WebBoardArrowView(context: Context) : View(context) {
         unifiedArrowRimPaint.color = Color.argb((alpha * 0.34f).toInt(), 255, 255, 255)
         unifiedArrowRimPaint.strokeWidth = 1.4f
         canvas.drawPath(arrowPath, unifiedArrowRimPaint)
-
-        // Keep the exact drawn polygon (in draw order) for precise arrow hit-testing.
-        val poolIndex = renderedArrows.size
-        val savedPath = if (poolIndex < savedArrowPaths.size) {
-            savedArrowPaths[poolIndex]
-        } else {
-            Path().also { savedArrowPaths.add(it) }
-        }
-        savedPath.set(arrowPath)
-        renderedArrows.add(RenderedArrow(move, savedPath))
     }
 
     private fun drawStyledPath(canvas: Canvas, path: Path, shaftW: Float, mainColor: Int, glowColor: Int) {
@@ -4613,7 +4629,7 @@ private class WebBoardArrowView(context: Context) : View(context) {
     }
 
     private fun computeWhiteEvalRatio(cp: Int?, mate: Int?): Float {
-        if (mate != null) return if (mate > 0) 0.96f else 0.04f
+        if (mate != null) return if (mate > 0) 1.0f else 0.0f
         if (cp == null) return 0.5f
         val win = 0.5 + 0.5 * (2.0 / (1.0 + exp(-0.00368208 * cp)) - 1.0)
         return win.toFloat().coerceIn(0.04f, 0.96f)
