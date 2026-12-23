@@ -122,7 +122,7 @@ class EngineCoordinator(
 
     private fun buildCacheKey(fen: String, prefs: OverlayPreferences): String {
         val boardPart = fen.split(' ').take(4).joinToString(" ")
-        return "$boardPart|${activeModelSlot?.key}|${prefs.maiaElo1}|${prefs.maiaElo2}|" +
+        return "$boardPart|${activeModelSlot?.slotKey}|${prefs.maiaElo1}|${prefs.maiaElo2}|" +
             "${prefs.stockfishDepth}|${prefs.speedPreset.name}|${prefs.engineMode.name}|" +
             "${prefs.showStockfish}|${prefs.blunderShieldEnabled}|${prefs.maiaHumanLookahead}"
     }
