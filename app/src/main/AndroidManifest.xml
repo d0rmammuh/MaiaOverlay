@@ -15,11 +15,11 @@
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.MaiaOverlay"
+        android:theme="@style/Theme.MaiaVision"
         tools:targetApi="35">
 
         <meta-data
-            android:name="com.maiaoverlay.AUTHOR"
+            android:name="com.maiavision.AUTHOR"
             android:value="@string/app_author" />
 
         <!-- Zero-Click Direct Launch into WebChessActivity -->
@@ -28,7 +28,7 @@
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="true"
             android:launchMode="singleTop"
-            android:theme="@style/Theme.MaiaOverlay">
+            android:theme="@style/Theme.MaiaVision">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -40,6 +40,6 @@
             android:name=".MainActivity"
             android:exported="false"
             android:launchMode="singleTop"
-            android:theme="@style/Theme.MaiaOverlay" />
+            android:theme="@style/Theme.MaiaVision" />
     </application>
 </manifest>

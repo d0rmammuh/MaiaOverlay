@@ -5,18 +5,18 @@ plugins {
 }
 
 android {
-    namespace = "com.maiaoverlay"
+    namespace = "com.maiavision"
     compileSdk = 35
 
     val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
 
     defaultConfig {
-        applicationId = "com.maiaoverlay"
+        applicationId = "com.maiavision"
         minSdk = 26
         targetSdk = 35
         // Auto-increments on every GitHub Actions build for smooth in-place APK updates
-        versionCode = 1600 + ciRunNumber
-        versionName = "17.4.0 • Made by @Dormammuh"
+        versionCode = 1800 + ciRunNumber
+        versionName = "18.0.0 • Made by @Dormammuh"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
