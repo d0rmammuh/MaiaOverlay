@@ -247,7 +247,7 @@ class Maia3Engine : AutoCloseable {
                 cumulativeInferenceMs += elapsedMs
                 lastInferenceMs = elapsedMs
                 lastTopMove = top1.move.toUci()
-                lastTopProbPct = (top1.probability * 100f).toInt().coerceIn(1, 99)
+                lastTopProbPct = ((top1.probability ?: 0f) * 100f).toInt().coerceIn(1, 99)
                 lastEloUsed = elo1.coerceIn(600, 2600)
                 lastError = null
             }

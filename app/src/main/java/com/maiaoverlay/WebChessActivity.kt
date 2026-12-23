@@ -157,10 +157,15 @@ import com.maiaoverlay.chess.GameReviewTracker
 import com.maiaoverlay.chess.Move
 import com.maiaoverlay.chess.MoveClassification
 import com.maiaoverlay.chess.MoveGenerator
+import com.maiaoverlay.chess.HangingPieceInfo
+import com.maiaoverlay.chess.ImmediateThreat
 import com.maiaoverlay.chess.OpeningBook
+import com.maiaoverlay.chess.OpeningTrapAlert
+import com.maiaoverlay.chess.OpeningTrapBook
 import com.maiaoverlay.chess.PieceType
 import com.maiaoverlay.chess.Square
 import com.maiaoverlay.chess.TacticalMotif
+import com.maiaoverlay.chess.TacticalMotifType
 import com.maiaoverlay.chess.TacticalScanner
 import com.maiaoverlay.data.OverlayPreferences
 import com.maiaoverlay.data.PreferencesRepository
@@ -408,8 +413,10 @@ class WebChessActivity : ComponentActivity() {
     private var pendingBadgeEval: Boolean = false
     private var prevEvalWhiteCp: Int? = null
     private var activeMoveBadge: LiveMoveBadge? = null
-    private var hangingSquares: Set<Int> = emptySet()
-    private var dangerSquares: Set<Int> = emptySet()
+    private var hangingPieces: List<HangingPieceInfo> = emptyList()
+    private var dangerPieces: List<HangingPieceInfo> = emptyList()
+    private var immediateThreat: ImmediateThreat? = null
+    private var activeOpeningTrap: OpeningTrapAlert? = null
     private var tacticalMotifs: List<TacticalMotif> = emptyList()
 
     private val historyBuffer = ArrayDeque<ChessBoard>()
@@ -909,21 +916,31 @@ class WebChessActivity : ComponentActivity() {
     }
 
     private fun pushCanvasState() {
-        // Combine attacked-piece danger squares with engine threat capture target
-        val combinedDanger = buildSet {
-            addAll(dangerSquares)
-            val threat = lastAnalysis.threatMove
-            val board = lastBoard
-            if (threat != null && board != null) {
-                val victim = board.pieceAtIndex(threat.to.index)
+        // Smart Auto-Threat: prefer real Null-Move immediate threat; fall back to Stockfish threat only if it captures our piece
+        val board = lastBoard
+        val effectiveThreat: ImmediateThreat? = immediateThreat ?: run {
+            val sfThreat = lastAnalysis.threatMove
+            if (sfThreat != null && board != null) {
+                val victim = board.pieceAtIndex(sfThreat.to.index)
                 if (victim != null && victim.color == board.sideToMove) {
-                    add(threat.to.index)
-                }
-            }
+                    val see = TacticalScanner.computeStaticExchangeGain(board, sfThreat.to, board.sideToMove.opposite())
+                    if (see >= 2) ImmediateThreat(sfThreat, see, isMateThreat = false) else null
+                } else null
+            } else null
         }
-        // On-board alert banner (Mate > Opp Blunder > Human Trap)
+
+        val combinedDanger = if (effectiveThreat != null && dangerPieces.none { it.squareIdx == effectiveThreat.move.to.index }) {
+            dangerPieces + HangingPieceInfo(effectiveThreat.move.to.index, effectiveThreat.gainPawns.coerceAtMost(9), true)
+        } else {
+            dangerPieces
+        }
+
+        val trap = activeOpeningTrap
+        // On-board alert banner priority: Forced Mate > Opening Trap > Opp Blunder > Human Trap
         val (alertText, alertKind) = when {
             hudState.mateBanner != null -> hudState.mateBanner to 1
+            trap != null && trap.isDefense -> "⚠ ${trap.name}: ${trap.hint}" to 4
+            trap != null && !trap.isDefense -> "🎯 ${trap.name}: ${trap.hint}" to 5
             hudState.opponentBlunderBanner != null -> hudState.opponentBlunderBanner to 2
             hudState.safetyGuardNote != null && hudState.safetyGuardNote!!.startsWith("⚠") -> hudState.safetyGuardNote to 3
             else -> null to 0
@@ -934,13 +951,15 @@ class WebChessActivity : ComponentActivity() {
             pureStockfishMode = hudState.pureStockfishMode,
             multiPv = hudState.showMultiPv,
             moveBadge = if (hudState.showMoveBadges) activeMoveBadge else null,
-            hanging = hangingSquares,
+            hanging = hangingPieces,
             danger = combinedDanger,
             motifs = if (hudState.showTactics) tacticalMotifs else emptyList(),
             sideIsWhite = lastBoard?.sideToMove != com.maiaoverlay.chess.Color.BLACK,
             palette = arrowPalette,
             alertText = alertText,
-            alertKind = alertKind
+            alertKind = alertKind,
+            immediateThreat = effectiveThreat,
+            openingTrap = trap
         )
     }
 
@@ -950,8 +969,10 @@ class WebChessActivity : ComponentActivity() {
         activeMoveBadge = null
         prevEvalWhiteCp = null
         pendingBadgeEval = false
-        hangingSquares = emptySet()
-        dangerSquares = emptySet()
+        hangingPieces = emptyList()
+        dangerPieces = emptyList()
+        immediateThreat = null
+        activeOpeningTrap = null
         tacticalMotifs = emptyList()
         historyBuffer.clear()
         gameReview.reset()
@@ -972,8 +993,10 @@ class WebChessActivity : ComponentActivity() {
         activeMoveBadge = null
         prevEvalWhiteCp = null
         pendingBadgeEval = false
-        hangingSquares = emptySet()
-        dangerSquares = emptySet()
+        hangingPieces = emptyList()
+        dangerPieces = emptyList()
+        immediateThreat = null
+        activeOpeningTrap = null
         tacticalMotifs = emptyList()
         historyBuffer.clear()
         gameReview.reset()
@@ -1008,8 +1031,10 @@ class WebChessActivity : ComponentActivity() {
         val base = lastBoard ?: return
         val effective = next?.let { base.withSideToMove(it) } ?: base
         lastBoard = effective
-        hangingSquares = TacticalScanner.findHangingOpponentSquares(effective)
-        dangerSquares = TacticalScanner.findDangerFriendlySquares(effective)
+        hangingPieces = TacticalScanner.findHangingOpponentPieces(effective)
+        dangerPieces = TacticalScanner.findDangerFriendlyPieces(effective)
+        immediateThreat = TacticalScanner.findImmediateOpponentThreat(effective)
+        activeOpeningTrap = OpeningTrapBook.detect(effective, gameReview.summary().moveCount)
         tacticalMotifs = TacticalScanner.findTacticalMotifs(effective)
         updateArrowCanvasVisibility()
         pushCanvasState()
@@ -1551,8 +1576,10 @@ class WebChessActivity : ComponentActivity() {
                     }
                     lastFen = fen
                     lastBoard = parsed
-                    hangingSquares = TacticalScanner.findHangingOpponentSquares(parsed)
-                    dangerSquares = TacticalScanner.findDangerFriendlySquares(parsed)
+                    hangingPieces = TacticalScanner.findHangingOpponentPieces(parsed)
+                    dangerPieces = TacticalScanner.findDangerFriendlyPieces(parsed)
+                    immediateThreat = TacticalScanner.findImmediateOpponentThreat(parsed)
+                    activeOpeningTrap = OpeningTrapBook.detect(parsed, gameReview.summary().moveCount)
                     tacticalMotifs = TacticalScanner.findTacticalMotifs(parsed)
                     historyBuffer.addLast(parsed)
                     while (historyBuffer.size > 16) historyBuffer.removeFirst()
@@ -2218,7 +2245,7 @@ private fun WebStudioHudOverlay(
                             val tc = if (state.detectedTimeControl.isNotEmpty()) " • ${state.detectedTimeControl}" else ""
                             val modeTag = if (state.isPuzzleMode) " • Deep" else ""
                             Text(
-                                text = "v17.3 • ${state.site} • ${state.turnLabel}$tc$modeTag",
+                                text = "v17.4 • ${state.site} • ${state.turnLabel}$tc$modeTag",
                                 color = theme.primary,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Medium,
@@ -2865,7 +2892,7 @@ private fun WebStudioHudOverlay(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "MaiaOverlay v17.3 • Made by @Dormammuh",
+                            text = "MaiaOverlay v17.4 • Made by @Dormammuh",
                             color = ComposeColor(0xFF64748B),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Medium
@@ -3480,8 +3507,10 @@ private class WebBoardArrowView(context: Context) : View(context) {
     private var pureStockfishMode: Boolean = false
     private var showMultiPv = true
     private var liveBadge: LiveMoveBadge? = null
-    private var hangingSquares: Set<Int> = emptySet()
-    private var dangerSquares: Set<Int> = emptySet()
+    private var hangingPieces: List<HangingPieceInfo> = emptyList()
+    private var dangerPieces: List<HangingPieceInfo> = emptyList()
+    private var immediateThreat: ImmediateThreat? = null
+    private var activeOpeningTrap: OpeningTrapAlert? = null
     private var tacticalMotifs: List<TacticalMotif> = emptyList()
     private var sideIsWhite: Boolean = true
     private var palette: ArrowColorPalette = ArrowColorPalette()
@@ -3591,7 +3620,28 @@ private class WebBoardArrowView(context: Context) : View(context) {
     private val dangerBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 6f
+        strokeCap = Paint.Cap.ROUND
         color = Color.parseColor("#EF4444")
+    }
+    private val pinLaserPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        pathEffect = DashPathEffect(floatArrayOf(10f, 8f), 0f)
+    }
+    private val threatGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val threatDashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        pathEffect = DashPathEffect(floatArrayOf(18f, 12f), 0f)
+    }
+    private val threatCrosshairPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
     }
     private val alertBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val alertBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -3662,13 +3712,15 @@ private class WebBoardArrowView(context: Context) : View(context) {
         pureStockfishMode: Boolean,
         multiPv: Boolean,
         moveBadge: LiveMoveBadge?,
-        hanging: Set<Int>,
-        danger: Set<Int>,
+        hanging: List<HangingPieceInfo>,
+        danger: List<HangingPieceInfo>,
         motifs: List<TacticalMotif>,
         sideIsWhite: Boolean,
         palette: ArrowColorPalette,
         alertText: String?,
-        alertKind: Int
+        alertKind: Int,
+        immediateThreat: ImmediateThreat? = null,
+        openingTrap: OpeningTrapAlert? = null
     ) {
         this.palette = palette
         analysis = res
@@ -3710,8 +3762,10 @@ private class WebBoardArrowView(context: Context) : View(context) {
                 badgeRippleProgress = 1f
             }
         }
-        hangingSquares = hanging
-        dangerSquares = danger
+        hangingPieces = hanging
+        dangerPieces = danger
+        this.immediateThreat = immediateThreat
+        this.activeOpeningTrap = openingTrap
         tacticalMotifs = motifs
         this.sideIsWhite = sideIsWhite
         boardAlertText = alertText
@@ -3763,10 +3817,13 @@ private class WebBoardArrowView(context: Context) : View(context) {
         val sqSize = minOf(sqW, sqH)
 
         if (prefs.showEvalBar) drawChessComLichessEvalBar(canvas, sqSize)
-        if (prefs.showHangingPieces && hangingSquares.isNotEmpty()) drawHangingHighlights(canvas, sqW, sqH)
-        if (prefs.showHangingPieces && dangerSquares.isNotEmpty()) drawDangerSquarePulses(canvas, sqW, sqH)
-        if (prefs.showThreatArrow && analysis.threatMove != null && !prefs.stealthDotMode) {
-            drawThreatArrow(canvas, analysis.threatMove!!, sqSize)
+        if (prefs.showHangingPieces && hangingPieces.isNotEmpty()) drawHangingHighlights(canvas, sqW, sqH)
+        if (prefs.showHangingPieces && dangerPieces.isNotEmpty()) drawDangerSquarePulses(canvas, sqW, sqH)
+        if (prefs.showThreatArrow && immediateThreat != null && !prefs.stealthDotMode) {
+            drawThreatArrow(canvas, immediateThreat!!, sqSize)
+        }
+        if (activeOpeningTrap != null && !prefs.stealthDotMode) {
+            drawOpeningTrapGuide(canvas, activeOpeningTrap!!, sqSize)
         }
 
         if (!pureStockfishMode && analysis.maiaTopMoves.isNotEmpty()) {
@@ -3870,6 +3927,13 @@ private class WebBoardArrowView(context: Context) : View(context) {
     }
 
     private fun drawTacticalMotifBadge(canvas: Canvas, motif: TacticalMotif, sqW: Float, sqH: Float) {
+        if (motif.type == TacticalMotifType.PIN && motif.pinnerSquare != null && motif.anchorSquare != null) {
+            val (px, py) = squareCenter(motif.pinnerSquare)
+            val (ax, ay) = squareCenter(motif.anchorSquare)
+            pinLaserPaint.color = Color.argb(175, 245, 158, 11)
+            pinLaserPaint.strokeWidth = (minOf(sqW, sqH) * 0.055f).coerceIn(3f, 6f)
+            canvas.drawLine(px, py, ax, ay, pinLaserPaint)
+        }
         val (row, col) = ChessBoard.squareToVisualRowCol(motif.square, isFlipped)
         val sqLeft = boardRect.left + col * sqW
         val sqTop = boardRect.top + row * sqH
@@ -3999,58 +4063,101 @@ private class WebBoardArrowView(context: Context) : View(context) {
     }
 
     private fun drawHangingHighlights(canvas: Canvas, sqW: Float, sqH: Float) {
-        val pad = 4f
-        for (sqIdx in hangingSquares) {
-            val (row, col) = ChessBoard.squareToVisualRowCol(Square(sqIdx), isFlipped)
-            val l = boardRect.left + col * sqW + pad
-            val t = boardRect.top + row * sqH + pad
-            squareRect.set(l, t, l + sqW - pad * 2f, t + sqH - pad * 2f)
-            canvas.drawRoundRect(squareRect, 10f, 10f, hangingFillPaint)
-            canvas.drawRoundRect(squareRect, 10f, 10f, hangingBorderPaint)
+        val sqSize = minOf(sqW, sqH)
+        hangingBorderPaint.color = Color.argb(230, 245, 158, 11)
+        hangingBorderPaint.strokeWidth = (sqSize * 0.065f).coerceIn(3.5f, 7f)
+        hangingFillPaint.color = Color.argb(38, 245, 158, 11)
+        for (item in hangingPieces) {
+            val (row, col) = ChessBoard.squareToVisualRowCol(Square(item.squareIdx), isFlipped)
+            val cx = boardRect.left + (col + 0.5f) * sqW
+            val cy = boardRect.top + (row + 0.5f) * sqH
+            val radius = sqSize * 0.43f
+            canvas.drawCircle(cx, cy, radius, hangingFillPaint)
+            canvas.drawCircle(cx, cy, radius, hangingBorderPaint)
+
+            // Material gain pill (+3, +5, +9) at top-left of free opponent piece
+            val gainLabel = "+${item.netGainPawns}"
+            val badgeR = (sqSize * 0.165f).coerceIn(9f, 16f)
+            val bx = boardRect.left + col * sqW + badgeR * 0.95f
+            val by = boardRect.top + row * sqH + badgeR * 0.95f
+            moveBadgeFillPaint.color = Color.parseColor("#D97706")
+            canvas.drawCircle(bx, by, badgeR, moveBadgeFillPaint)
+            canvas.drawCircle(bx, by, badgeR, moveBadgeRingPaint)
+            moveBadgeSymbolPaint.textSize = badgeR * 1.05f
+            canvas.drawText(gainLabel, bx, by + moveBadgeSymbolPaint.textSize * 0.35f, moveBadgeSymbolPaint)
         }
     }
 
     private fun drawDangerSquarePulses(canvas: Canvas, sqW: Float, sqH: Float) {
-        val pad = 3.5f
-        dangerFillPaint.alpha = (42 + 48 * dangerPulsePhase).toInt().coerceIn(30, 100)
-        dangerBorderPaint.alpha = (135 + 120 * dangerPulsePhase).toInt().coerceIn(120, 255)
-        dangerBorderPaint.strokeWidth = (sqW * 0.068f).coerceIn(4f, 8f)
-        for (sqIdx in dangerSquares) {
-            val (row, col) = ChessBoard.squareToVisualRowCol(Square(sqIdx), isFlipped)
+        val sqSize = minOf(sqW, sqH)
+        val pad = (sqSize * 0.06f).coerceIn(3.5f, 7f)
+        val arm = sqSize * 0.25f
+        dangerFillPaint.alpha = (30 + 38 * dangerPulsePhase).toInt().coerceIn(22, 75)
+        dangerBorderPaint.alpha = (165 + 90 * dangerPulsePhase).toInt().coerceIn(150, 255)
+        dangerBorderPaint.strokeWidth = (sqSize * 0.075f).coerceIn(4.5f, 8.5f)
+        for (item in dangerPieces) {
+            val (row, col) = ChessBoard.squareToVisualRowCol(Square(item.squareIdx), isFlipped)
             val l = boardRect.left + col * sqW + pad
             val t = boardRect.top + row * sqH + pad
-            squareRect.set(l, t, l + sqW - pad * 2f, t + sqH - pad * 2f)
+            val r = boardRect.left + (col + 1) * sqW - pad
+            val b = boardRect.top + (row + 1) * sqH - pad
+            squareRect.set(l, t, r, b)
             canvas.drawRoundRect(squareRect, 10f, 10f, dangerFillPaint)
-            canvas.drawRoundRect(squareRect, 10f, 10f, dangerBorderPaint)
+
+            // Crisp pulsing crimson corner brackets so the endangered piece stays 100% visible
+            canvas.drawLine(l, t, l + arm, t, dangerBorderPaint)
+            canvas.drawLine(l, t, l, t + arm, dangerBorderPaint)
+            canvas.drawLine(r, t, r - arm, t, dangerBorderPaint)
+            canvas.drawLine(r, t, r, t + arm, dangerBorderPaint)
+            canvas.drawLine(l, b, l + arm, b, dangerBorderPaint)
+            canvas.drawLine(l, b, l, b - arm, dangerBorderPaint)
+            canvas.drawLine(r, b, r - arm, b, dangerBorderPaint)
+            canvas.drawLine(r, b, r, b - arm, dangerBorderPaint)
+
+            val badgeR = (sqSize * 0.145f).coerceIn(8f, 14f)
+            val bx = l + badgeR * 0.72f
+            val by = t + badgeR * 0.72f
+            moveBadgeFillPaint.color = Color.parseColor("#DC2626")
+            canvas.drawCircle(bx, by, badgeR, moveBadgeFillPaint)
+            moveBadgeSymbolPaint.textSize = badgeR * 1.15f
+            canvas.drawText("!", bx, by + moveBadgeSymbolPaint.textSize * 0.36f, moveBadgeSymbolPaint)
         }
     }
 
     private fun drawBoardAlertPill(canvas: Canvas, text: String, kind: Int, sqSize: Float) {
-        alertTextPaint.textSize = (sqSize * 0.22f).coerceIn(16f, 28f)
-        val maxW = boardRect.width() * 0.88f
+        alertTextPaint.textSize = (sqSize * 0.21f).coerceIn(15f, 26f)
+        val maxW = boardRect.width() * 0.90f
         var display = text
-        while (alertTextPaint.measureText(display) > maxW - sqSize * 0.5f && display.length > 14) {
+        while (alertTextPaint.measureText(display) > maxW - sqSize * 0.45f && display.length > 14) {
             display = display.dropLast(2) + "…"
         }
         val tw = alertTextPaint.measureText(display)
-        val padH = (sqSize * 0.24f).coerceIn(14f, 26f)
-        val padV = (sqSize * 0.11f).coerceIn(7f, 13f)
+        val padH = (sqSize * 0.22f).coerceIn(13f, 24f)
+        val padV = (sqSize * 0.105f).coerceIn(7f, 12f)
         val pillW = (tw + padH * 2f).coerceAtMost(maxW)
         val pillH = alertTextPaint.textSize + padV * 2f
         val cx = boardRect.left + boardRect.width() / 2f
-        val top = boardRect.top + (sqSize * 0.14f).coerceIn(8f, 18f)
+        val top = boardRect.top + (sqSize * 0.13f).coerceIn(8f, 17f)
         val rect = RectF(cx - pillW / 2f, top, cx + pillW / 2f, top + pillH)
         val shadowRect = RectF(rect.left, rect.top + 4f, rect.right, rect.bottom + 4f)
         val radius = pillH / 2f
 
         when (kind) {
             1 -> { // Forced Mate
-                alertBgPaint.color = Color.argb(238, 154, 52, 18)
+                alertBgPaint.color = Color.argb(240, 154, 52, 18)
                 alertBorderPaint.color = Color.parseColor("#FB923C")
             }
             2 -> { // Opponent Blunder
                 alertBgPaint.color = Color.argb(240, 185, 28, 28)
                 alertBorderPaint.color = Color.parseColor("#FACC15")
+            }
+            4 -> { // Opening Trap Defense Warning
+                alertBgPaint.color = Color.argb(242, 127, 29, 29)
+                alertBorderPaint.color = Color.parseColor("#F87171")
+            }
+            5 -> { // Opening Trap Attack Opportunity
+                alertBgPaint.color = Color.argb(242, 6, 78, 59)
+                alertBorderPaint.color = Color.parseColor("#34D399")
             }
             else -> { // Human Trap
                 alertBgPaint.color = Color.argb(240, 153, 27, 27)
@@ -4064,28 +4171,145 @@ private class WebBoardArrowView(context: Context) : View(context) {
         canvas.drawText(display, cx, textY, alertTextPaint)
     }
 
-    private fun drawThreatArrow(canvas: Canvas, move: Move, sqSize: Float) {
+    /**
+     * Distinct Opponent Threat Arrow (v17.4):
+     * Dashed/segmented neon crimson shaft (straight or 90-deg L-shaped Knight),
+     * double-chevron warning head (»), and target crosshair (⌖) on the threatened square.
+     */
+    private fun drawThreatArrow(canvas: Canvas, threat: ImmediateThreat, sqSize: Float) {
+        val move = threat.move
         val (sx, sy) = squareCenter(move.from)
         val (ex, ey) = squareCenter(move.to)
-        val angle = atan2((ey - sy).toDouble(), (ex - sx).toDouble())
-        val cosA = cos(angle).toFloat()
-        val sinA = sin(angle).toFloat()
+        val df = abs(move.to.file - move.from.file)
+        val dr = abs(move.to.rank - move.from.rank)
+        val isKnight = (df == 1 && dr == 2) || (df == 2 && dr == 1)
 
-        val headLen = (sqSize * 0.28f).coerceIn(13f, 34f)
-        val headHalfW = (sqSize * 0.15f).coerceIn(7f, 20f)
-        val alpha = (prefs.arrowOpacity * 175).toInt().coerceIn(50, 190)
-        val red = Color.argb(alpha, 248, 113, 113)
+        val baseColor = Color.parseColor(palette.threatHex)
+        val r = Color.red(baseColor)
+        val g = Color.green(baseColor)
+        val b = Color.blue(baseColor)
+        val mainAlpha = (prefs.arrowOpacity * 225).toInt().coerceIn(110, 240)
+        val glowAlpha = (mainAlpha * 0.32f).toInt().coerceIn(35, 95)
 
-        threatPaint.color = red
-        threatPaint.strokeWidth = (sqSize * 0.08f).coerceIn(4f, 12f)
-        canvas.drawLine(
-            sx + cosA * sqSize * 0.16f,
-            sy + sinA * sqSize * 0.16f,
-            ex - cosA * headLen * 0.75f,
-            ey - sinA * headLen * 0.75f,
-            threatPaint
+        val shaftW = (sqSize * 0.115f).coerceIn(5.5f, 13f)
+        threatGlowPaint.color = Color.argb(glowAlpha, r, g, b)
+        threatGlowPaint.strokeWidth = shaftW * 2.15f
+        threatDashPaint.color = Color.argb(mainAlpha, r, g, b)
+        threatDashPaint.strokeWidth = shaftW
+
+        val headLen = (sqSize * 0.25f).coerceIn(13f, 30f)
+        val headHalfW = (sqSize * 0.17f).coerceIn(8f, 21f)
+        val tipPullBack = sqSize * 0.18f
+
+        val finalCos: Float
+        val finalSin: Float
+        val tipX: Float
+        val tipY: Float
+
+        arrowPath.reset()
+        if (isKnight) {
+            val elbowX: Float
+            val elbowY: Float
+            if (dr > df) {
+                elbowX = sx; elbowY = ey
+            } else {
+                elbowX = ex; elbowY = sy
+            }
+            val startAngle = atan2((elbowY - sy).toDouble(), (elbowX - sx).toDouble())
+            val endAngle = atan2((ey - elbowY).toDouble(), (ex - elbowX).toDouble())
+            finalCos = cos(endAngle).toFloat()
+            finalSin = sin(endAngle).toFloat()
+            tipX = ex - finalCos * tipPullBack
+            tipY = ey - finalSin * tipPullBack
+
+            arrowPath.moveTo(sx + cos(startAngle).toFloat() * sqSize * 0.22f, sy + sin(startAngle).toFloat() * sqSize * 0.22f)
+            arrowPath.lineTo(elbowX, elbowY)
+            arrowPath.lineTo(tipX - finalCos * headLen * 0.55f, tipY - finalSin * headLen * 0.55f)
+        } else {
+            val angle = atan2((ey - sy).toDouble(), (ex - sx).toDouble())
+            finalCos = cos(angle).toFloat()
+            finalSin = sin(angle).toFloat()
+            tipX = ex - finalCos * tipPullBack
+            tipY = ey - finalSin * tipPullBack
+
+            arrowPath.moveTo(sx + finalCos * sqSize * 0.22f, sy + finalSin * sqSize * 0.22f)
+            arrowPath.lineTo(tipX - finalCos * headLen * 0.55f, tipY - finalSin * headLen * 0.55f)
+        }
+
+        // Dashed crimson shaft + subtle outer warning glow
+        canvas.drawPath(arrowPath, threatGlowPaint)
+        canvas.drawPath(arrowPath, threatDashPaint)
+
+        // Double-chevron warning head (») so it never looks like a normal move arrow
+        val chevColor = Color.argb(mainAlpha, r, g, b)
+        drawChevronHead(canvas, tipX, tipY, finalCos, finalSin, headLen, headHalfW, chevColor, withShadow = false)
+        drawChevronHead(
+            canvas,
+            tipX - finalCos * (headLen * 0.58f),
+            tipY - finalSin * (headLen * 0.58f),
+            finalCos,
+            finalSin,
+            headLen * 0.82f,
+            headHalfW * 0.82f,
+            Color.argb((mainAlpha * 0.80f).toInt(), r, g, b),
+            withShadow = false
         )
-        drawChevronHead(canvas, ex, ey, cosA, sinA, headLen, headHalfW, red, withShadow = false)
+
+        // Target crosshair (⌖) on the threatened square
+        val ringR = sqSize * 0.22f
+        val tick = sqSize * 0.10f
+        threatCrosshairPaint.color = Color.argb(mainAlpha, r, g, b)
+        threatCrosshairPaint.strokeWidth = (sqSize * 0.048f).coerceIn(2.5f, 5f)
+        canvas.drawCircle(ex, ey, ringR, threatCrosshairPaint)
+        canvas.drawLine(ex - ringR - tick, ey, ex - ringR * 0.55f, ey, threatCrosshairPaint)
+        canvas.drawLine(ex + ringR * 0.55f, ey, ex + ringR + tick, ey, threatCrosshairPaint)
+        canvas.drawLine(ex, ey - ringR - tick, ex, ey - ringR * 0.55f, threatCrosshairPaint)
+        canvas.drawLine(ex, ey + ringR * 0.55f, ex, ey + ringR + tick, threatCrosshairPaint)
+
+        // Compact threat tag (M1! or -3)
+        if (prefs.showEvalTags) {
+            val tag = if (threat.isMateThreat) "⚠ M1!" else "⚠ -${threat.gainPawns}"
+            drawSingleTagPill(canvas, ex, ey - sqSize * 0.36f, sqSize, tag, baseColor, false, isDangerFill = true)
+        }
+    }
+
+    private fun drawOpeningTrapGuide(canvas: Canvas, trap: OpeningTrapAlert, sqSize: Float) {
+        // 1. Highlight blunder move to avoid (if any) with crimson ✕ Avoid pill
+        trap.avoidMoveUci?.let { uci ->
+            val avoidMove = Move.fromUci(uci)
+            if (avoidMove != null) {
+                val (ax, ay) = squareCenter(avoidMove.to)
+                drawSingleTagPill(
+                    canvas,
+                    ax,
+                    ay - sqSize * 0.28f,
+                    sqSize,
+                    "✕ Avoid $uci",
+                    Color.parseColor("#EF4444"),
+                    highlightBorder = true,
+                    isDangerFill = true
+                )
+            }
+        }
+        // 2. Highlight recommended counter or trap move with emerald/cyan pill
+        trap.counterMoveUci?.let { uci ->
+            val counterMove = Move.fromUci(uci)
+            if (counterMove != null) {
+                val (cx, cy) = squareCenter(counterMove.to)
+                val label = if (trap.isDefense) "✓ Counter $uci" else "🎯 Trap $uci"
+                val accent = if (trap.isDefense) Color.parseColor("#22D3EE") else Color.parseColor("#10B981")
+                drawSingleTagPill(
+                    canvas,
+                    cx,
+                    cy + sqSize * 0.30f,
+                    sqSize,
+                    label,
+                    accent,
+                    highlightBorder = true,
+                    isDangerFill = false
+                )
+            }
+        }
     }
 
     private fun drawAlternativeArrow(

@@ -71,7 +71,7 @@ private fun LiteHubScreen(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = "MaiaOverlay v17.3",
+                text = "MaiaOverlay v17.4",
                 color = Color.White,
                 fontSize = 26.sp,
                 fontWeight = FontWeight.ExtraBold
