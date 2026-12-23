@@ -1356,7 +1356,7 @@ class WebChessActivity : ComponentActivity() {
         Toast.makeText(this, "Checking GitHub Releases...", Toast.LENGTH_SHORT).show()
         lifecycleScope.launch(Dispatchers.IO) {
             try {
-                val conn = (java.net.URL("https://api.github.com/repos/d0rmammuh/MaiaOverlay/releases/latest").openConnection() as java.net.HttpURLConnection).apply {
+                val conn = (java.net.URL("https://api.github.com/repos/d0rmammuh/MaiaVision/releases/latest").openConnection() as java.net.HttpURLConnection).apply {
                     connectTimeout = 4000
                     readTimeout = 4000
                     setRequestProperty("Accept", "application/vnd.github+json")
@@ -1378,7 +1378,7 @@ class WebChessActivity : ComponentActivity() {
                             }
                         }
                     }
-                    val targetUrl = apkUrl ?: json.optString("html_url", "https://github.com/d0rmammuh/MaiaOverlay/releases")
+                    val targetUrl = apkUrl ?: json.optString("html_url", "https://github.com/d0rmammuh/MaiaVision/releases")
                     runOnUiThread {
                         Toast.makeText(this@WebChessActivity, "Latest: $tag — Opening APK download", Toast.LENGTH_LONG).show()
                         startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)))
@@ -1386,7 +1386,7 @@ class WebChessActivity : ComponentActivity() {
                 } else {
                     runOnUiThread {
                         Toast.makeText(this@WebChessActivity, "No published release yet — opening Releases page", Toast.LENGTH_SHORT).show()
-                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/d0rmammuh/MaiaOverlay/releases")))
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/d0rmammuh/MaiaVision/releases")))
                     }
                 }
             } catch (_: Exception) {
@@ -1609,13 +1609,21 @@ class WebChessActivity : ComponentActivity() {
                     }
                     lastFen = fen
                     lastBoard = parsed
+                    historyBuffer.addLast(parsed)
+                    while (historyBuffer.size > 16) historyBuffer.removeFirst()
+
+                    // Engine-First Priority: check Ponder Cache & launch Maia/Stockfish BEFORE tactical scanners!
+                    if (legalNow.isNotEmpty()) {
+                        engineCoordinator.analyzePosition(parsed, historyBuffer.toList(), currentPrefs)
+                    } else {
+                        engineCoordinator.clearAnalysis()
+                    }
+
                     hangingPieces = TacticalScanner.findHangingOpponentPieces(parsed)
                     dangerPieces = TacticalScanner.findDangerFriendlyPieces(parsed)
                     immediateThreat = TacticalScanner.findImmediateOpponentThreat(parsed)
                     activeOpeningTrap = OpeningTrapBook.detect(parsed, gameReview.summary().moveCount)
                     tacticalMotifs = TacticalScanner.findTacticalMotifs(parsed)
-                    historyBuffer.addLast(parsed)
-                    while (historyBuffer.size > 16) historyBuffer.removeFirst()
 
                     val turnLabel = if (parsed.sideToMove == com.maiavision.chess.Color.WHITE) "W" else "B"
                     runOnUiThread {
@@ -1632,14 +1640,11 @@ class WebChessActivity : ComponentActivity() {
                     }
 
                     if (legalNow.isNotEmpty()) {
-                        engineCoordinator.analyzePosition(parsed, historyBuffer.toList(), currentPrefs)
                         if (gameReview.getUciMoves().size <= 10) {
                             fetchLiveOpeningBookStrip(fen)
                         } else if (hudState.openingBookStrip != null) {
                             runOnUiThread { hudState = hudState.copy(openingBookStrip = null) }
                         }
-                    } else {
-                        engineCoordinator.clearAnalysis()
                     }
                 }
             } catch (_: Exception) {
@@ -1986,17 +1991,22 @@ class WebChessActivity : ComponentActivity() {
                 };
               }
 
-              function tick() {
+              window.__maiaLastPayloadKey = '';
+              function tick(force) {
                 try {
                   var data = extractChessCom() || extractLichess();
                   if (data && window.MaiaBridge) {
-                    window.MaiaBridge.onBoardState(JSON.stringify(data));
+                    var pKey = data.fen + '|' + data.flipped + '|' + Math.round(data.left) + ',' + Math.round(data.top) + ',' + Math.round(data.right) + '|' + data.clockSec + '|' + data.oppRating;
+                    if (force === true || pKey !== window.__maiaLastPayloadKey) {
+                      window.__maiaLastPayloadKey = pKey;
+                      window.MaiaBridge.onBoardState(JSON.stringify(data));
+                    }
                   }
                 } catch (e) {}
               }
 
-              window.__maiaForceTick = tick;
-              setInterval(tick, 200);
+              window.__maiaForceTick = function() { tick(true); };
+              setInterval(function() { tick(false); }, 80);
               var obs = new MutationObserver(tick);
               obs.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style'] });
               tick();
@@ -2368,7 +2378,7 @@ private fun WebStudioHudOverlay(
                             val tc = if (state.detectedTimeControl.isNotEmpty()) " • ${state.detectedTimeControl}" else ""
                             val modeTag = if (state.isPuzzleMode) " • Deep" else ""
                             Text(
-                                text = "v18.2 • ${state.site} • ${state.turnLabel}$tc$modeTag",
+                                text = "v18.3 • ${state.site} • ${state.turnLabel}$tc$modeTag",
                                 color = theme.primary,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Medium,
@@ -3018,7 +3028,7 @@ private fun WebStudioHudOverlay(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "Maia Vision v18.2 • Made by @Dormammuh",
+                            text = "Maia Vision v18.3 • Made by @Dormammuh",
                             color = ComposeColor(0xFF64748B),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Medium

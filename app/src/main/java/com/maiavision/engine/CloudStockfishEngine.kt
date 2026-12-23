@@ -58,7 +58,7 @@ class CloudStockfishEngine(private val context: Context) {
                 readTimeout = 1200
                 requestMethod = "GET"
                 setRequestProperty("Accept", "application/json")
-                setRequestProperty("User-Agent", "MaiaOverlay-Android/2.0")
+                setRequestProperty("User-Agent", "MaiaVision-Android/2.0")
             }
             try {
                 if (conn.responseCode != 200) return null
@@ -123,7 +123,7 @@ class CloudStockfishEngine(private val context: Context) {
                 connectTimeout = 1300
                 readTimeout = 1800
                 requestMethod = "GET"
-                setRequestProperty("User-Agent", "MaiaOverlay-Android/2.0")
+                setRequestProperty("User-Agent", "MaiaVision-Android/2.0")
             }
             try {
                 if (conn.responseCode != 200) return null

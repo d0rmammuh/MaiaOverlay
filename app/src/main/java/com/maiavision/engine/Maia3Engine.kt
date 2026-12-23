@@ -82,6 +82,7 @@ class Maia3Engine : AutoCloseable {
     private var oppoEloInputName: String? = null
     private var eloIsInt64: Boolean = false
     private var policyOutputName: String = "logits_move"
+    private var supportsDynamicBatch: Boolean = true
 
     private var loadedFileName: String = ""
     private var loadedFileSizeBytes: Long = 0L
@@ -166,6 +167,8 @@ class Maia3Engine : AutoCloseable {
             val opts = OrtSession.SessionOptions().apply {
                 setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
                 setIntraOpNumThreads(threads)
+                setInterOpNumThreads(1)
+                setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
             }
             val newSession = env.createSession(modelFile.absolutePath, opts)
             inspectModelMetadata(newSession)
@@ -217,46 +220,76 @@ class Maia3Engine : AutoCloseable {
         val startNs = System.nanoTime()
         val mirrorForBlack = board.sideToMove == Color.BLACK
         val tokenData = encodeTokens(board, history, tokenChannels, mirrorForBlack)
-        val tokenShape = longArrayOf(1L, 64L, tokenChannels.toLong())
+        val cElo1 = elo1.coerceIn(600, 2600)
+        val cElo2 = elo2.coerceIn(600, 2600)
 
-        OnnxTensor.createTensor(env, FloatBuffer.wrap(tokenData), tokenShape).use { tokenTensor ->
-            val top3Elo1 = runSingleEloTopK(
+        var top3Elo1: List<EngineMoveRecommendation> = emptyList()
+        var rec2: EngineMoveRecommendation? = null
+
+        // Fast-path: Single batched ONNX forward pass [2, 64, C] for both ELO-1 & ELO-2 at once
+        if (supportsDynamicBatch && (selfEloInputName != null || oppoEloInputName != null)) {
+            val batched = runBatchedDualEloTopK(
                 env = env,
                 session = activeSession,
-                tokenTensor = tokenTensor,
+                tokenData = tokenData,
                 legalMoves = legalMoves,
                 mirrorForBlack = mirrorForBlack,
-                elo = elo1.coerceIn(600, 2600),
-                source = EngineSource.MAIA_ELO_1,
-                k = 3
+                elo1 = cElo1,
+                elo2 = cElo2
             )
-            val rec2 = runSingleEloTopK(
-                env = env,
-                session = activeSession,
-                tokenTensor = tokenTensor,
-                legalMoves = legalMoves,
-                mirrorForBlack = mirrorForBlack,
-                elo = elo2.coerceIn(600, 2600),
-                source = EngineSource.MAIA_ELO_2,
-                k = 1
-            ).firstOrNull()
-            val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
-            val top1 = top3Elo1.firstOrNull()
-            if (top1 != null) {
-                totalInferences += 1
-                cumulativeInferenceMs += elapsedMs
-                lastInferenceMs = elapsedMs
-                lastTopMove = top1.move.toUci()
-                lastTopProbPct = ((top1.probability ?: 0f) * 100f).toInt().coerceIn(1, 99)
-                lastEloUsed = elo1.coerceIn(600, 2600)
-                lastError = null
+            if (batched != null) {
+                top3Elo1 = batched.first
+                rec2 = batched.second
             }
-            MaiaDualResult(
-                maia1 = top1,
-                maia2 = rec2,
-                maia1Top3 = top3Elo1
-            )
         }
+
+        // Automatic fallback for fixed-batch-1 models
+        if (top3Elo1.isEmpty()) {
+            val tokenShape = longArrayOf(1L, 64L, tokenChannels.toLong())
+            OnnxTensor.createTensor(env, FloatBuffer.wrap(tokenData), tokenShape).use { tokenTensor ->
+                top3Elo1 = runSingleEloTopK(
+                    env = env,
+                    session = activeSession,
+                    tokenTensor = tokenTensor,
+                    legalMoves = legalMoves,
+                    mirrorForBlack = mirrorForBlack,
+                    elo = cElo1,
+                    source = EngineSource.MAIA_ELO_1,
+                    k = 3
+                )
+                rec2 = if (cElo2 == cElo1) {
+                    top3Elo1.firstOrNull()?.copy(source = EngineSource.MAIA_ELO_2)
+                } else {
+                    runSingleEloTopK(
+                        env = env,
+                        session = activeSession,
+                        tokenTensor = tokenTensor,
+                        legalMoves = legalMoves,
+                        mirrorForBlack = mirrorForBlack,
+                        elo = cElo2,
+                        source = EngineSource.MAIA_ELO_2,
+                        k = 1
+                    ).firstOrNull()
+                }
+            }
+        }
+
+        val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+        val top1 = top3Elo1.firstOrNull()
+        if (top1 != null) {
+            totalInferences += 1
+            cumulativeInferenceMs += elapsedMs
+            lastInferenceMs = elapsedMs
+            lastTopMove = top1.move.toUci()
+            lastTopProbPct = ((top1.probability ?: 0f) * 100f).toInt().coerceIn(1, 99)
+            lastEloUsed = cElo1
+            lastError = null
+        }
+        MaiaDualResult(
+            maia1 = top1,
+            maia2 = rec2,
+            maia1Top3 = top3Elo1
+        )
     }
 
     suspend fun analyzeDualElo(
@@ -573,6 +606,64 @@ class Maia3Engine : AutoCloseable {
         return if (piece.color == sideToMove) base else base + 6
     }
 
+    private fun runBatchedDualEloTopK(
+        env: OrtEnvironment,
+        session: OrtSession,
+        tokenData: FloatArray,
+        legalMoves: List<Move>,
+        mirrorForBlack: Boolean,
+        elo1: Int,
+        elo2: Int
+    ): Pair<List<EngineMoveRecommendation>, EngineMoveRecommendation?>? {
+        val batchTokens = FloatArray(tokenData.size * 2)
+        System.arraycopy(tokenData, 0, batchTokens, 0, tokenData.size)
+        System.arraycopy(tokenData, 0, batchTokens, tokenData.size, tokenData.size)
+        val tokenShape = longArrayOf(2L, 64L, tokenChannels.toLong())
+        val inputs = LinkedHashMap<String, OnnxTensor>(3)
+        val created = ArrayList<OnnxTensor>(3)
+        return try {
+            val tokTensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(batchTokens), tokenShape)
+            created.add(tokTensor)
+            inputs[tokenInputName] = tokTensor
+
+            selfEloInputName?.let { name ->
+                val t = createBatchEloTensor(env, elo1, elo2, eloIsInt64)
+                created.add(t)
+                inputs[name] = t
+            }
+            oppoEloInputName?.let { name ->
+                val t = createBatchEloTensor(env, elo1, elo2, eloIsInt64)
+                created.add(t)
+                inputs[name] = t
+            }
+
+            session.run(inputs).use { result ->
+                val rawOut = result.get(policyOutputName).orElse(result[0])
+                val batchArr = rawOut.value as? Array<*> ?: return null
+                if (batchArr.size < 2) return null
+                val logits0 = batchArr[0] as? FloatArray ?: return null
+                val logits1 = batchArr[1] as? FloatArray ?: return null
+                val top3 = selectTopKLegalMoves(logits0, legalMoves, mirrorForBlack, elo1, EngineSource.MAIA_ELO_1, 3)
+                val rec2 = selectTopKLegalMoves(logits1, legalMoves, mirrorForBlack, elo2, EngineSource.MAIA_ELO_2, 1).firstOrNull()
+                top3 to rec2
+            }
+        } catch (e: Exception) {
+            supportsDynamicBatch = false
+            Log.i(TAG, "Model uses fixed batch=1; switching to sequential dual-ELO (${e.message})")
+            null
+        } finally {
+            created.forEach { it.close() }
+        }
+    }
+
+    private fun createBatchEloTensor(env: OrtEnvironment, elo1: Int, elo2: Int, asInt64: Boolean): OnnxTensor {
+        return if (asInt64) {
+            OnnxTensor.createTensor(env, LongBuffer.wrap(longArrayOf(elo1.toLong(), elo2.toLong())), longArrayOf(2L))
+        } else {
+            OnnxTensor.createTensor(env, FloatBuffer.wrap(floatArrayOf(elo1.toFloat(), elo2.toFloat())), longArrayOf(2L))
+        }
+    }
+
     private fun createEloTensor(env: OrtEnvironment, elo: Int, asInt64: Boolean): OnnxTensor {
         return if (asInt64) {
             OnnxTensor.createTensor(env, LongBuffer.wrap(longArrayOf(elo.toLong())), longArrayOf(1L))
@@ -597,6 +688,7 @@ class Maia3Engine : AutoCloseable {
                 shape.size == 3 && (shape[1] == 64L || lower.contains("token") || lower.contains("board")) -> {
                     tokenInputName = name
                     tokenChannels = if (shape[2] > 0) shape[2].toInt() else 12
+                    supportsDynamicBatch = shape[0] <= 0L
                 }
                 lower.contains("self") || lower == "elo" || lower == "elo_1" -> {
                     selfEloInputName = name
