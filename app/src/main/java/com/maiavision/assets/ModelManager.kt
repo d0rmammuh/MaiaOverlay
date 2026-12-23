@@ -34,7 +34,8 @@ enum class MaiaModelSlot(
     val downloadUrl: String,
     val approxSizeMb: Int,
     val recommendedTc: String,
-    val recommendedThreads: Int
+    val recommendedThreads: Int,
+    val legacyFileNames: List<String> = emptyList()
 ) {
     FAST(
         slotKey = "fast",
@@ -49,25 +50,27 @@ enum class MaiaModelSlot(
     ),
     BALANCED(
         slotKey = "balanced",
-        title = "Balanced (23M)",
+        title = "Balanced (23M FP16)",
         shortTag = "23M",
         badgeEmoji = "⚖️",
-        fileName = "maia3-23m.fp32.onnx",
-        downloadUrl = "https://huggingface.co/bqrio/maia3-onnx/resolve/main/maia3-23m.fp32.onnx",
-        approxSizeMb = 91,
+        fileName = "maia3-23m.fp16.onnx",
+        downloadUrl = "https://huggingface.co/bqrio/maia3-onnx/resolve/main/maia3-23m.fp16.onnx",
+        approxSizeMb = 46,
         recommendedTc = "Blitz",
-        recommendedThreads = 4
+        recommendedThreads = 4,
+        legacyFileNames = listOf("maia3-23m.fp32.onnx")
     ),
     PRO(
         slotKey = "pro",
-        title = "Pro (79M)",
-        shortTag = "79M",
+        title = "Pro (79M History)",
+        shortTag = "79M-H",
         badgeEmoji = "🧠",
-        fileName = "maia3-79m.fp32.onnx",
-        downloadUrl = "https://huggingface.co/bqrio/maia3-onnx/resolve/main/maia3-79m.fp32.onnx",
-        approxSizeMb = 312,
+        fileName = "maia3-79m.fp16.history.onnx",
+        downloadUrl = "https://huggingface.co/bqrio/maia3-onnx/resolve/main/maia3-79m.fp16.history.onnx",
+        approxSizeMb = 156,
         recommendedTc = "Rapid",
-        recommendedThreads = 6
+        recommendedThreads = 6,
+        legacyFileNames = listOf("maia3-79m.fp32.onnx", "maia3-79m.fp16.onnx")
     );
 
     companion object {
@@ -158,8 +161,13 @@ class ModelManager(private val context: Context) {
     }
 
     fun getSlotFile(slot: MaiaModelSlot): File? {
-        val f = File(modelsDir, slot.fileName)
-        return if (f.exists() && f.length() > 1024L) f else null
+        val primary = File(modelsDir, slot.fileName)
+        if (primary.exists() && primary.length() > 1024L) return primary
+        for (legacy in slot.legacyFileNames) {
+            val lf = File(modelsDir, legacy)
+            if (lf.exists() && lf.length() > 1024L) return lf
+        }
+        return null
     }
 
     fun getAllSlotStatuses(): List<MaiaSlotStatus> {

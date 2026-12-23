@@ -58,6 +58,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -1139,6 +1140,162 @@ private fun TelemetrySideCompact(
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.Bold
                 )
+            }
+        }
+    }
+}
+
+
+internal data class ProMoveRowUi(
+    val ratingBadge: String,
+    val sanMove: String,
+    val evalLabel: String,
+    val probFraction: Float,
+    val accentColor: Color,
+    val isStockfish: Boolean = false,
+    val isBlunder: Boolean = false,
+    val blunderReason: String? = null,
+    val isConsensus: Boolean = false,
+    val matchesSf: Boolean = false
+)
+
+/**
+ * Maia Vision v20.0 — Compact Vertical Pro Move Card.
+ * Replaces the wide cluttered horizontal pill strip with crisp rating-badged rows:
+ *   [2300]  Qxf4   ████░░  51% ✓
+ *   [2550]  Be6    ███░░░  38%
+ *   [Alt]   Qc5    ⛔ Don't Play (-3.2)
+ *   [⚡SF]  Qxf4           +0.4
+ */
+@Composable
+internal fun VerticalProMoveCard(
+    rows: List<ProMoveRowUi>,
+    modifier: Modifier = Modifier
+) {
+    if (rows.isEmpty()) return
+    val cardShape = RoundedCornerShape(14.dp)
+    Surface(
+        shape = cardShape,
+        color = Color(0xEC090F22),
+        border = BorderStroke(
+            1.1.dp,
+            Brush.horizontalGradient(
+                listOf(
+                    Color(0xFF00D4FF).copy(alpha = 0.72f),
+                    Color(0xFF8B5CF6).copy(alpha = 0.72f)
+                )
+            )
+        ),
+        shadowElevation = 10.dp,
+        modifier = modifier.width(268.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            rows.forEach { row ->
+                val rowAccent = if (row.isBlunder) Color(0xFFEF4444) else row.accentColor
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(
+                            when {
+                                row.isBlunder -> Color(0x33EF4444)
+                                row.isStockfish -> Color(0x2238BDF8)
+                                else -> Color.White.copy(alpha = 0.04f)
+                            }
+                        )
+                        .border(
+                            width = if (row.isStockfish || row.isBlunder) 1.dp else 0.5.dp,
+                            color = if (row.isStockfish || row.isBlunder) rowAccent.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.07f),
+                            shape = RoundedCornerShape(8.dp)
+                        )
+                        .padding(horizontal = 7.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    // Clean Rating / Engine Micro-Badge ([2300] / [2550] / [Alt] / [⚡SF])
+                    Box(
+                        modifier = Modifier
+                            .width(46.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(rowAccent.copy(alpha = 0.22f))
+                            .border(0.8.dp, rowAccent.copy(alpha = 0.75f), RoundedCornerShape(6.dp))
+                            .padding(vertical = 2.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = row.ratingBadge,
+                            color = if (row.isBlunder) Color(0xFFFCA5A5) else Color.White,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1
+                        )
+                    }
+
+                    // Standard Algebraic Notation move (e.g. Qxf4, Be6, O-O)
+                    Text(
+                        text = row.sanMove,
+                        color = if (row.isBlunder) Color(0xFFFCA5A5) else Color.White,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        textDecoration = if (row.isBlunder) TextDecoration.LineThrough else TextDecoration.None,
+                        maxLines = 1,
+                        modifier = Modifier.width(54.dp)
+                    )
+
+                    if (row.isBlunder) {
+                        // Unmistakable "Don't Play" red blunder warning
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            text = "⛔ Don't Play${if (!row.blunderReason.isNullOrBlank()) " (${row.blunderReason})" else ""}",
+                            color = Color(0xFFF87171),
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    } else if (row.isStockfish) {
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            text = row.evalLabel,
+                            color = Color(0xFF7DD3FC),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1
+                        )
+                    } else {
+                        // Subtle probability bar + percentage + agreement mark
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(Color.White.copy(alpha = 0.08f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(row.probFraction.coerceIn(0.08f, 1.0f))
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(rowAccent)
+                            )
+                        }
+                        val mark = when {
+                            row.matchesSf -> " ★"
+                            row.isConsensus -> " ✓"
+                            else -> ""
+                        }
+                        Text(
+                            text = "${row.evalLabel}$mark",
+                            color = if (row.matchesSf) Color(0xFF67E8F9) else Color(0xFFE2E8F0),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
         }
     }

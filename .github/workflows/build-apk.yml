@@ -61,7 +61,7 @@ jobs:
 
       - name: Prepare Direct Release APK
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk MaiaVision-v19.4-r${{ github.run_number }}.apk
+          cp app/build/outputs/apk/debug/app-debug.apk MaiaVision-v20.0-r${{ github.run_number }}.apk
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
@@ -74,9 +74,9 @@ jobs:
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v19.4-r${{ github.run_number }}
-          name: Maia Vision v19.4 (Build #${{ github.run_number }})
-          body: "Maia Vision v19.4 Liquid Glass Edition — Made by @Dormammuh. Direct APK install/update."
-          files: MaiaVision-v19.4-r${{ github.run_number }}.apk
+          tag_name: v20.0-r${{ github.run_number }}
+          name: Maia Vision v20.0 (Build #${{ github.run_number }})
+          body: "Maia Vision v20.0 Liquid Glass Edition — Made by @Dormammuh. Direct APK install/update."
+          files: MaiaVision-v20.0-r${{ github.run_number }}.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -245,4 +245,74 @@ object BoardInsightsAnalyzer {
         val dPct = (100 - wPct - bPct).coerceIn(0, 100)
         return WdlProbs(whitePct = wPct, drawPct = dPct, blackPct = bPct)
     }
+
+    /**
+     * Converts a legal Move into crisp Standard Algebraic Notation (e.g. Qxf4, Be6, O-O, exd5, e8=Q+).
+     */
+    fun moveToSan(board: ChessBoard, move: Move): String {
+        val piece = board.pieceAt(move.from) ?: return move.toUci()
+        val target = board.pieceAt(move.to)
+        val isCapture = target != null || (piece.type == PieceType.PAWN && move.from.file != move.to.file)
+        val sb = StringBuilder(8)
+
+        if (piece.type == PieceType.KING && abs(move.to.file - move.from.file) == 2) {
+            sb.append(if (move.to.file > move.from.file) "O-O" else "O-O-O")
+        } else {
+            val pieceLetter = when (piece.type) {
+                PieceType.KNIGHT -> "N"
+                PieceType.BISHOP -> "B"
+                PieceType.ROOK -> "R"
+                PieceType.QUEEN -> "Q"
+                PieceType.KING -> "K"
+                PieceType.PAWN -> ""
+            }
+            sb.append(pieceLetter)
+
+            if (piece.type == PieceType.PAWN) {
+                if (isCapture) sb.append(('a' + move.from.file))
+            } else {
+                // Disambiguate if another same-type friendly piece can also legally reach move.to
+                val peers = MoveGenerator.generateLegalMoves(board).filter { m ->
+                    m.to == move.to && m.from != move.from && board.pieceAt(m.from)?.type == piece.type
+                }
+                if (peers.isNotEmpty()) {
+                    val sameFile = peers.any { it.from.file == move.from.file }
+                    val sameRank = peers.any { it.from.rank == move.from.rank }
+                    if (!sameFile) {
+                        sb.append(('a' + move.from.file))
+                    } else if (!sameRank) {
+                        sb.append(('1' + move.from.rank))
+                    } else {
+                        sb.append(('a' + move.from.file))
+                        sb.append(('1' + move.from.rank))
+                    }
+                }
+            }
+
+            if (isCapture) sb.append('x')
+            sb.append(('a' + move.to.file))
+            sb.append(('1' + move.to.rank))
+
+            move.promotion?.let { promo ->
+                val pChar = when (promo) {
+                    PieceType.QUEEN -> 'Q'
+                    PieceType.ROOK -> 'R'
+                    PieceType.BISHOP -> 'B'
+                    PieceType.KNIGHT -> 'N'
+                    else -> 'Q'
+                }
+                sb.append('=').append(pChar)
+            }
+        }
+
+        try {
+            val after = board.applyMove(move)
+            if (after.isInCheck(after.sideToMove)) {
+                val hasReplies = MoveGenerator.generateLegalMoves(after).isNotEmpty()
+                sb.append(if (hasReplies) '+' else '#')
+            }
+        } catch (_: Exception) {
+        }
+        return sb.toString()
+    }
 }

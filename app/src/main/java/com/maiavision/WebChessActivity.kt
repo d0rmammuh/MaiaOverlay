@@ -14,7 +14,6 @@ import android.graphics.LinearGradient
 import android.graphics.Shader
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.Region
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
@@ -23,16 +22,10 @@ import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
-import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
-import android.view.InputDevice
-import android.view.MotionEvent
-import android.view.ViewConfiguration
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.webkit.CookieManager
@@ -280,7 +273,15 @@ private data class PreMovePreviewItem(
     val uci: String,
     val tier: MoveBadgeTier,
     val evalLabel: String,
-    val accentHex: String = tier.colorHex
+    val accentHex: String = tier.colorHex,
+    val ratingBadge: String = "",
+    val sanMove: String = uci,
+    val probFraction: Float = 0.35f,
+    val isStockfish: Boolean = false,
+    val isBlunder: Boolean = false,
+    val blunderReason: String? = null,
+    val isConsensus: Boolean = false,
+    val matchesSf: Boolean = false
 )
 
 private data class WebHudUiState(
@@ -408,10 +409,6 @@ class WebChessActivity : ComponentActivity() {
     private var modelDownloadJob: Job? = null
     private var lastPlayedUci: String? = null
     private var lastBestBeforeMove: String? = null
-    private val arrowMoveHandler = Handler(Looper.getMainLooper())
-    private val arrowMoveCallbackToken = Any()
-    private var lastArrowMoveAtMs: Long = 0L
-    @Volatile private var lastSiteBoardFlipped: Boolean = false
 
     private val maiaModelPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -597,7 +594,6 @@ class WebChessActivity : ComponentActivity() {
             )
             isClickable = false
             isFocusable = false
-            onArrowTap = { move -> performMoveFromArrow(move) }
         }
 
         val composeHud = ComposeView(this).apply {
@@ -936,65 +932,104 @@ class WebChessActivity : ComponentActivity() {
     }
 
     private fun buildPreMovePreviews(res: AnalysisResult): Pair<List<PreMovePreviewItem>, String?> {
-        val list = ArrayList<PreMovePreviewItem>(3)
+        val list = ArrayList<PreMovePreviewItem>(4)
+        val board = lastBoard
         val bestSf = res.stockfish
-        val sideWhite = lastBoard?.sideToMove != com.maiavision.chess.Color.BLACK
+        val sideWhite = board?.sideToMove != com.maiavision.chess.Color.BLACK
         val bestCp = bestSf?.centipawns
         var safetyNote: String? = null
 
+        fun formatMoveSan(mv: Move): String = if (board != null) BoardInsightsAnalyzer.moveToSan(board, mv) else mv.toUci()
+
         if (!hudState.pureStockfishMode && res.maiaTopMoves.isNotEmpty()) {
-            // Maia-First Humanized Mode + Human Trap Detector
             val sfMove = bestSf?.move
-            val safeSfMoves = buildSet {
-                if (sfMove != null) add(sfMove)
-                res.altStockfishMoves.forEach { alt ->
-                    val altCp = alt.centipawns
-                    if (bestCp == null || altCp == null) {
-                        add(alt.move)
-                    } else {
-                        val w1 = gameReview.whiteWinProbability(bestCp)
-                        val w2 = gameReview.whiteWinProbability(altCp)
-                        val loss = if (sideWhite) (w1 - w2) else (w2 - w1)
-                        if (loss <= 8.5f) add(alt.move)
-                    }
-                }
-            }
-            val maiaTop = res.maiaTopMoves
+            val maiaTop = res.maiaTopMoves.take(3)
             val maia1 = maiaTop.first()
-            val isHumanTrap = sfMove != null && (maia1.probability ?: 0f) >= 0.20f && maia1.move !in safeSfMoves
-            val maiaAgree = sfMove != null && maiaTop.any { it.move == sfMove }
+            val maia1San = formatMoveSan(maia1.move)
+            val maia1BlunderReason = res.blunderMoves[maia1.move]
+            val sfSan = sfMove?.let { formatMoveSan(it) }
+            val safeAltMaia = maiaTop.drop(1).firstOrNull { it.move !in res.blunderMoves }
+            val safeSuggestion = safeAltMaia?.let { formatMoveSan(it.move) } ?: sfSan
 
             safetyNote = when {
                 res.evalWhiteMate != null && abs(res.evalWhiteMate!!) <= 4 -> "👑 Mate in ${abs(res.evalWhiteMate!!)}"
-                isHumanTrap -> "⚠ Human Trap (${maia1.move.toUci()}) • Try ${sfMove!!.toUci()}"
-                maiaAgree -> "✓ Safe Human"
-                sfMove != null -> "Guard: ${sfMove.toUci()}"
+                maia1BlunderReason != null -> {
+                    val altText = if (safeSuggestion != null) " • Safe: $safeSuggestion" else ""
+                    "⛔ Don't play $maia1San ($maia1BlunderReason)$altText"
+                }
+                sfMove != null && maiaTop.any { it.move == sfMove } -> "✓ Safe Human"
                 else -> null
             }
 
             val humanColors = listOf(arrowPalette.maia1Hex, arrowPalette.maia2Hex, arrowPalette.maia3Hex)
-            maiaTop.take(3).forEachIndexed { idx, rec ->
-                val trapped = (idx == 0 && isHumanTrap)
+            maiaTop.forEachIndexed { idx, rec ->
+                val san = formatMoveSan(rec.move)
+                val blunderReason = res.blunderMoves[rec.move]
+                val isBlunder = blunderReason != null
+                val matchesSf = sfMove != null && rec.move == sfMove
+                val badgeLabel = when {
+                    idx == 0 -> "${rec.elo ?: currentPrefs.maiaElo1}"
+                    idx == 1 && rec.elo != null -> "${rec.elo}"
+                    else -> "Alt"
+                }
                 val tier = when {
-                    trapped -> MoveBadgeTier.BLUNDER
-                    sfMove != null && rec.move == sfMove -> MoveBadgeTier.BEST
+                    isBlunder -> MoveBadgeTier.BLUNDER
+                    matchesSf -> MoveBadgeTier.BEST
                     idx == 0 -> MoveBadgeTier.EXCELLENT
                     else -> MoveBadgeTier.GOOD
                 }
-                val label = if (trapped) "⚠ ${rec.move.toUci()}" else "#${idx + 1} ${rec.move.toUci()}"
-                val colHex = if (trapped) "#EF4444" else humanColors[idx.coerceAtMost(2)]
-                list.add(PreMovePreviewItem(label, tier, rec.tagText, colHex))
+                val colHex = if (isBlunder) "#EF4444" else humanColors[idx.coerceAtMost(2)]
+                val probF = (rec.probability ?: 0.15f).coerceIn(0.05f, 1.0f)
+                list.add(
+                    PreMovePreviewItem(
+                        uci = rec.move.toUci(),
+                        tier = tier,
+                        evalLabel = rec.tagText,
+                        accentHex = colHex,
+                        ratingBadge = badgeLabel,
+                        sanMove = san,
+                        probFraction = probF,
+                        isStockfish = false,
+                        isBlunder = isBlunder,
+                        blunderReason = blunderReason,
+                        isConsensus = (idx == 0 && res.dualEloAgreedOnTop),
+                        matchesSf = matchesSf
+                    )
+                )
             }
-            // Also show Stockfish Best Move pill alongside Maia when Stockfish line is enabled
-            if (currentPrefs.showStockfish && bestSf != null && maiaTop.take(3).none { it.move == bestSf.move }) {
-                list.add(PreMovePreviewItem("★ SF ${bestSf.move.toUci()}", MoveBadgeTier.BEST, bestSf.tagText, arrowPalette.stockfishHex))
+
+            // 4th Optional Stockfish row (always visible when Stockfish line is enabled!)
+            if (currentPrefs.showStockfish && bestSf != null) {
+                list.add(
+                    PreMovePreviewItem(
+                        uci = bestSf.move.toUci(),
+                        tier = MoveBadgeTier.BEST,
+                        evalLabel = bestSf.tagText,
+                        accentHex = arrowPalette.stockfishHex,
+                        ratingBadge = "⚡SF",
+                        sanMove = formatMoveSan(bestSf.move),
+                        probFraction = 1.0f,
+                        isStockfish = true
+                    )
+                )
             }
             return list to safetyNote
         }
 
-        // Balanced / Engine mode previews (Win% based classification + matching arrow colors)
+        // Pure Stockfish / Fallback Mode previews (SAN + Win% tiers)
         if (bestSf != null) {
-            list.add(PreMovePreviewItem("SF ${bestSf.move.toUci()}", MoveBadgeTier.BEST, bestSf.tagText, arrowPalette.stockfishHex))
+            list.add(
+                PreMovePreviewItem(
+                    uci = bestSf.move.toUci(),
+                    tier = MoveBadgeTier.BEST,
+                    evalLabel = bestSf.tagText,
+                    accentHex = arrowPalette.stockfishHex,
+                    ratingBadge = "⚡SF",
+                    sanMove = formatMoveSan(bestSf.move),
+                    probFraction = 1.0f,
+                    isStockfish = true
+                )
+            )
         }
         val altColors = listOf(arrowPalette.maia2Hex, arrowPalette.maia3Hex)
         res.altStockfishMoves.take(2).forEachIndexed { idx, alt ->
@@ -1013,14 +1048,20 @@ class WebChessActivity : ComponentActivity() {
             } else {
                 MoveBadgeTier.GOOD
             }
-            list.add(PreMovePreviewItem("#${idx + 2} ${alt.move.toUci()}", tier, alt.tagText, altColors[idx.coerceAtMost(1)]))
+            list.add(
+                PreMovePreviewItem(
+                    uci = alt.move.toUci(),
+                    tier = tier,
+                    evalLabel = alt.tagText,
+                    accentHex = altColors[idx.coerceAtMost(1)],
+                    ratingBadge = "SF#${idx + 2}",
+                    sanMove = formatMoveSan(alt.move),
+                    probFraction = if (idx == 0) 0.65f else 0.40f,
+                    isStockfish = true
+                )
+            )
         }
-        if (list.isEmpty()) {
-            res.maiaTopMoves.take(2).forEach {
-                list.add(PreMovePreviewItem(it.move.toUci(), MoveBadgeTier.GOOD, it.tagText))
-            }
-        }
-        return list.take(3) to null
+        return list.take(4) to null
     }
 
     private fun updateHudFromAnalysis(res: AnalysisResult) {
@@ -1105,7 +1146,7 @@ class WebChessActivity : ComponentActivity() {
             trap != null && trap.isDefense -> "⚠ ${trap.name}: ${trap.hint}" to 4
             trap != null && !trap.isDefense -> "🎯 ${trap.name}: ${trap.hint}" to 5
             hudState.opponentBlunderBanner != null -> hudState.opponentBlunderBanner to 2
-            hudState.safetyGuardNote != null && hudState.safetyGuardNote!!.startsWith("⚠") -> hudState.safetyGuardNote to 3
+            hudState.safetyGuardNote != null && (hudState.safetyGuardNote!!.startsWith("⛔") || hudState.safetyGuardNote!!.startsWith("⚠")) -> hudState.safetyGuardNote to 3
             else -> null to 0
         }
         arrowCanvas.updateVisualState(
@@ -1337,150 +1378,6 @@ class WebChessActivity : ComponentActivity() {
                 Toast.makeText(this, "Move list not clickable during live play (use Mini Board preview)", Toast.LENGTH_SHORT).show()
             }
         }
-    }
-
-    private fun performMoveFromArrow(move: Move) {
-        val board = lastBoard ?: return
-        val now = SystemClock.uptimeMillis()
-        if (now - lastArrowMoveAtMs < 450L) return
-
-        val matchingLegalMoves = MoveGenerator.generateLegalMoves(board).filter {
-            it.from == move.from && it.to == move.to
-        }
-        if (matchingLegalMoves.isEmpty()) {
-            Toast.makeText(
-                this,
-                "Move ${move.toUci()} is not available for the current turn",
-                Toast.LENGTH_SHORT
-            ).show()
-            return
-        }
-
-        val promotionChar = when {
-            move.promotion != null -> move.promotion.promoChar.toString()
-            matchingLegalMoves.first().promotion != null -> "q"
-            else -> ""
-        }
-        lastArrowMoveAtMs = now
-        triggerSubtleAlertHaptic()
-
-        val fromAlg = move.from.toAlgebraic()
-        val toAlg = move.to.toAlgebraic()
-        val js = """
-            (function(){
-              try {
-                var boards = document.querySelectorAll('wc-chess-board, chess-board, [data-cy="board"]');
-                var from = '$fromAlg', to = '$toAlg', promo = '$promotionChar';
-                for (var i = 0; i < boards.length; i++) {
-                  var g = boards[i] && boards[i].game;
-                  if (!g || typeof g.move !== 'function' || typeof g.getLegalMoves !== 'function') continue;
-                  var legal = g.getLegalMoves() || [];
-                  var found = null;
-                  for (var j = 0; j < legal.length; j++) {
-                    var m = legal[j];
-                    if (m.from !== from || m.to !== to) continue;
-                    var mp = String(m.promotion || '').toLowerCase();
-                    mp = ({queen:'q', rook:'r', bishop:'b', knight:'n'})[mp] || mp;
-                    if (!promo || !mp || mp === promo) { found = m; break; }
-                  }
-                  if (!found) return 'fallback';
-                  var payload = Object.assign({}, found, { animate: true, userGenerated: true });
-                  if (found.promotion || promo) payload.promotion = promo || 'q';
-                  g.move(payload);
-                  return 'api-ok';
-                }
-                return 'fallback';
-              } catch (e) { return 'fallback'; }
-            })();
-        """.trimIndent()
-
-        webView.evaluateJavascript(js) { result ->
-            if (result?.trim('"') == "api-ok") {
-                arrowMoveHandler.postAtTime(
-                    Runnable { afterWebMoveDispatched(promotionChar) },
-                    arrowMoveCallbackToken,
-                    SystemClock.uptimeMillis() + 180L
-                )
-            } else {
-                performNativeBoardDrag(move, promotionChar)
-            }
-        }
-    }
-
-    private fun performNativeBoardDrag(move: Move, promotionChar: String) {
-        val fromPt = arrowCanvas.viewSquareCenter(move.from, lastSiteBoardFlipped)
-        val toPt = arrowCanvas.viewSquareCenter(move.to, lastSiteBoardFlipped)
-        if (fromPt == null || toPt == null) return
-
-        val sx = fromPt.first
-        val sy = fromPt.second
-        val ex = toPt.first
-        val ey = toPt.second
-        val downTime = SystemClock.uptimeMillis()
-
-        dispatchWebTouch(MotionEvent.ACTION_DOWN, sx, sy, downTime)
-        for (step in 1..5) {
-            val fraction = step / 6f
-            arrowMoveHandler.postAtTime(
-                Runnable {
-                    dispatchWebTouch(
-                        MotionEvent.ACTION_MOVE,
-                        sx + (ex - sx) * fraction,
-                        sy + (ey - sy) * fraction,
-                        downTime
-                    )
-                },
-                arrowMoveCallbackToken,
-                downTime + step * 20L
-            )
-        }
-        arrowMoveHandler.postAtTime(
-            Runnable {
-                dispatchWebTouch(MotionEvent.ACTION_UP, ex, ey, downTime)
-                arrowMoveHandler.postAtTime(
-                    Runnable { afterWebMoveDispatched(promotionChar) },
-                    arrowMoveCallbackToken,
-                    SystemClock.uptimeMillis() + 180L
-                )
-            },
-            arrowMoveCallbackToken,
-            downTime + 130L
-        )
-    }
-
-    private fun dispatchWebTouch(action: Int, x: Float, y: Float, downTime: Long) {
-        val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0)
-        event.source = InputDevice.SOURCE_TOUCHSCREEN
-        try {
-            webView.dispatchTouchEvent(event)
-        } finally {
-            event.recycle()
-        }
-    }
-
-    private fun afterWebMoveDispatched(promotionChar: String) {
-        if (promotionChar.isNotEmpty()) {
-            val role = when (promotionChar) {
-                "r" -> "rook"
-                "b" -> "bishop"
-                "n" -> "knight"
-                else -> "queen"
-            }
-            val promoJs = """
-                (function(){
-                  var piece = document.querySelector('#promotion-choice piece.$role, .promotion-choice piece.$role');
-                  if (!piece) return false;
-                  var target = piece.closest('square') || piece.parentElement || piece;
-                  target.click();
-                  return true;
-                })();
-            """.trimIndent()
-            webView.evaluateJavascript(promoJs, null)
-        }
-        webView.evaluateJavascript(
-            "window.__maiaPrevGrid = null; if (window.__maiaForceTick) window.__maiaForceTick();",
-            null
-        )
     }
 
     private fun updateArrowCanvasVisibility() {
@@ -2031,7 +1928,6 @@ class WebChessActivity : ComponentActivity() {
                 val obj = JSONObject(jsonStr)
                 val fen = obj.optString("fen", "")
                 val flipped = obj.optBoolean("flipped", false)
-                lastSiteBoardFlipped = flipped
                 val site = obj.optString("site", "Web")
                 val turnSrc = obj.optString("turnSrc", "")
                 val playerIsWhite = obj.optBoolean("playerWhite", !flipped)
@@ -2208,8 +2104,6 @@ class WebChessActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        arrowMoveHandler.removeCallbacksAndMessages(arrowMoveCallbackToken)
-        arrowCanvas.onArrowTap = null
         engineCoordinator.close()
         webView.destroy()
         super.onDestroy()
@@ -2647,7 +2541,7 @@ private fun WebStudioHudOverlay(
             .navigationBarsPadding()
             .padding(12.dp)
     ) {
-        // v19.4: Draggable Unified Bottom Telemetry Bar (sits cleanly below player name & clock by default)
+        // v20.0: Draggable Unified Bottom Telemetry Bar (sits cleanly below player name & clock by default)
         if (state.showOnBoardTelemetryHud && state.arrowsEnabled) {
             DraggableTelemetryBar(
                 wdlProbs = state.wdlProbs,
@@ -2708,48 +2602,24 @@ private fun WebStudioHudOverlay(
                 }
             }
 
-            // Color-Matched Pre-Move Quality Strip (each pill matches its arrow color!)
+            // v20.0 Compact Vertical Pro Move Card (Rating Badge + SAN Move + ⛔ Don't Play Blunder Stop + Optional 4th SF)
             if (state.preMovePreviews.isNotEmpty() && state.arrowsEnabled) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = ComposeColor(0xEB0B1120),
-                    border = BorderStroke(1.dp, ComposeColor(0xFF1E293B)),
-                    shadowElevation = 6.dp
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        state.preMovePreviews.forEach { item ->
-                            val accent = ComposeColor(Color.parseColor(item.accentHex))
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = accent.copy(alpha = 0.16f),
-                                border = BorderStroke(if (item.uci.startsWith("★ SF")) 1.5.dp else 1.dp, accent.copy(alpha = if (item.uci.startsWith("★ SF")) 0.95f else 0.72f))
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(accent)
-                                    )
-                                    Text(
-                                        text = "${item.uci} ${item.evalLabel}",
-                                        color = ComposeColor.White,
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                            }
-                        }
+                VerticalProMoveCard(
+                    rows = state.preMovePreviews.map { item ->
+                        ProMoveRowUi(
+                            ratingBadge = item.ratingBadge.ifEmpty { "Maia" },
+                            sanMove = item.sanMove,
+                            evalLabel = item.evalLabel,
+                            probFraction = item.probFraction,
+                            accentColor = ComposeColor(Color.parseColor(item.accentHex)),
+                            isStockfish = item.isStockfish,
+                            isBlunder = item.isBlunder,
+                            blunderReason = item.blunderReason,
+                            isConsensus = item.isConsensus,
+                            matchesSf = item.matchesSf
+                        )
                     }
-                }
+                )
             }
 
             // Redesigned 2-Row Frosted Neon Glass Command Pill v2 (v19.0)
@@ -2869,7 +2739,7 @@ private fun WebStudioHudOverlay(
                             val tc = if (state.detectedTimeControl.isNotEmpty()) " • ${state.detectedTimeControl}" else ""
                             val modeTag = if (state.isPuzzleMode) " • Deep" else ""
                             Text(
-                                text = "v19.4 • ${state.site} • ${state.turnLabel}$tc$modeTag",
+                                text = "v20.0 • ${state.site} • ${state.turnLabel}$tc$modeTag",
                                 color = theme.primary,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Medium,
@@ -3305,7 +3175,7 @@ private fun WebStudioHudOverlay(
 
                                     NeonToggleCard(
                                         title = "Maia-3 Human Lookahead",
-                                        subtitle = "2-ply Maia Value Head search for stronger human moves",
+                                        subtitle = "2-ply opponent-reply Maia search + Endgame precision",
                                         icon = Icons.Rounded.AutoAwesome,
                                         iconTint = ComposeColor(0xFF00D4FF),
                                         checked = state.prefs.maiaHumanLookahead,
@@ -3359,7 +3229,128 @@ private fun WebStudioHudOverlay(
                                 }
 
                                 else -> {
-                                    // TAB 2: DISPLAY
+                                    // TAB 2: DISPLAY (v20.0 Decluttered: 1-Tap Presets + 7 Smart Grouped Controls)
+                                    val isStealthPreset = state.prefs.stealthDotMode
+                                    val isMinimalPreset = !state.prefs.stealthDotMode && !state.showTactics && !state.prefs.showThreatArrow && !state.showOnBoardTelemetryHud
+                                    val isProPreset = !isStealthPreset && !isMinimalPreset
+
+                                    NeonGlassCard(theme = theme) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = theme.primary, modifier = Modifier.size(15.dp))
+                                            Text("Display Preset", color = ComposeColor.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            listOf(
+                                                Triple("Minimal", isMinimalPreset) {
+                                                    onTogglePref { it.copy(stealthDotMode = false, showThreatArrow = false, showHangingPieces = false, showEvalBar = true, showEvalTags = true) }
+                                                    if (state.showTactics) onToggleTactics()
+                                                    if (state.showPassedPawns) onTogglePassedPawns()
+                                                    if (state.showOnBoardTelemetryHud) onToggleOnBoardTelemetryHud()
+                                                },
+                                                Triple("Pro", isProPreset) {
+                                                    onTogglePref { it.copy(stealthDotMode = false, showThreatArrow = true, showHangingPieces = true, showEvalBar = true, showEvalTags = true) }
+                                                    if (!state.showTactics) onToggleTactics()
+                                                    if (!state.showPassedPawns) onTogglePassedPawns()
+                                                    if (!state.showMoveBadges) onToggleMoveBadges()
+                                                    if (!state.showOnBoardTelemetryHud) onToggleOnBoardTelemetryHud()
+                                                },
+                                                Triple("Stealth", isStealthPreset) {
+                                                    onTogglePref { it.copy(stealthDotMode = true, showThreatArrow = false, showEvalTags = false) }
+                                                    if (state.showTactics) onToggleTactics()
+                                                }
+                                            ).forEach { (label, active, onPick) ->
+                                                val pShape = RoundedCornerShape(10.dp)
+                                                Box(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .clip(pShape)
+                                                        .background(
+                                                            if (active) Brush.horizontalGradient(
+                                                                listOf(ComposeColor(0xFF06B6D4), ComposeColor(0xFF00D4FF))
+                                                            ) else Brush.horizontalGradient(
+                                                                listOf(ComposeColor(0xFF121A32), ComposeColor(0xFF121A32))
+                                                            )
+                                                        )
+                                                        .border(
+                                                            if (active) 1.2.dp else 1.dp,
+                                                            if (active) ComposeColor(0xFF67E8F9) else ComposeColor.White.copy(alpha = 0.12f),
+                                                            pShape
+                                                        )
+                                                        .clickable { onPick() }
+                                                        .padding(vertical = 6.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(
+                                                        text = label,
+                                                        color = if (active) ComposeColor.White else ComposeColor(0xFF94A3B8),
+                                                        fontSize = 10.5.sp,
+                                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // 1) Grouped: Board Tactics & Threats (Fork/Pin + Threat Arrow + Hanging Rings + Passed Pawns)
+                                    val tacticsGroupOn = state.showTactics || state.prefs.showThreatArrow || state.prefs.showHangingPieces || state.showPassedPawns
+                                    NeonToggleCard(
+                                        title = "Board Tactics & Threats",
+                                        subtitle = "Fork/Pin, threats, hanging pieces & passed pawns",
+                                        icon = Icons.Rounded.WarningAmber,
+                                        iconTint = ComposeColor(0xFFFBBF24),
+                                        checked = tacticsGroupOn,
+                                        theme = theme
+                                    ) {
+                                        val next = !tacticsGroupOn
+                                        onTogglePref { it.copy(showThreatArrow = next, showHangingPieces = next) }
+                                        if (state.showTactics != next) onToggleTactics()
+                                        if (state.showPassedPawns != next) onTogglePassedPawns()
+                                    }
+
+                                    // 2) Grouped: Eval Bar & Move Badges (Eval Bar + Arrow Labels + Quality Badges)
+                                    val evalBadgesGroupOn = state.prefs.showEvalBar || state.prefs.showEvalTags || state.showMoveBadges
+                                    NeonToggleCard(
+                                        title = "Eval Bar & Move Badges",
+                                        subtitle = "Eval bar, rating labels & Brilliant/Blunder icons",
+                                        icon = Icons.Rounded.Equalizer,
+                                        iconTint = ComposeColor(0xFF38BDF8),
+                                        checked = evalBadgesGroupOn,
+                                        theme = theme
+                                    ) {
+                                        val next = !evalBadgesGroupOn
+                                        onTogglePref { it.copy(showEvalBar = next, showEvalTags = next) }
+                                        if (state.showMoveBadges != next) onToggleMoveBadges()
+                                    }
+
+                                    // 3) Draggable Bottom WDL & King Safety Bar
+                                    NeonToggleCard(
+                                        title = "Bottom WDL & Safety Bar",
+                                        subtitle = "Draggable WDL %, Material & King Safety bar",
+                                        icon = Icons.Rounded.VerifiedUser,
+                                        iconTint = ComposeColor(0xFF22D3EE),
+                                        checked = state.showOnBoardTelemetryHud,
+                                        theme = theme,
+                                        onToggle = onToggleOnBoardTelemetryHud
+                                    )
+
+                                    // 4) Smart Sound & Haptic Alerts
+                                    NeonToggleCard(
+                                        title = "Sound & Haptic Alerts",
+                                        subtitle = "Micro-tones & vibration on Blunder, Danger & Mate",
+                                        icon = Icons.Rounded.VolumeUp,
+                                        iconTint = ComposeColor(0xFFFBBF24),
+                                        checked = state.soundAlertsEnabled,
+                                        theme = theme,
+                                        onToggle = onToggleSoundAlerts
+                                    )
+
+                                    // 5) Built-in Ad Blocker (ON/OFF toggle kept per user preference)
                                     NeonToggleCard(
                                         title = "Built-in Ad Blocker",
                                         subtitle = "Block ads inside Chess Studio",
@@ -3369,6 +3360,8 @@ private fun WebStudioHudOverlay(
                                         theme = theme,
                                         onToggle = onToggleAdBlock
                                     )
+
+                                    // 6) Zen Board Mode
                                     NeonToggleCard(
                                         title = "Zen Board Mode",
                                         subtitle = "Clean distraction-free board UI",
@@ -3378,100 +3371,8 @@ private fun WebStudioHudOverlay(
                                         theme = theme,
                                         onToggle = onToggleZenMode
                                     )
-                                    NeonToggleCard(
-                                        title = "Top-3 Candidate Moves",
-                                        subtitle = "Show top 3 engine arrows",
-                                        icon = Icons.Rounded.Star,
-                                        iconTint = ComposeColor(0xFF818CF8),
-                                        checked = state.showMultiPv,
-                                        theme = theme,
-                                        onToggle = onToggleMultiPv
-                                    )
-                                    NeonToggleCard(
-                                        title = "Move Quality Badges",
-                                        subtitle = "Brilliant, Best, Miss & Blunder icons",
-                                        icon = Icons.Rounded.VerifiedUser,
-                                        iconTint = ComposeColor(0xFF38BDF8),
-                                        checked = state.showMoveBadges,
-                                        theme = theme,
-                                        onToggle = onToggleMoveBadges
-                                    )
-                                    NeonToggleCard(
-                                        title = "Tactics (Fork & Pin)",
-                                        subtitle = "Highlight live tactical motifs",
-                                        icon = Icons.Rounded.GpsFixed,
-                                        iconTint = ComposeColor(0xFFC084FC),
-                                        checked = state.showTactics,
-                                        theme = theme,
-                                        onToggle = onToggleTactics
-                                    )
-                                    NeonToggleCard(
-                                        title = "Opponent Threat Arrow",
-                                        subtitle = "Show opponent's strongest threat",
-                                        icon = Icons.Rounded.WarningAmber,
-                                        iconTint = ComposeColor(0xFFFBBF24),
-                                        checked = state.prefs.showThreatArrow,
-                                        theme = theme
-                                    ) {
-                                        onTogglePref { it.copy(showThreatArrow = !it.showThreatArrow) }
-                                    }
-                                    NeonToggleCard(
-                                        title = "Hanging Piece Rings",
-                                        subtitle = "Mark undefended & danger squares",
-                                        icon = Icons.Rounded.RadioButtonUnchecked,
-                                        iconTint = ComposeColor(0xFFA78BFA),
-                                        checked = state.prefs.showHangingPieces,
-                                        theme = theme
-                                    ) {
-                                        onTogglePref { it.copy(showHangingPieces = !it.showHangingPieces) }
-                                    }
-                                    NeonToggleCard(
-                                        title = "Eval Bar & Score",
-                                        subtitle = "Show animated evaluation bar",
-                                        icon = Icons.Rounded.Equalizer,
-                                        iconTint = ComposeColor(0xFF818CF8),
-                                        checked = state.prefs.showEvalBar,
-                                        theme = theme
-                                    ) {
-                                        onTogglePref { it.copy(showEvalBar = !it.showEvalBar) }
-                                    }
-                                    NeonToggleCard(
-                                        title = "Arrow Eval Labels",
-                                        subtitle = "Show probability & eval pills",
-                                        icon = Icons.Rounded.NorthEast,
-                                        iconTint = ComposeColor(0xFF22D3EE),
-                                        checked = state.prefs.showEvalTags,
-                                        theme = theme
-                                    ) {
-                                        onTogglePref { it.copy(showEvalTags = !it.showEvalTags) }
-                                    }
-                                    NeonToggleCard(
-                                        title = "On-Board WDL & Safety HUD",
-                                        subtitle = "Show live WDL % bar, Material & King Safety around board",
-                                        icon = Icons.Rounded.Equalizer,
-                                        iconTint = ComposeColor(0xFF38BDF8),
-                                        checked = state.showOnBoardTelemetryHud,
-                                        theme = theme,
-                                        onToggle = onToggleOnBoardTelemetryHud
-                                    )
-                                    NeonToggleCard(
-                                        title = "Passed Pawn Highlight",
-                                        subtitle = "Subtle glow & chevron on passed pawns",
-                                        icon = Icons.Rounded.Flag,
-                                        iconTint = ComposeColor(0xFF34D399),
-                                        checked = state.showPassedPawns,
-                                        theme = theme,
-                                        onToggle = onTogglePassedPawns
-                                    )
-                                    NeonToggleCard(
-                                        title = "Smart Sound & Haptic Alerts",
-                                        subtitle = "Subtle micro-tones on Blunder, Danger & Mate",
-                                        icon = Icons.Rounded.VolumeUp,
-                                        iconTint = ComposeColor(0xFFFBBF24),
-                                        checked = state.soundAlertsEnabled,
-                                        theme = theme,
-                                        onToggle = onToggleSoundAlerts
-                                    )
+
+                                    // 7) Tablet Docked Side-Panel
                                     NeonToggleCard(
                                         title = "Tablet Docked Side-Panel",
                                         subtitle = "Dock Studio flush to right edge on wide screens",
@@ -3481,16 +3382,6 @@ private fun WebStudioHudOverlay(
                                         theme = theme,
                                         onToggle = onToggleDockedPanel
                                     )
-                                    NeonToggleCard(
-                                        title = "Stealth Dot Mode",
-                                        subtitle = "Minimal corner dots instead of arrows",
-                                        icon = Icons.Rounded.NightsStay,
-                                        iconTint = ComposeColor(0xFFA855F7),
-                                        checked = state.prefs.stealthDotMode,
-                                        theme = theme
-                                    ) {
-                                        onTogglePref { it.copy(stealthDotMode = !it.stealthDotMode) }
-                                    }
 
                                     NeonSliderCard(
                                         title = "Arrow Opacity",
@@ -3588,7 +3479,7 @@ private fun WebStudioHudOverlay(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "Maia Vision v19.4 • Made by @Dormammuh • What's New",
+                            text = "Maia Vision v20.0 • Made by @Dormammuh • What's New",
                             color = ComposeColor(0xFF64748B),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Medium
@@ -3782,18 +3673,6 @@ private class WebBoardArrowView(context: Context) : View(context) {
     private var palette: ArrowColorPalette = ArrowColorPalette()
     private var boardAlertText: String? = null
     private var boardAlertKind: Int = 0
-
-    var onArrowTap: ((Move) -> Unit)? = null
-    private data class RenderedArrow(val move: Move, val path: Path)
-    private val renderedArrows = ArrayList<RenderedArrow>()
-    private val savedArrowPaths = ArrayList<Path>()
-    private val hitTestPath = Path()
-    private val hitRegion = Region()
-    private val hitClipRegion = Region()
-    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-    private var activeArrowMove: Move? = null
-    private var arrowDownX = 0f
-    private var arrowDownY = 0f
 
     private var animatedEvalRatio: Float = 0.5f
     private var evalAnimator: ValueAnimator? = null
@@ -4009,75 +3888,6 @@ private class WebBoardArrowView(context: Context) : View(context) {
         invalidate()
     }
 
-    fun viewSquareCenter(sq: Square, flipped: Boolean): Pair<Float, Float>? {
-        if (boardRect.width() < 80 || boardRect.height() < 80) return null
-        val (row, col) = ChessBoard.squareToVisualRowCol(sq, flipped)
-        return (boardRect.left + (col + 0.5f) * (boardRect.width() / 8f)) to
-            (boardRect.top + (row + 0.5f) * (boardRect.height() / 8f))
-    }
-
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (onArrowTap == null || boardRect.width() < 80 || boardRect.height() < 80) return false
-        return when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                val hit = findArrowAt(event.x, event.y)
-                if (hit != null) {
-                    activeArrowMove = hit
-                    arrowDownX = event.x
-                    arrowDownY = event.y
-                    parent?.requestDisallowInterceptTouchEvent(true)
-                    true
-                } else {
-                    false
-                }
-            }
-            MotionEvent.ACTION_MOVE -> activeArrowMove != null
-            MotionEvent.ACTION_UP -> {
-                val downMove = activeArrowMove
-                val movedDistance = hypot(
-                    (event.x - arrowDownX).toDouble(),
-                    (event.y - arrowDownY).toDouble()
-                )
-                val isTap = downMove != null && movedDistance <= touchSlop &&
-                    findArrowAt(event.x, event.y) == downMove
-                activeArrowMove = null
-                parent?.requestDisallowInterceptTouchEvent(false)
-                if (isTap) onArrowTap?.invoke(downMove!!)
-                downMove != null
-            }
-            MotionEvent.ACTION_CANCEL -> {
-                val wasTracking = activeArrowMove != null
-                activeArrowMove = null
-                parent?.requestDisallowInterceptTouchEvent(false)
-                wasTracking
-            }
-            else -> activeArrowMove != null
-        }
-    }
-
-    private fun findArrowAt(x: Float, y: Float): Move? {
-        if (!boardRect.contains(x.toInt(), y.toInt())) return null
-        hitClipRegion.set(
-            boardRect.left - 24, boardRect.top - 24,
-            boardRect.right + 24, boardRect.bottom + 24
-        )
-        val pad = (resources.displayMetrics.density * 6f).coerceIn(5f, 12f)
-        val probes = arrayOf(
-            0f to 0f, pad to 0f, -pad to 0f, 0f to pad, 0f to -pad,
-            pad to pad, -pad to pad, pad to -pad, -pad to -pad
-        )
-        for (i in renderedArrows.indices.reversed()) {
-            val candidate = renderedArrows[i]
-            for ((dx, dy) in probes) {
-                hitTestPath.set(candidate.path)
-                hitTestPath.offset(dx, dy)
-                hitRegion.setPath(hitTestPath, hitClipRegion)
-                if (hitRegion.contains(x.toInt(), y.toInt())) return candidate.move
-            }
-        }
-        return null
-    }
-
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         evalAnimator?.cancel()
@@ -4186,7 +3996,7 @@ private class WebBoardArrowView(context: Context) : View(context) {
             dangerPulsePhase = 1.0f
         }
 
-        // v19.4: Smooth Stockfish Arrowhead Pulse Animation (runs only while Stockfish arrow is visible)
+        // v20.0: Smooth Stockfish Arrowhead Pulse Animation (runs only while Stockfish arrow is visible)
         val hasAnimatedSfArrow = p.showStockfish && res.stockfish != null && !p.stealthDotMode
         if (hasAnimatedSfArrow) {
             if (sfHeadPulseAnimator == null || sfHeadPulseAnimator?.isRunning != true) {
@@ -4231,7 +4041,6 @@ private class WebBoardArrowView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        renderedArrows.clear()
         if (boardRect.width() < 80 || boardRect.height() < 80) return
         placedTagRects.clear()
 
@@ -4240,7 +4049,7 @@ private class WebBoardArrowView(context: Context) : View(context) {
         val sqSize = minOf(sqW, sqH)
 
         if (prefs.showEvalBar) drawChessComLichessEvalBar(canvas, sqSize)
-        // v19.4: Bottom Telemetry Bar is now rendered as a Draggable Compose Glass Bar in WebStudioHudOverlay
+        // v20.0: Bottom Telemetry Bar is now rendered as a Draggable Compose Glass Bar in WebStudioHudOverlay
         if (passedPawns.isNotEmpty()) drawPassedPawnHighlights(canvas, sqW, sqH)
         if (prefs.showHangingPieces && hangingPieces.isNotEmpty()) drawHangingHighlights(canvas, sqW, sqH)
         if (prefs.showHangingPieces && dangerPieces.isNotEmpty()) drawDangerSquarePulses(canvas, sqW, sqH)
@@ -4273,37 +4082,27 @@ private class WebBoardArrowView(context: Context) : View(context) {
                     else -> 0.72f
                 }
                 val widthScale = if (rank == 0) 1.0f else 0.78f
-                val isShieldedPrimary = (rank == 0 && analysis.blunderShieldTriggered && rec.move == sfBest)
-                val isUnsafeMaia = (analysis.blunderShieldTriggered && analysis.shieldedMaiaMove == rec.move)
-                val arrowCol = when {
-                    isShieldedPrimary -> Color.parseColor("#06B6D4")
-                    isUnsafeMaia -> Color.parseColor("#EF4444")
-                    else -> humanPalette[rank.coerceAtMost(2)]
-                }
-                drawCustomArrow(canvas, rec.move, arrowCol, 0f, sqSize, if (isUnsafeMaia) 0.55f else alphaScale, if (isUnsafeMaia) 0.72f else widthScale)
+                val blunderReason = analysis.blunderMoves[rec.move]
+                val isUnsafeMaia = blunderReason != null || (analysis.blunderShieldTriggered && analysis.shieldedMaiaMove == rec.move)
+                val arrowCol = if (isUnsafeMaia) Color.parseColor("#EF4444") else humanPalette[rank.coerceAtMost(2)]
+                drawCustomArrow(canvas, rec.move, arrowCol, 0f, sqSize, if (isUnsafeMaia) 0.48f else alphaScale, if (isUnsafeMaia) 0.70f else widthScale)
                 if (prefs.showStockfish && sfBest != null && rec.move == sfBest && !isUnsafeMaia) {
                     drawStockfishHeadAnimation(canvas, rec.move, Color.parseColor(palette.stockfishHex), sqSize, widthScale)
                 }
                 if (prefs.showEvalTags) {
                     val isSfAgree = sfBest != null && rec.move == sfBest
-                    val inSfAlts = analysis.altStockfishMoves.any { it.move == rec.move }
-                    val isTrap = isUnsafeMaia || (
-                        rank == 0 && !isShieldedPrimary && sfBest != null && !isSfAgree &&
-                            !inSfAlts && analysis.altStockfishMoves.isNotEmpty() && (rec.probability ?: 0f) >= 0.25f
-                        )
+                    val ratingTag = when {
+                        rank == 0 -> "${rec.elo ?: prefs.maiaElo1}"
+                        rank == 1 && rec.elo != null -> "${rec.elo}"
+                        else -> "Alt"
+                    }
                     val tagBody = when {
-                        isShieldedPrimary -> rec.tagText
-                        isUnsafeMaia -> "⚠ Blunder"
-                        isTrap -> "⚠ Trap ${rec.tagText}"
-                        isSfAgree -> "★ #${rank + 1} ${rec.tagText}"
-                        else -> "#${rank + 1} ${rec.tagText}"
+                        isUnsafeMaia -> "⛔ BLUNDER"
+                        isSfAgree -> "★ $ratingTag"
+                        else -> "$ratingTag · ${rec.tagText}"
                     }
-                    val pillColor = when {
-                        isShieldedPrimary -> Color.parseColor("#0891B2")
-                        isTrap -> Color.parseColor("#EF4444")
-                        else -> arrowCol
-                    }
-                    drawSingleTagPill(canvas, tx, ty, sqSize, tagBody, pillColor, isSfAgree || isShieldedPrimary, isTrap)
+                    val pillColor = if (isUnsafeMaia) Color.parseColor("#EF4444") else arrowCol
+                    drawSingleTagPill(canvas, tx, ty, sqSize, tagBody, pillColor, isSfAgree, isUnsafeMaia)
                 }
             }
             // Also draw Stockfish Best Move arrow alongside Maia whenever Stockfish line is enabled and differs
@@ -5081,7 +4880,7 @@ private class WebBoardArrowView(context: Context) : View(context) {
     private val sfHeadChevronPath = Path()
 
     /**
-     * v19.4: Animated Stockfish Arrowhead ("মুখটা") —
+     * v20.0: Animated Stockfish Arrowhead ("মুখটা") —
      * Draws a smooth expanding electric-cyan ripple ring at the arrow tip + a breathing luminous
      * chevron outline hugging the arrowhead so Stockfish's 4th optional move stands out at a glance.
      */
@@ -5298,16 +5097,6 @@ private class WebBoardArrowView(context: Context) : View(context) {
         unifiedArrowRimPaint.color = Color.argb((alpha * 0.34f).toInt(), 255, 255, 255)
         unifiedArrowRimPaint.strokeWidth = 1.4f
         canvas.drawPath(arrowPath, unifiedArrowRimPaint)
-
-        // Keep the exact drawn polygon (in draw order) for precise arrow hit-testing.
-        val poolIndex = renderedArrows.size
-        val savedPath = if (poolIndex < savedArrowPaths.size) {
-            savedArrowPaths[poolIndex]
-        } else {
-            Path().also { savedArrowPaths.add(it) }
-        }
-        savedPath.set(arrowPath)
-        renderedArrows.add(RenderedArrow(move, savedPath))
     }
 
     private fun drawStyledPath(canvas: Canvas, path: Path, shaftW: Float, mainColor: Int, glowColor: Int) {

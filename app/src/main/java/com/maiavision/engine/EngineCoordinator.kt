@@ -218,15 +218,16 @@ class EngineCoordinator(
                 )
             }
 
-            // Stage 1: Emit Maia-3 Dual-ELO merged Top-3 human arrows immediately (~15-35ms)
+            // Stage 1: Emit Maia-3 Dual-ELO clean separated Top-3 human moves (~15-35ms)
             val maiaRes = maiaDeferred.await()
             if (!isActive) return@launch
-            var refinedTop = mergeDualEloTop3(
+            val (mergedTop, dualAgreed) = mergeDualEloTop3(
                 elo1Moves = maiaRes.maia1Top3,
                 elo2Moves = maiaRes.maia2Top3,
                 elo1 = prefs.maiaElo1,
                 elo2 = prefs.maiaElo2
             )
+            var refinedTop = mergedTop
             var refinedMaia1 = refinedTop.firstOrNull() ?: maiaRes.maia1
             if (cached == null || cached.maiaTopMoves.isEmpty()) {
                 _analysisResult.value = _analysisResult.value.copy(
@@ -234,12 +235,13 @@ class EngineCoordinator(
                     maia1 = refinedMaia1,
                     maia2 = maiaRes.maia2,
                     maiaTopMoves = refinedTop,
+                    dualEloAgreedOnTop = dualAgreed,
                     isAnalyzing = needStockfish || prefs.maiaHumanLookahead,
                     timestampMs = System.currentTimeMillis()
                 )
             }
 
-            // Stage 1.5 (Maia-First Upgrade): 2-Ply Batched Maia-3 Value Head Human Lookahead on merged Dual-ELO candidates
+            // Stage 1.5 (Maia-3 v20.0): 2-Ply Opponent-Reply Batched Human Lookahead + Endgame Precision
             if (prefs.maiaHumanLookahead && maiaEngine.isLoaded && refinedTop.size >= 2) {
                 val lookaheadRes = maiaEngine.refineWithHumanLookahead(
                     board = board,
@@ -250,17 +252,17 @@ class EngineCoordinator(
                     maxCandidates = 3
                 )
                 if (isActive && lookaheadRes.isNotEmpty()) {
-                    // Preserve original Dual-ELO tag labels on re-ranked candidates
-                    val tagByMove = refinedTop.associate { it.move to it.tagText }
+                    val metaByMove = refinedTop.associateBy { it.move }
                     refinedTop = lookaheadRes.map { rec ->
-                        val origTag = tagByMove[rec.move]
-                        if (origTag != null) rec.copy(tagText = origTag) else rec
+                        val orig = metaByMove[rec.move]
+                        if (orig != null) rec.copy(tagText = orig.tagText, elo = orig.elo, source = orig.source) else rec
                     }
                     refinedMaia1 = refinedTop.first()
                     _analysisResult.value = _analysisResult.value.copy(
                         fen = fen,
                         maia1 = refinedMaia1,
                         maiaTopMoves = refinedTop,
+                        dualEloAgreedOnTop = dualAgreed,
                         isAnalyzing = needStockfish,
                         timestampMs = System.currentTimeMillis()
                     )
@@ -276,6 +278,7 @@ class EngineCoordinator(
                 maia1 = refinedMaia1,
                 maia2 = maiaRes.maia2,
                 maiaTopMoves = refinedTop,
+                dualEloAgreedOnTop = dualAgreed,
                 stockfish = sfBundle.primary,
                 altStockfishMoves = sfBundle.alts,
                 threatMove = sfBundle.threat,
@@ -305,134 +308,145 @@ class EngineCoordinator(
      */
     private fun applyHybridBlunderShield(board: ChessBoard, res: AnalysisResult): AnalysisResult {
         val sfBest = res.stockfish ?: return res
-        val maia1 = res.maiaTopMoves.firstOrNull() ?: return res
-        if (maia1.move == sfBest.move) return res
+        if (res.maiaTopMoves.isEmpty()) return res
 
         val moverSign = if (board.sideToMove == Color.WHITE) 1 else -1
         val sfBestMate = sfBest.mateIn?.times(moverSign)
         val sfBestCp = sfBest.centipawns?.times(moverSign)
+        val sf2Cp = res.altStockfishMoves.getOrNull(0)?.centipawns?.times(moverSign)
+        val sf3Cp = res.altStockfishMoves.getOrNull(1)?.centipawns?.times(moverSign)
 
-        // 1) Check if Maia #1 matches one of Stockfish's MultiPV #2/#3 lines safely
-        val matchingAlt = res.altStockfishMoves.firstOrNull { it.move == maia1.move }
-        if (matchingAlt != null) {
-            // If SF #1 has a forced mate for us and Maia #1 doesn't -> shield!
-            val altMate = matchingAlt.mateIn?.times(moverSign)
-            if (sfBestMate != null && sfBestMate > 0 && (altMate == null || altMate <= 0)) {
-                return promoteStockfishShield(res, sfBest, maia1.move, "Missed Forced Mate in $sfBestMate")
+        val blunderMap = LinkedHashMap<Move, String>(3)
+        var primaryUnsafe: Move? = null
+        var primaryReason: String? = null
+
+        res.maiaTopMoves.forEachIndexed { idx, rec ->
+            if (rec.move == sfBest.move) return@forEachIndexed
+            val reason = evaluateMoveBlunderReason(
+                board = board,
+                move = rec.move,
+                moverSign = moverSign,
+                sfBestMate = sfBestMate,
+                sfBestCp = sfBestCp,
+                sf2Cp = sf2Cp,
+                sf3Cp = sf3Cp,
+                altStockfishMoves = res.altStockfishMoves
+            )
+            if (reason != null) {
+                blunderMap[rec.move] = reason
+                if (idx == 0) {
+                    primaryUnsafe = rec.move
+                    primaryReason = reason
+                }
             }
-            // If within 95 cp of SF #1 -> tactically safe human move, keep Maia!
-            val altCp = matchingAlt.centipawns?.times(moverSign)
-            if (sfBestCp != null && altCp != null && (sfBestCp - altCp) <= 145) {
-                return res
-            }
-            if (sfBestCp != null && altCp != null && (sfBestCp - altCp) >= 200) {
-                return promoteStockfishShield(res, sfBest, maia1.move, "Blunder Guard (-${String.format("%.1f", (sfBestCp - altCp) / 100.0)})")
-            }
-            return res
         }
 
-        // 2) Maia #1 is NOT in Stockfish's Top-3 at all -> check for forced mate, sharp tactic, or hanging blunder
-        if (sfBestMate != null && sfBestMate > 0) {
-            return promoteStockfishShield(res, sfBest, maia1.move, "Forced Mate in $sfBestMate")
-        }
-
-        // Check if Stockfish #1 is a unique forcing tactical move (> 135 cp above SF #2 or > 160 cp above SF #3)
-        val sf2 = res.altStockfishMoves.getOrNull(0)
-        val sf3 = res.altStockfishMoves.getOrNull(1)
-        val sf2Cp = sf2?.centipawns?.times(moverSign)
-        val sf3Cp = sf3?.centipawns?.times(moverSign)
-        if (sfBestCp != null && sf2Cp != null && (sfBestCp - sf2Cp) >= 210) {
-            return promoteStockfishShield(res, sfBest, maia1.move, "Only Move / Tactic")
-        }
-        if (sfBestCp != null && sf3Cp != null && (sfBestCp - sf3Cp) >= 230) {
-            return promoteStockfishShield(res, sfBest, maia1.move, "Tactical Blunder Shield")
-        }
-
-        // Fast 1-ply sanity check on Maia's move: does it hang the moved piece (SEE <= -2) or allow mate-in-1?
-        val afterMaia = try {
-            board.applyMove(maia1.move)
-        } catch (_: Exception) {
-            return res
-        }
-        val seeLoss = TacticalScanner.computeStaticExchangeGain(afterMaia, maia1.move.to, afterMaia.sideToMove)
-        if (seeLoss >= 3) {
-            return promoteStockfishShield(res, sfBest, maia1.move, "Avoided Hanging Piece (-$seeLoss)")
-        }
-        val oppMoves = MoveGenerator.generateLegalMoves(afterMaia)
-        val allowsMateIn1 = oppMoves.any { oppMove ->
-            val afterOpp = afterMaia.applyMove(oppMove)
-            afterOpp.isInCheck(board.sideToMove) && MoveGenerator.generateLegalMoves(afterOpp).isEmpty()
-        }
-        if (allowsMateIn1) {
-            return promoteStockfishShield(res, sfBest, maia1.move, "Blocked Mate-in-1")
-        }
-
-        return res
-    }
-
-    /**
-     * v19.4 Dual-ELO 3+1 Design:
-     * NEVER deletes or overwrites Maia's 3 human moves!
-     * Instead, flags the risky Maia move with a subtle warning while keeping all 3 Maia arrows
-     * intact and letting the 4th optional animated Stockfish arrow stand beside them.
-     */
-    private fun promoteStockfishShield(
-        res: AnalysisResult,
-        sfBest: EngineMoveRecommendation,
-        unsafeMaiaMove: Move,
-        reason: String
-    ): AnalysisResult {
+        if (blunderMap.isEmpty()) return res
         return res.copy(
-            blunderShieldTriggered = true,
-            shieldedMaiaMove = unsafeMaiaMove,
-            shieldReason = reason
+            blunderShieldTriggered = primaryUnsafe != null,
+            shieldedMaiaMove = primaryUnsafe,
+            shieldReason = primaryReason,
+            blunderMoves = blunderMap
         )
     }
 
+    private fun evaluateMoveBlunderReason(
+        board: ChessBoard,
+        move: Move,
+        moverSign: Int,
+        sfBestMate: Int?,
+        sfBestCp: Int?,
+        sf2Cp: Int?,
+        sf3Cp: Int?,
+        altStockfishMoves: List<EngineMoveRecommendation>
+    ): String? {
+        // 1) Check if this move is in Stockfish MultiPV #2 / #3
+        val matchingAlt = altStockfishMoves.firstOrNull { it.move == move }
+        if (matchingAlt != null) {
+            val altMate = matchingAlt.mateIn?.times(moverSign)
+            if (sfBestMate != null && sfBestMate > 0 && (altMate == null || altMate <= 0)) {
+                return "Misses M$sfBestMate"
+            }
+            val altCp = matchingAlt.centipawns?.times(moverSign)
+            if (sfBestCp != null && altCp != null) {
+                val drop = sfBestCp - altCp
+                if (drop >= 200) return "-${String.format("%.1f", drop / 100.0)}"
+            }
+            return null
+        }
+
+        // 2) Move is NOT in Stockfish Top-3 at all
+        if (sfBestMate != null && sfBestMate > 0) {
+            return "Misses M$sfBestMate"
+        }
+
+        // Fast 1-ply sanity check: does it hang the moved piece (SEE >= 3) or allow immediate Mate-in-1?
+        val afterMove = try {
+            board.applyMove(move)
+        } catch (_: Exception) {
+            return null
+        }
+        val seeLoss = TacticalScanner.computeStaticExchangeGain(afterMove, move.to, afterMove.sideToMove)
+        if (seeLoss >= 3) {
+            return "Hangs -$seeLoss"
+        }
+        val oppMoves = MoveGenerator.generateLegalMoves(afterMove)
+        val allowsMateIn1 = oppMoves.any { oppMove ->
+            val afterOpp = afterMove.applyMove(oppMove)
+            afterOpp.isInCheck(board.sideToMove) && MoveGenerator.generateLegalMoves(afterOpp).isEmpty()
+        }
+        if (allowsMateIn1) {
+            return "Mate in 1!"
+        }
+
+        // Only-move / sharp tactical cliff where SF #1 crushes everything outside Top-3
+        if (sfBestCp != null && sf2Cp != null && (sfBestCp - sf2Cp) >= 220) {
+            return "Blunder (-${String.format("%.1f", (sfBestCp - sf2Cp) / 100.0)}+)"
+        }
+        if (sfBestCp != null && sf3Cp != null && (sfBestCp - sf3Cp) >= 240) {
+            return "Blunder (-${String.format("%.1f", (sfBestCp - sf3Cp) / 100.0)}+)"
+        }
+        return null
+    }
+
     /**
-     * Merges Maia Primary ELO (e.g. 2200) and Secondary ELO (e.g. 2400) into exactly 3 unique human moves:
-     * - #1: Primary ELO best move (or combined "2200+2400" consensus badge if both ELOs pick the same #1)
-     * - #2: Secondary ELO best unique move (distinct from #1)
-     * - #3: Next highest-probability unique move across both ELOs
+     * v20.0 Clean Rating-Separated Top-3 Merger:
+     * - ZERO "2300+2550" mashed labels!
+     * - Slot 1: Primary ELO (#1) with clean probability tag ("51%") and elo = elo1
+     * - Slot 2: Secondary ELO best unique move (distinct from Slot 1) with elo = elo2
+     * - Slot 3: Next highest-probability unique move across both ELOs
+     * Also returns dualEloAgreedOnTop = true if both ELOs independently chose Slot 1 as #1.
      */
     private fun mergeDualEloTop3(
         elo1Moves: List<EngineMoveRecommendation>,
         elo2Moves: List<EngineMoveRecommendation>,
         elo1: Int,
         elo2: Int
-    ): List<EngineMoveRecommendation> {
-        if (elo1Moves.isEmpty() && elo2Moves.isEmpty()) return emptyList()
+    ): Pair<List<EngineMoveRecommendation>, Boolean> {
+        if (elo1Moves.isEmpty() && elo2Moves.isEmpty()) return emptyList<EngineMoveRecommendation>() to false
         val sameElo = (elo1 == elo2) || elo2Moves.isEmpty()
         val out = ArrayList<EngineMoveRecommendation>(3)
         val used = HashSet<Move>(4)
 
         val e1First = elo1Moves.firstOrNull()
         val e2First = elo2Moves.firstOrNull()
+        val dualAgreed = !sameElo && e1First != null && e2First != null && e1First.move == e2First.move
 
-        // Slot #1: Primary ELO #1 (with consensus tag if Secondary ELO agrees!)
         if (e1First != null) {
             val pct = ((e1First.probability ?: 0f) * 100f).toInt().coerceIn(1, 99)
-            val agrees = !sameElo && e2First != null && e2First.move == e1First.move
-            val label = when {
-                agrees -> "${elo1}+${elo2} ${pct}%"
-                sameElo -> "${pct}%"
-                else -> "${elo1} • ${pct}%"
-            }
-            out.add(e1First.copy(source = EngineSource.MAIA_ELO_1, tagText = label, elo = elo1))
+            out.add(e1First.copy(source = EngineSource.MAIA_ELO_1, tagText = "$pct%", elo = elo1))
             used.add(e1First.move)
         }
 
-        // Slot #2: Secondary ELO best unique move (if dual ELOs differ)
         if (!sameElo) {
             val e2Pick = elo2Moves.firstOrNull { it.move !in used }
             if (e2Pick != null) {
                 val pct = ((e2Pick.probability ?: 0f) * 100f).toInt().coerceIn(1, 99)
-                out.add(e2Pick.copy(source = EngineSource.MAIA_ELO_2, tagText = "${elo2} • ${pct}%", elo = elo2))
+                out.add(e2Pick.copy(source = EngineSource.MAIA_ELO_2, tagText = "$pct%", elo = elo2))
                 used.add(e2Pick.move)
             }
         }
 
-        // Fill remaining slots (up to 3 total) from highest-probability unused moves across both ELOs
         val pool = ArrayList<Pair<EngineMoveRecommendation, Int>>(8)
         elo1Moves.forEach { if (it.move !in used) pool.add(it to elo1) }
         if (!sameElo) {
@@ -444,11 +458,11 @@ class EngineCoordinator(
             if (out.size >= 3) break
             if (rec.move in used) continue
             val pct = ((rec.probability ?: 0f) * 100f).toInt().coerceIn(1, 99)
-            val label = if (sameElo) "${pct}%" else "${srcElo} • ${pct}%"
-            out.add(rec.copy(tagText = label, elo = srcElo))
+            val src = if (srcElo == elo2 && !sameElo) EngineSource.MAIA_ELO_2 else EngineSource.MAIA_ELO_1
+            out.add(rec.copy(source = src, tagText = "$pct%", elo = srcElo))
             used.add(rec.move)
         }
-        return out
+        return out to dualAgreed
     }
 
     private suspend fun runStockfishForPosition(

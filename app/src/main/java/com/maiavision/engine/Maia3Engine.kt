@@ -635,95 +635,199 @@ class Maia3Engine : AutoCloseable {
      * Re-ranks human moves by combining Maia intuition (prior) + Maia human win-probability,
      * keeping play 100% human-like while eliminating 0-ply reflex blunders!
      */
+    private fun countTotalPieces(board: ChessBoard): Int {
+        var c = 0
+        for (i in 0 until 64) {
+            if (board.pieceAtIndex(i) != null) c++
+        }
+        return c
+    }
+
+    /**
+     * Maia Vision v20.0 — 2-Ply Opponent-Reply Human Lookahead + Endgame Precision:
+     * 1) Pass 1: Evaluates Maia's top candidates after our move in 1 batched ONNX pass [N, 64, C],
+     *    reading BOTH 1-ply Value Head (win%) AND Opponent's #1 most likely human reply.
+     * 2) Pass 2: Applies each opponent human reply and runs 1 batched Value Head pass [N, 64, C]
+     *    to evaluate our resulting position 2 plies deep — catching 2-move traps, forks, and counterattacks
+     *    purely with Maia-3's own neural network!
+     * 3) Endgame Precision: When <= 8 pieces remain, boosts Value Head weight so Maia converts cleanly.
+     */
     suspend fun refineWithHumanLookahead(
         board: ChessBoard,
         history: List<ChessBoard>,
         candidates: List<EngineMoveRecommendation>,
         selfElo: Int,
         oppoElo: Int? = null,
-        maxCandidates: Int = 4
+        maxCandidates: Int = 3
     ): List<EngineMoveRecommendation> = mutex.withLock {
         val activeSession = session ?: return@withLock candidates
         val env = ortEnv ?: return@withLock candidates
-        val valOutName = valueOutputName ?: return@withLock candidates
-        if (candidates.size < 2) return@withLock candidates
+        if (valueOutputName == null || candidates.size < 2) return@withLock candidates
 
         val toEval = candidates.take(maxCandidates.coerceIn(2, 4))
         val cSelf = selfElo.coerceIn(600, 2600)
         val cOppo = (oppoElo ?: cSelf).coerceIn(600, 2600)
+        val isEndgame = countTotalPieces(board) <= 8
 
-        val nextBoards = ArrayList<ChessBoard>(toEval.size)
-        val validIndices = ArrayList<Int>(toEval.size)
-        val immediateWinScore = HashMap<Int, Double>()
-
-        for (i in toEval.indices) {
-            val nb = try {
-                board.applyMove(toEval[i].move)
+        val childBoards = ArrayList<ChessBoard>(toEval.size)
+        val childTokens = ArrayList<FloatArray>(toEval.size)
+        for (cand in toEval) {
+            val nextBoard = try {
+                board.applyMove(cand.move)
             } catch (_: Exception) {
-                continue
-            }
-            val oppMoves = MoveGenerator.generateLegalMoves(nb)
-            if (oppMoves.isEmpty()) {
-                // Checkmate = 1.0 win, Stalemate = 0.5 draw
-                immediateWinScore[i] = if (nb.isInCheck(nb.sideToMove)) 1.0 else 0.5
-            } else {
-                nextBoards.add(nb)
-                validIndices.add(i)
-            }
-        }
-
-        val winScores = DoubleArray(toEval.size) { 0.5 }
-        for ((idx, sc) in immediateWinScore) winScores[idx] = sc
-
-        if (nextBoards.isNotEmpty()) {
-            val batchSize = nextBoards.size
-            val perBoardFloats = 64 * tokenChannels
-            val batchTokens = FloatArray(batchSize * perBoardFloats)
-            for (bIdx in nextBoards.indices) {
-                val nb = nextBoards[bIdx]
-                val mirror = nb.sideToMove == Color.BLACK
-                val childHist = (history + nb).takeLast(12)
-                val enc = encodeTokens(nb, childHist, tokenChannels, mirror)
-                System.arraycopy(enc, 0, batchTokens, bIdx * perBoardFloats, perBoardFloats)
-            }
-
-            val valueRows = runBatchValueHead(env, activeSession, valOutName, batchTokens, batchSize, cOppo, cSelf)
-            if (valueRows != null && valueRows.size == batchSize) {
-                for (bIdx in valueRows.indices) {
-                    val row = valueRows[bIdx]
-                    if (row.size >= 3) {
-                        // Opponent perspective [loss, draw, win] -> our winScore = oppLoss + 0.5 * oppDraw
-                        val m = maxOf(row[0], maxOf(row[1], row[2]))
-                        val e0 = exp((row[0] - m).toDouble())
-                        val e1 = exp((row[1] - m).toDouble())
-                        val e2 = exp((row[2] - m).toDouble())
-                        val sum = (e0 + e1 + e2).coerceAtLeast(1e-9)
-                        val ourWinScore = (e0 + 0.5 * e1) / sum
-                        winScores[validIndices[bIdx]] = ourWinScore
-                    }
-                }
-            } else {
                 return@withLock candidates
             }
+            val nextHist = ArrayList<ChessBoard>(history.size + 1).apply {
+                addAll(history)
+                add(nextBoard)
+            }
+            val mirrorForOpp = nextBoard.sideToMove == Color.BLACK
+            childBoards.add(nextBoard)
+            childTokens.add(encodeTokens(nextBoard, nextHist, tokenChannels, mirrorForOpp))
         }
 
-        // Combine Maia Human Prior + Maia Human Value Head (0.65 value weight + 0.35 intuition weight)
-        // Strongly prefers moves with both natural human probability AND high Maia human win rate.
-        val ranked = toEval.indices.map { i ->
-            val prior = (toEval[i].probability ?: 0.10f).toDouble().coerceIn(0.02, 0.99)
-            val valScore = winScores[i]
-            val composite = valScore * 0.72 + prior * 0.28
-            Triple(i, composite, valScore)
+        // Pass 1: Batched [N, 64, C] -> Opponent 1-ply win% AND opponent's #1 most likely human reply
+        val pass1 = runBatchPolicyAndValue(
+            env = env,
+            session = activeSession,
+            tokenList = childTokens,
+            boards = childBoards,
+            selfElo = cOppo,
+            oppoElo = cSelf
+        ) ?: return@withLock candidates
+
+        val our1PlyWin = FloatArray(toEval.size) { i -> (1.0f - pass1[i].first).coerceIn(0f, 1f) }
+
+        // Pass 2 (2-Ply Opponent-Reply): Apply opponent's top human reply for each candidate
+        val ply2Tokens = ArrayList<FloatArray>(toEval.size)
+        val hasPly2 = BooleanArray(toEval.size)
+        for (i in toEval.indices) {
+            val oppReply = pass1[i].second
+            if (oppReply != null) {
+                val afterReply = try {
+                    childBoards[i].applyMove(oppReply)
+                } catch (_: Exception) {
+                    null
+                }
+                if (afterReply != null) {
+                    val hist2 = ArrayList<ChessBoard>(history.size + 2).apply {
+                        addAll(history)
+                        add(childBoards[i])
+                        add(afterReply)
+                    }
+                    val mirrorForUs = afterReply.sideToMove == Color.BLACK
+                    ply2Tokens.add(encodeTokens(afterReply, hist2, tokenChannels, mirrorForUs))
+                    hasPly2[i] = true
+                }
+            }
+        }
+
+        val ply2Values = if (ply2Tokens.isNotEmpty()) {
+            runBatchValueHead(env, activeSession, ply2Tokens, cSelf, cOppo)
+        } else {
+            null
+        }
+
+        var ply2Cursor = 0
+        val ourFinalValue = FloatArray(toEval.size) { i ->
+            val v1 = our1PlyWin[i]
+            if (hasPly2[i] && ply2Values != null && ply2Cursor < ply2Values.size) {
+                val v2 = ply2Values[ply2Cursor++].coerceIn(0f, 1f)
+                0.40f * v1 + 0.60f * v2
+            } else {
+                v1
+            }
+        }
+
+        // Endgame Precision: weight Value Head higher when <= 8 pieces remain
+        val valueWeight = if (isEndgame) 0.72f else 0.56f
+        val policyWeight = 1.0f - valueWeight
+
+        val scored = toEval.mapIndexed { idx, rec ->
+            val policyP = (rec.probability ?: 0.1f).coerceIn(0.01f, 0.99f)
+            val combined = policyWeight * policyP + valueWeight * ourFinalValue[idx]
+            rec to combined
         }.sortedByDescending { it.second }
 
-        val bestWinPct = (ranked.first().third * 100.0).toInt().coerceIn(1, 99)
-        ranked.take(3).mapIndexed { rankIdx, (origIdx, _, wScore) ->
-            val base = toEval[origIdx]
-            val pct = ((base.probability ?: 0.1f) * 100f).toInt().coerceIn(1, 99)
-            val winPct = (wScore * 100.0).toInt().coerceIn(1, 99)
-            val tag = if (rankIdx == 0 && origIdx != 0) "🧠 $pct% (${winPct}%W)" else "$pct%"
-            base.copy(tagText = tag)
+        scored.map { it.first }
+    }
+
+    /**
+     * Runs one batched ONNX forward pass returning (sideToMoveWinProb, topHumanLegalMove) per board.
+     */
+    private fun runBatchPolicyAndValue(
+        env: OrtEnvironment,
+        session: OrtSession,
+        tokenList: List<FloatArray>,
+        boards: List<ChessBoard>,
+        selfElo: Int,
+        oppoElo: Int
+    ): List<Pair<Float, Move?>>? {
+        val vName = valueOutputName ?: return null
+        val batch = tokenList.size
+        if (batch == 0) return null
+        val singleSize = tokenList[0].size
+        val useBatch = supportsDynamicBatch || batch == 1
+
+        if (useBatch) {
+            val flat = FloatArray(singleSize * batch)
+            for (i in 0 until batch) {
+                System.arraycopy(tokenList[i], 0, flat, i * singleSize, singleSize)
+            }
+            val inputs = LinkedHashMap<String, OnnxTensor>(3)
+            val created = ArrayList<OnnxTensor>(3)
+            try {
+                val tok = OnnxTensor.createTensor(env, FloatBuffer.wrap(flat), longArrayOf(batch.toLong(), 64L, tokenChannels.toLong()))
+                created.add(tok)
+                inputs[tokenInputName] = tok
+                selfEloInputName?.let { name ->
+                    val t = createRepeatedEloTensor(env, selfElo, batch, eloIsInt64)
+                    created.add(t)
+                    inputs[name] = t
+                }
+                oppoEloInputName?.let { name ->
+                    val t = createRepeatedEloTensor(env, oppoElo, batch, eloIsInt64)
+                    created.add(t)
+                    inputs[name] = t
+                }
+                session.run(inputs).use { result ->
+                    val valRaw = result.get(vName).orElse(null)?.value
+                    val polRaw = result.get(policyOutputName).orElse(result[0]).value
+                    val valBatch = valRaw as? Array<*>
+                    val polBatch = polRaw as? Array<*>
+                    if (valBatch != null && polBatch != null && valBatch.size >= batch && polBatch.size >= batch) {
+                        return List(batch) { i ->
+                            val vLogits = valBatch[i] as? FloatArray
+                            val pLogits = polBatch[i] as? FloatArray
+                            val wp = if (vLogits != null) valueLogitsToWinProb(vLogits) else 0.5f
+                            val topMove = if (pLogits != null) {
+                                val b = boards[i]
+                                val legal = MoveGenerator.generateLegalMoves(b)
+                                selectTopKLegalMoves(pLogits, legal, b.sideToMove == Color.BLACK, selfElo, EngineSource.MAIA_ELO_1, 1).firstOrNull()?.move
+                            } else null
+                            wp to topMove
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                supportsDynamicBatch = false
+            } finally {
+                created.forEach { runCatching { it.close() } }
+            }
         }
+        // Fallback for batch=1 models
+        val singleVals = runBatchValueHead(env, session, tokenList, selfElo, oppoElo) ?: return null
+        return List(batch) { i -> singleVals[i] to null }
+    }
+
+    private fun valueLogitsToWinProb(v: FloatArray): Float {
+        if (v.size < 3) return 0.5f
+        val maxV = maxOf(v[0], v[1], v[2]).toDouble()
+        val eLoss = exp(v[0] - maxV)
+        val eDraw = exp(v[1] - maxV)
+        val eWin = exp(v[2] - maxV)
+        val sum = (eLoss + eDraw + eWin).coerceAtLeast(1e-9)
+        return ((eWin + 0.5 * eDraw) / sum).toFloat().coerceIn(0f, 1f)
     }
 
     private fun runBatchValueHead(

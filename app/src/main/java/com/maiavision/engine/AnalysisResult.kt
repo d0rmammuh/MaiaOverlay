@@ -32,6 +32,8 @@ data class AnalysisResult(
     val blunderShieldTriggered: Boolean = false,
     val shieldedMaiaMove: Move? = null,
     val shieldReason: String? = null,
+    val blunderMoves: Map<Move, String> = emptyMap(),
+    val dualEloAgreedOnTop: Boolean = false,
     val timestampMs: Long = System.currentTimeMillis()
 ) {
     val evalWhiteCp: Int? get() = stockfish?.centipawns
