@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,14 +23,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Assessment
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Speed
@@ -54,6 +56,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,14 +67,12 @@ import com.maiavision.assets.MaiaSlotStatus
 import com.maiavision.engine.MaiaDiagnosticsSnapshot
 
 /**
- * Maia Vision v19.0 — Redesigned 2-Row Frosted Neon Glass Floating Command Bar (Command Pill v2).
+ * Maia Vision v19.0 — Neon Glass Floating Command Bar (Command Pill v2).
  *
- * Shows at a glance (without ever opening Settings):
- * - Active Game Mode / Time Control (Bullet / Blitz / Rapid / Puzzle)
- * - Active Engine Mode (Maia ELO <-> SF Only, 1-tap toggle)
- * - Active ONNX File & Slot (e.g. `⚖️ 23M • maia3-23m.fp32.onnx • 52ms`, 1-tap slot cycle)
- * - Live Eval Score
- * - Quick actions: Arrows, Flip, Sync, Review, Studio, Collapse to Mini Orb
+ * Matches the custom sleek 3-tier Neon Cyan-to-Purple Glass HUD layout:
+ * - Row 1: [● Live/Mode] | [Knight + Maia ELO / Engine Active] | [Chip + 23M / Model] | [Bars + 0.0 / Eval]
+ * - Row 2: [Green Chip] ON: maia3-23m.fp32.onnx (87MB)                              [>]
+ * - Row 3: [Glowing Eye Pill] | [⇅] [↻] [📊] [🎛] [⌄]  (clean rounded pills, zero overlap)
  */
 @Composable
 internal fun MaiaCommandPillV2(
@@ -100,42 +101,56 @@ internal fun MaiaCommandPillV2(
     var isCollapsed by remember { mutableStateOf(false) }
 
     val gameModeLabel = when {
-        isPuzzleMode -> "🧩 Puzzle"
-        detectedTimeControl.contains("Bullet", ignoreCase = true) -> "⚡ Bullet"
-        detectedTimeControl.contains("Blitz", ignoreCase = true) -> "🔥 Blitz"
-        detectedTimeControl.contains("Rapid", ignoreCase = true) -> "♟ Rapid"
-        detectedTimeControl.isNotEmpty() -> "♟ $detectedTimeControl"
-        else -> "♟ Live"
+        isPuzzleMode -> "Puzzle"
+        detectedTimeControl.contains("Bullet", ignoreCase = true) -> "Bullet"
+        detectedTimeControl.contains("Blitz", ignoreCase = true) -> "Blitz"
+        detectedTimeControl.contains("Rapid", ignoreCase = true) -> "Rapid"
+        detectedTimeControl.isNotEmpty() -> detectedTimeControl
+        else -> "Live"
     }
 
     val onnxLoaded = maiaDiagnostics.isLoaded
-    val onnxDotColor = when {
+    val liveDotColor = when {
         isSwitchingModel -> Color(0xFFFBBF24)
         pureStockfishMode -> Color(0xFF38BDF8)
-        onnxLoaded -> Color(0xFF10B981)
+        onnxLoaded -> Color(0xFF10F58A)
         else -> Color(0xFFEF4444)
     }
 
-    val activeSlotBadge = when {
-        isSwitchingModel -> "⏳ Loading..."
-        activeSlot != null && onnxLoaded -> {
-            val ms = if (maiaDiagnostics.lastInferenceMs > 0L) " ${maiaDiagnostics.lastInferenceMs}ms" else ""
-            "${activeSlot.badgeEmoji} ${activeSlot.shortTag}$ms"
-        }
-        onnxLoaded -> "🧠 ONNX"
+    val engineTitle = if (pureStockfishMode) "Stockfish" else "Maia $maiaElo1"
+    val engineSub = when {
+        isSwitchingModel -> "⚡ Switching..."
+        pureStockfishMode -> "⚡ SF Active"
+        onnxLoaded -> "⚡ Engine Active"
         else -> "⚠ No ONNX"
     }
-
-    val activeOnnxFileText = when {
-        isSwitchingModel -> "Switching ONNX slot..."
-        onnxLoaded && maiaDiagnostics.fileName.isNotEmpty() -> {
-            val sizeMb = if (maiaDiagnostics.fileSizeBytes > 0L) {
-                String.format(" (%.0fMB)", maiaDiagnostics.fileSizeBytes / (1024.0 * 1024.0))
-            } else ""
-            "ON: ${maiaDiagnostics.fileName}$sizeMb"
-        }
-        else -> "ONNX: Off • Tap Engine to download"
+    val engineSubColor = when {
+        isSwitchingModel -> Color(0xFFFBBF24)
+        pureStockfishMode -> Color(0xFF38BDF8)
+        onnxLoaded -> Color(0xFF10F58A)
+        else -> Color(0xFFF87171)
     }
+
+    val slotValueText = when {
+        isSwitchingModel -> "..."
+        activeSlot != null && onnxLoaded -> activeSlot.shortTag
+        onnxLoaded -> "ONNX"
+        else -> "OFF"
+    }
+    val slotSubText = when {
+        isSwitchingModel -> "Loading"
+        onnxLoaded && maiaDiagnostics.lastInferenceMs > 0L -> "${maiaDiagnostics.lastInferenceMs}ms"
+        else -> "Model"
+    }
+
+    val activeOnnxFileName = when {
+        isSwitchingModel -> "Switching ONNX slot..."
+        onnxLoaded && maiaDiagnostics.fileName.isNotEmpty() -> maiaDiagnostics.fileName
+        else -> "No ONNX loaded"
+    }
+    val activeOnnxSizeTag = if (onnxLoaded && maiaDiagnostics.fileSizeBytes > 0L) {
+        String.format("(%.0fMB)", maiaDiagnostics.fileSizeBytes / (1024.0 * 1024.0))
+    } else ""
 
     AnimatedContent(
         targetState = isCollapsed,
@@ -146,10 +161,10 @@ internal fun MaiaCommandPillV2(
             // Sleek Mini Orb mode
             Surface(
                 shape = RoundedCornerShape(99.dp),
-                color = Color(0xEE0B1224),
+                color = Color(0xEE091224),
                 border = BorderStroke(
-                    1.2.dp,
-                    Brush.horizontalGradient(listOf(theme.primary.copy(alpha = 0.85f), theme.secondary.copy(alpha = 0.85f)))
+                    1.3.dp,
+                    Brush.horizontalGradient(listOf(Color(0xFF00D4FF), Color(0xFFA855F7)))
                 ),
                 shadowElevation = 14.dp,
                 modifier = Modifier.clickable {
@@ -158,15 +173,15 @@ internal fun MaiaCommandPillV2(
                 }
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
                     Box(
                         modifier = Modifier
                             .size(8.dp)
                             .clip(CircleShape)
-                            .background(onnxDotColor)
+                            .background(liveDotColor)
                     )
                     Text(
                         text = if (pureStockfishMode) "SF" else (activeSlot?.shortTag ?: "Maia"),
@@ -176,235 +191,372 @@ internal fun MaiaCommandPillV2(
                     )
                     Text(
                         text = evalScore,
-                        color = theme.primary,
+                        color = Color(0xFF38BDF8),
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
             }
         } else {
-            // Expanded 2-Row Frosted Neon Glass Command Pill v2
-            val shape = RoundedCornerShape(22.dp)
+            // Pixel-Faithful Neon Cyan-to-Purple Glass Command Card
+            val cardShape = RoundedCornerShape(18.dp)
             Surface(
-                shape = shape,
+                shape = cardShape,
                 color = Color.Transparent,
                 border = BorderStroke(
-                    1.2.dp,
-                    Brush.linearGradient(
+                    1.4.dp,
+                    Brush.horizontalGradient(
                         listOf(
-                            theme.primary.copy(alpha = 0.72f),
-                            theme.secondary.copy(alpha = 0.55f),
-                            Color.White.copy(alpha = 0.16f)
+                            Color(0xFF00D4FF),
+                            Color(0xFF3B82F6),
+                            Color(0xFF8B5CF6),
+                            Color(0xFFD946EF)
                         )
                     )
                 ),
-                shadowElevation = 18.dp
+                shadowElevation = 20.dp
             ) {
                 Column(
                     modifier = Modifier
+                        .width(342.dp)
                         .background(
-                            Brush.verticalGradient(
-                                listOf(Color(0xF010192E), Color(0xF5070C1A))
+                            Brush.horizontalGradient(
+                                listOf(
+                                    Color(0xF0081428),
+                                    Color(0xF20C142B),
+                                    Color(0xF0171132)
+                                )
                             )
                         )
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                        .padding(horizontal = 11.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // ROW 1: Always-Visible Mode + Engine + Active ONNX Slot + Eval
+                    // ROW 1: [● Live] | [Knight + Maia 2400 / ⚡ Engine Active] | [Chip + 23M / Model] | [Bars + 0.0 / Eval]
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        horizontalArrangement = Arrangement.spacedBy(9.dp)
                     ) {
-                        // Game Mode / Time Control Pill
-                        Surface(
-                            shape = RoundedCornerShape(99.dp),
-                            color = Color.White.copy(alpha = 0.08f),
-                            border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.16f))
-                        ) {
-                            Text(
-                                text = gameModeLabel,
-                                color = Color(0xFFE2E8F0),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                            )
-                        }
-
-                        // 1-Tap Engine Mode Pill (Maia ELO <-> SF Only)
-                        Surface(
-                            shape = RoundedCornerShape(99.dp),
-                            color = if (pureStockfishMode) Color(0x2E38BDF8) else Color(0x2810B981),
-                            border = BorderStroke(
-                                0.8.dp,
-                                if (pureStockfishMode) Color(0xFF38BDF8) else Color(0xFF10B981)
-                            ),
+                        // 1. Live / Game Mode Pill
+                        Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(99.dp))
-                                .clickable {
-                                    onWakeDock()
-                                    onTogglePureStockfish()
-                                }
-                        ) {
-                            Text(
-                                text = if (pureStockfishMode) "SF Only" else "Maia $maiaElo1",
-                                color = if (pureStockfishMode) Color(0xFF7DD3FC) else Color(0xFF6EE7B7),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                            )
-                        }
-
-                        // 1-Tap Active ONNX Slot Switcher Pill
-                        Surface(
-                            shape = RoundedCornerShape(99.dp),
-                            color = theme.primary.copy(alpha = 0.14f),
-                            border = BorderStroke(0.8.dp, theme.primary.copy(alpha = 0.55f)),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(99.dp))
-                                .clickable {
-                                    onWakeDock()
-                                    onCycleSlot()
-                                }
+                                .background(Color(0x88101C36))
+                                .border(0.8.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(99.dp))
+                                .padding(horizontal = 9.dp, vertical = 5.dp)
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(6.dp)
+                                        .size(8.dp)
                                         .clip(CircleShape)
-                                        .background(onnxDotColor)
+                                        .background(liveDotColor)
                                 )
                                 Text(
-                                    text = activeSlotBadge,
-                                    color = Color.White,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold
+                                    text = gameModeLabel,
+                                    color = Color(0xFFF1F5F9),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             }
                         }
 
-                        // Crisp Eval Score
-                        Text(
-                            text = evalScore,
-                            color = theme.primary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            modifier = Modifier.padding(start = 2.dp)
-                        )
+                        PillVerticalDivider(heightDp = 24)
+
+                        // 2. Knight Logo + Maia ELO / Engine Active (1-tap toggles Maia <-> SF Only)
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    onWakeDock()
+                                    onTogglePureStockfish()
+                                }
+                                .padding(horizontal = 2.dp, vertical = 1.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.ic_maia_vision_logo),
+                                contentDescription = "Maia Vision",
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(RoundedCornerShape(7.dp))
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                Text(
+                                    text = engineTitle,
+                                    color = Color.White,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = engineSub,
+                                    color = engineSubColor,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
+                        PillVerticalDivider(heightDp = 24)
+
+                        // 3. Chip Icon + Active Model Size (23M) / Latency (1-tap cycles slots)
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    onWakeDock()
+                                    onCycleSlot()
+                                }
+                                .padding(horizontal = 2.dp, vertical = 1.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Memory,
+                                contentDescription = "Switch Model Slot",
+                                tint = Color(0xFFB6C6E3),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                Text(
+                                    text = slotValueText,
+                                    color = Color.White,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = slotSubText,
+                                    color = Color(0xFF8FA3C7),
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
+                        PillVerticalDivider(heightDp = 24)
+
+                        // 4. Bar Chart Icon + Live Eval
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.BarChart,
+                                contentDescription = "Eval",
+                                tint = Color(0xFF60A5FA),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                Text(
+                                    text = evalScore,
+                                    color = Color.White,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = "Eval",
+                                    color = Color(0xFF8FA3C7),
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
 
-                    // Active ONNX Filename Indicator Strip (Always visible without opening Settings)
+                    // Thin Horizontal Glass Divider
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(0.8.dp)
+                            .background(Color.White.copy(alpha = 0.11f))
+                    )
+
+                    // ROW 2: [Green Chip] ON: maia3-23m.fp32.onnx (87MB) [>]
                     Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                onWakeDock()
+                                onTogglePanel()
+                            }
+                            .padding(horizontal = 2.dp, vertical = 1.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Memory,
+                                contentDescription = null,
+                                tint = if (onnxLoaded) Color(0xFF10F58A) else Color(0xFFF87171),
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = if (onnxLoaded) "ON:" else "OFF:",
+                                color = Color(0xFF94A3B8),
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = activeOnnxFileName,
+                                color = Color(0xFFF1F5F9),
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (activeOnnxSizeTag.isNotEmpty()) {
+                                Text(
+                                    text = activeOnnxSizeTag,
+                                    color = Color(0xFF94A3B8),
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Normal
+                                )
+                            }
+                        }
                         Icon(
-                            imageVector = Icons.Rounded.Memory,
-                            contentDescription = null,
-                            tint = if (onnxLoaded) Color(0xFF34D399) else Color(0xFF94A3B8),
-                            modifier = Modifier.size(11.dp)
-                        )
-                        Text(
-                            text = activeOnnxFileText,
-                            color = if (onnxLoaded) Color(0xFF94A3B8) else Color(0xFFFCA5A5),
-                            fontSize = 9.5.sp,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = "Open Studio",
+                            tint = Color(0xFFCBD5E1),
+                            modifier = Modifier.size(16.dp)
                         )
                     }
 
-                    // ROW 2: Quick Action Icon Row
+                    // Thin Horizontal Glass Divider
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(0.8.dp)
+                            .background(Color.White.copy(alpha = 0.11f))
+                    )
+
+                    // ROW 3: [Glowing Eye Pill] | [⇅] [↻] [📊] [🎛] [⌄] (Zero-overlap rounded pills)
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
-                        PillIconBtn(
-                            active = arrowsEnabled,
-                            activeBg = Color(0x2E10B981),
-                            tint = if (arrowsEnabled) Color(0xFF34D399) else Color(0xFF64748B),
-                            onClick = { onWakeDock(); onToggleArrows() }
+                        // Primary Glowing Cyan Eye Button (Arrows Toggle)
+                        val eyeShape = RoundedCornerShape(12.dp)
+                        Box(
+                            modifier = Modifier
+                                .width(52.dp)
+                                .height(34.dp)
+                                .clip(eyeShape)
+                                .background(
+                                    if (arrowsEnabled) {
+                                        Brush.verticalGradient(
+                                            listOf(Color(0x5500B4FF), Color(0x3A2563EB))
+                                        )
+                                    } else {
+                                        Brush.verticalGradient(
+                                            listOf(Color(0xAA131C34), Color(0xAA0D1426))
+                                        )
+                                    }
+                                )
+                                .border(
+                                    width = if (arrowsEnabled) 1.3.dp else 0.8.dp,
+                                    color = if (arrowsEnabled) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.14f),
+                                    shape = eyeShape
+                                )
+                                .clickable {
+                                    onWakeDock()
+                                    onToggleArrows()
+                                },
+                            contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = if (arrowsEnabled) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
                                 contentDescription = "Toggle Arrows",
-                                tint = if (arrowsEnabled) Color(0xFF34D399) else Color(0xFF64748B),
-                                modifier = Modifier.size(17.dp)
+                                tint = if (arrowsEnabled) Color.White else Color(0xFF64748B),
+                                modifier = Modifier.size(19.dp)
                             )
                         }
 
-                        PillIconBtn(
+                        PillVerticalDivider(heightDp = 22)
+
+                        // 5 Clean Equal Rounded-Pill Action Buttons (Zero Overlap!)
+                        CommandActionPill(
                             active = manualFlipOverride != null,
-                            activeBg = Color(0x2E38BDF8),
-                            tint = if (manualFlipOverride != null) Color(0xFF38BDF8) else Color(0xFFCBD5E1),
+                            activeColor = Color(0xFF38BDF8),
+                            modifier = Modifier.weight(1f),
                             onClick = { onWakeDock(); onToggleFlip() }
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.SwapVert,
                                 contentDescription = "Flip Board",
-                                tint = if (manualFlipOverride != null) Color(0xFF38BDF8) else Color(0xFFCBD5E1),
-                                modifier = Modifier.size(17.dp)
+                                tint = if (manualFlipOverride != null) Color(0xFF38BDF8) else Color(0xFFE2E8F0),
+                                modifier = Modifier.size(18.dp)
                             )
                         }
 
-                        PillIconBtn(
+                        CommandActionPill(
                             active = false,
-                            activeBg = Color.Transparent,
-                            tint = Color(0xFFCBD5E1),
+                            activeColor = Color(0xFF38BDF8),
+                            modifier = Modifier.weight(1f),
                             onClick = { onWakeDock(); onForceSync() }
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Refresh,
                                 contentDescription = "Force Sync",
-                                tint = Color(0xFFCBD5E1),
-                                modifier = Modifier.size(16.dp)
+                                tint = Color(0xFFE2E8F0),
+                                modifier = Modifier.size(18.dp)
                             )
                         }
 
-                        PillIconBtn(
+                        CommandActionPill(
                             active = isReviewOpen,
-                            activeBg = Color(0x2EF59E0B),
-                            tint = if (isReviewOpen) Color(0xFFFBBF24) else Color(0xFFCBD5E1),
+                            activeColor = Color(0xFFFBBF24),
+                            modifier = Modifier.weight(1f),
                             onClick = { onWakeDock(); onOpenReview() }
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Assessment,
+                                imageVector = Icons.Rounded.BarChart,
                                 contentDescription = "Game Review",
-                                tint = if (isReviewOpen) Color(0xFFFBBF24) else Color(0xFFCBD5E1),
-                                modifier = Modifier.size(17.dp)
+                                tint = if (isReviewOpen) Color(0xFFFBBF24) else Color(0xFFE2E8F0),
+                                modifier = Modifier.size(18.dp)
                             )
                         }
 
-                        PillIconBtn(
+                        CommandActionPill(
                             active = isPanelOpen,
-                            activeBg = theme.primary.copy(alpha = 0.24f),
-                            tint = if (isPanelOpen) theme.primary else Color(0xFFE2E8F0),
+                            activeColor = Color(0xFFA855F7),
+                            modifier = Modifier.weight(1f),
                             onClick = { onWakeDock(); onTogglePanel() }
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Tune,
                                 contentDescription = "Studio Panel",
-                                tint = if (isPanelOpen) theme.primary else Color(0xFFE2E8F0),
-                                modifier = Modifier.size(17.dp)
+                                tint = if (isPanelOpen) Color(0xFFC084FC) else Color(0xFFE2E8F0),
+                                modifier = Modifier.size(18.dp)
                             )
                         }
 
-                        Spacer(Modifier.width(2.dp))
-
-                        PillIconBtn(
+                        CommandActionPill(
                             active = false,
-                            activeBg = Color.White.copy(alpha = 0.06f),
-                            tint = Color(0xFF94A3B8),
+                            activeColor = Color(0xFF94A3B8),
+                            modifier = Modifier.weight(1f),
                             onClick = { onWakeDock(); isCollapsed = true }
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.ExpandMore,
-                                contentDescription = "Collapse Pill",
-                                tint = Color(0xFF94A3B8),
-                                modifier = Modifier.size(17.dp)
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = "Collapse",
+                                tint = Color(0xFFCBD5E1),
+                                modifier = Modifier.size(19.dp)
                             )
                         }
                     }
@@ -415,24 +567,38 @@ internal fun MaiaCommandPillV2(
 }
 
 @Composable
-private fun PillIconBtn(
+private fun PillVerticalDivider(heightDp: Int) {
+    Box(
+        modifier = Modifier
+            .width(1.dp)
+            .height(heightDp.dp)
+            .background(Color.White.copy(alpha = 0.14f))
+    )
+}
+
+@Composable
+private fun CommandActionPill(
     active: Boolean,
-    activeBg: Color,
-    tint: Color,
+    activeColor: Color,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
     content: @Composable () -> Unit
 ) {
-    IconButton(
-        onClick = onClick,
-        modifier = Modifier
-            .size(32.dp)
-            .clip(CircleShape)
-            .background(if (active) activeBg else Color.White.copy(alpha = 0.05f))
-            .border(
-                width = if (active) 0.9.dp else 0.6.dp,
-                color = if (active) tint.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.10f),
-                shape = CircleShape
+    val shape = RoundedCornerShape(12.dp)
+    Box(
+        modifier = modifier
+            .height(34.dp)
+            .clip(shape)
+            .background(
+                if (active) activeColor.copy(alpha = 0.22f) else Color(0x99161E38)
             )
+            .border(
+                width = if (active) 1.dp else 0.8.dp,
+                color = if (active) activeColor.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.12f),
+                shape = shape
+            )
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
     ) {
         content()
     }
@@ -464,7 +630,7 @@ internal fun MultiModelHubCard(
     onRunSelfTest: () -> Unit
 ) {
     NeonGlassCard(theme = theme, accentBorder = theme.primary.copy(alpha = 0.55f)) {
-        // Header + Auto-Switch Toggle
+        // Header (23997.png inspired: Maia-3 Model Manager + 3 slots badge)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -472,20 +638,34 @@ internal fun MultiModelHubCard(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = theme.primary, modifier = Modifier.size(18.dp))
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(theme.primary.copy(alpha = 0.16f))
+                        .border(1.dp, theme.primary.copy(alpha = 0.42f), RoundedCornerShape(9.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.Memory, contentDescription = null, tint = theme.primary, modifier = Modifier.size(16.dp))
+                }
                 Column {
-                    Text("Maia-3 Multi-Model (3 Slots)", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
-                    val activeText = if (diagnostics.isLoaded) {
-                        "ON: ${diagnostics.fileName} • ${diagnostics.threadCount}T • ${diagnostics.avgInferenceMs}ms"
-                    } else {
-                        "No ONNX active • Download or Import below"
+                    Text("Maia-3 Model Manager", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
+                    val activeText = when {
+                        isSwitchingModel -> "Loading Maia-3 ONNX..."
+                        diagnostics.isLoaded -> "ON: ${diagnostics.fileName} • ${diagnostics.threadCount}T • ${diagnostics.avgInferenceMs}ms"
+                        else -> "No ONNX active • Tap Use or Get"
+                    }
+                    val statusColor = when {
+                        isSwitchingModel -> Color(0xFFFBBF24)
+                        diagnostics.isLoaded -> Color(0xFF34D399)
+                        else -> Color(0xFFFCA5A5)
                     }
                     Text(
                         text = activeText,
-                        color = if (diagnostics.isLoaded) Color(0xFF34D399) else Color(0xFFFCA5A5),
+                        color = statusColor,
                         fontSize = 9.5.sp,
                         fontFamily = FontFamily.Monospace,
                         maxLines = 1,
@@ -493,30 +673,42 @@ internal fun MultiModelHubCard(
                     )
                 }
             }
+            val installedCount = slotStatuses.count { it.isInstalled }
+            Surface(
+                shape = RoundedCornerShape(99.dp),
+                color = Color(0xFF141E38),
+                border = BorderStroke(0.9.dp, Color.White.copy(alpha = 0.16f))
+            ) {
+                Text(
+                    text = "$installedCount/3 slots",
+                    color = Color(0xFFCBD5E1),
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
         }
 
-        // Auto-Switch by Time Control Row
+        // Auto-Switch by Time Control Row (with NeonSpringSwitch)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(11.dp))
                 .background(Color.White.copy(alpha = 0.04f))
+                .border(0.8.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(11.dp))
                 .clickable { onToggleAutoSwitch() }
-                .padding(horizontal = 9.dp, vertical = 5.dp),
+                .padding(horizontal = 10.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("Auto-Switch by Time Control", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                Text("Bullet → 5M • Blitz → 23M • Rapid → 79M", color = Color(0xFF94A3B8), fontSize = 9.5.sp)
+                Text("Auto-Switch by Time Control", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                Text("Bullet • 5M / Blitz • 23M / Rapid • 79M", color = Color(0xFF94A3B8), fontSize = 9.5.sp)
             }
-            Switch(
+            NeonSpringSwitch(
                 checked = autoSwitchByTc,
-                onCheckedChange = { onToggleAutoSwitch() },
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = theme.primary
-                )
+                theme = theme,
+                onToggle = onToggleAutoSwitch
             )
         }
 
@@ -692,28 +884,45 @@ internal fun MultiModelHubCard(
             }
         }
 
-        // Self-Test / Live Diagnostics button
-        Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = Color.White.copy(alpha = 0.06f),
-            border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.14f)),
+        // Sleek Cyan-to-Purple Neon Gradient Self-Test Button (23997.png inspired)
+        val btnShape = RoundedCornerShape(99.dp)
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
+                .clip(btnShape)
+                .background(
+                    if (diagnostics.isLoaded) {
+                        Brush.horizontalGradient(
+                            listOf(Color(0xFF06B6D4), Color(0xFF3B82F6), Color(0xFF8B5CF6))
+                        )
+                    } else {
+                        Brush.horizontalGradient(
+                            listOf(Color(0xFF1E293B), Color(0xFF1E293B))
+                        )
+                    }
+                )
+                .border(
+                    width = 1.dp,
+                    brush = Brush.horizontalGradient(
+                        listOf(Color(0xFF67E8F9), Color(0xFFA855F7))
+                    ),
+                    shape = btnShape
+                )
                 .clickable(enabled = diagnostics.isLoaded && !isTestingMaia) { onRunSelfTest() }
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center
             ) {
-                Icon(Icons.Rounded.Speed, contentDescription = null, tint = theme.primary, modifier = Modifier.size(14.dp))
+                Icon(Icons.Rounded.Speed, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
                 Spacer(Modifier.width(6.dp))
                 Text(
                     text = if (isTestingMaia) "Running Benchmark..." else "Run Live Self-Test (${diagnostics.tokenShape})",
                     color = Color.White,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Bold
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold
                 )
             }
         }

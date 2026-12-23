@@ -769,16 +769,27 @@ class WebChessActivity : ComponentActivity() {
 
         lifecycleScope.launch {
             currentPrefs = prefsRepo.preferencesFlow.first()
-            hudState = hudState.copy(prefs = currentPrefs)
-            modelManager.refreshStatus()
-            engineCoordinator.initializeEngines(preferredMaiaSlot)
+            val preSlots = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                modelManager.refreshStatus()
+                modelManager.getAllSlotStatuses()
+            }
+            val hasAnyInstalled = preSlots.any { it.isInstalled }
+            hudState = hudState.copy(
+                prefs = currentPrefs,
+                slotStatuses = preSlots,
+                isSwitchingModel = hasAnyInstalled
+            )
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                engineCoordinator.initializeEngines(preferredMaiaSlot)
+            }
             val diag = engineCoordinator.getMaiaDiagnostics()
             val slots = modelManager.getAllSlotStatuses()
             runOnUiThread {
                 hudState = hudState.copy(
                     maiaDiagnostics = diag,
                     activeSlot = engineCoordinator.activeModelSlot,
-                    slotStatuses = slots
+                    slotStatuses = slots,
+                    isSwitchingModel = false
                 )
                 updateHudFromAnalysis(lastAnalysis)
             }
@@ -2414,7 +2425,7 @@ private fun WebStudioHudOverlay(
     }
 
     val dockAlpha by animateFloatAsState(
-        targetValue = if (isDimmed) 0.40f else 1.0f,
+        targetValue = if (isDimmed) 0.86f else 1.0f,
         animationSpec = tween(durationMillis = 320),
         label = "dockAlpha"
     )
@@ -2578,13 +2589,13 @@ private fun WebStudioHudOverlay(
                         )
                     )
                     .border(
-                        width = 1.2.dp,
+                        width = 1.4.dp,
                         brush = Brush.linearGradient(
                             listOf(
-                                theme.primary.copy(alpha = 0.65f),
-                                theme.secondary.copy(alpha = 0.45f),
-                                ComposeColor.White.copy(alpha = 0.14f),
-                                theme.secondary.copy(alpha = 0.55f)
+                                ComposeColor(0xFF00D4FF),
+                                ComposeColor(0xFF3B82F6),
+                                ComposeColor(0xFF8B5CF6),
+                                ComposeColor(0xFFD946EF)
                             )
                         ),
                         shape = drawerShape
@@ -2631,7 +2642,7 @@ private fun WebStudioHudOverlay(
                             val tc = if (state.detectedTimeControl.isNotEmpty()) " • ${state.detectedTimeControl}" else ""
                             val modeTag = if (state.isPuzzleMode) " • Deep" else ""
                             Text(
-                                text = "v19.0 • ${state.site} • ${state.turnLabel}$tc$modeTag",
+                                text = "v19.1 • ${state.site} • ${state.turnLabel}$tc$modeTag",
                                 color = theme.primary,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Medium,
@@ -2717,16 +2728,6 @@ private fun WebStudioHudOverlay(
                                             }
                                         }
                                     }
-
-                                    LiveWdlBarCard(
-                                        wdl = state.wdlProbs,
-                                        theme = theme
-                                    )
-
-                                    MaterialAndKingSafetyCard(
-                                        insights = state.boardInsights,
-                                        theme = theme
-                                    )
 
                                     if (state.humanEngineSplitNote != null) {
                                         HumanEngineSplitBanner(
@@ -2843,12 +2844,15 @@ private fun WebStudioHudOverlay(
                                                         .weight(1f)
                                                         .clip(pShape)
                                                         .background(
-                                                            if (active) theme.primary.copy(alpha = 0.26f)
-                                                            else ComposeColor(0xFF131B33)
+                                                            if (active) Brush.horizontalGradient(
+                                                                listOf(ComposeColor(0xFF06B6D4), ComposeColor(0xFF00D4FF))
+                                                            ) else Brush.horizontalGradient(
+                                                                listOf(ComposeColor(0xFF121A32), ComposeColor(0xFF121A32))
+                                                            )
                                                         )
                                                         .border(
-                                                            1.dp,
-                                                            if (active) theme.primary else ComposeColor.White.copy(alpha = 0.10f),
+                                                            if (active) 1.2.dp else 1.dp,
+                                                            if (active) ComposeColor(0xFF67E8F9) else ComposeColor.White.copy(alpha = 0.12f),
                                                             pShape
                                                         )
                                                         .clickable { onSelectSpeed(preset) }
@@ -2866,43 +2870,33 @@ private fun WebStudioHudOverlay(
                                         }
                                     }
 
-                                    // Quick Actions
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                        modifier = Modifier.padding(horizontal = 2.dp)
-                                    ) {
-                                        Icon(Icons.Rounded.Bolt, contentDescription = null, tint = theme.primary, modifier = Modifier.size(14.dp))
-                                        Text("Quick Actions", color = ComposeColor(0xFFCBD5E1), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                    }
-
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        StudioChip(
-                                            label = if (state.myTurnOnly) "My Turn: ON" else "My Turn",
-                                            active = state.myTurnOnly,
-                                            activeColor = theme.primary.copy(alpha = 0.35f),
-                                            onClick = onToggleMyTurn
-                                        )
-                                        StudioChip(
-                                            label = buildString {
-                                                append(if (state.isFlipped) "Flip: B" else "Flip: W")
-                                                if (state.manualFlipOverride != null) append(" 🔒")
-                                            },
-                                            active = state.isFlipped || state.manualFlipOverride != null,
-                                            activeColor = if (state.manualFlipOverride != null) ComposeColor(0xFFB45309) else ComposeColor(0xFF334155),
-                                            onClick = onToggleFlip
-                                        )
-                                        StudioChip("Sync", true, theme.secondary.copy(alpha = 0.65f), onForceSync)
-                                    }
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        val turnText = when (state.manualTurnOverride) {
-                                            com.maiavision.chess.Color.WHITE -> "Turn: W*"
-                                            com.maiavision.chess.Color.BLACK -> "Turn: B*"
-                                            null -> "Turn: Auto"
+                                    // Quick Controls (Unique controls only; Flip & Sync live on Floating Pill)
+                                    NeonGlassCard(theme = theme) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Bolt, contentDescription = null, tint = theme.primary, modifier = Modifier.size(15.dp))
+                                            Text("Turn & Controls", color = ComposeColor.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                                         }
-                                        StudioChip(turnText, state.manualTurnOverride != null, theme.primary.copy(alpha = 0.45f), onToggleTurnOverride)
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                            StudioChip(
+                                                label = if (state.myTurnOnly) "My Turn: ON" else "My Turn",
+                                                active = state.myTurnOnly,
+                                                activeColor = theme.primary.copy(alpha = 0.35f),
+                                                onClick = onToggleMyTurn
+                                            )
+                                            val turnText = when (state.manualTurnOverride) {
+                                                com.maiavision.chess.Color.WHITE -> "Turn: W*"
+                                                com.maiavision.chess.Color.BLACK -> "Turn: B*"
+                                                null -> "Turn: Auto"
+                                            }
+                                            StudioChip(turnText, state.manualTurnOverride != null, theme.primary.copy(alpha = 0.45f), onToggleTurnOverride)
+                                        }
                                         if (state.opponentRating != null) {
-                                            StudioChip("Opp ${state.opponentRating} (+${state.oppEloOffset})", true, ComposeColor(0xFF0D9488), onApplyOppAutoElo)
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                                StudioChip("Match Opp ${state.opponentRating} (+${state.oppEloOffset})", true, ComposeColor(0xFF0D9488), onApplyOppAutoElo)
+                                            }
                                         }
                                     }
 
@@ -3113,18 +3107,6 @@ private fun WebStudioHudOverlay(
                                         onRunSelfTest = onRunMaiaSelfTest
                                     )
 
-                                    // Detailed ONNX Diagnostics Card
-                                    OnnxModelStatusCard(
-                                        diagnostics = state.maiaDiagnostics,
-                                        isImporting = state.isImportingMaia,
-                                        isTesting = state.isTestingMaia,
-                                        banner = state.onnxBanner,
-                                        theme = theme,
-                                        onImportOrReplace = onImportMaiaModel,
-                                        onRemove = onRemoveMaiaModel,
-                                        onRunSelfTest = onRunMaiaSelfTest,
-                                        onDismissBanner = onDismissOnnxBanner
-                                    )
                                 }
 
                                 else -> {
@@ -3357,7 +3339,7 @@ private fun WebStudioHudOverlay(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "Maia Vision v19.0 • Made by @Dormammuh • What's New",
+                            text = "Maia Vision v19.1 • Made by @Dormammuh • What's New",
                             color = ComposeColor(0xFF64748B),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Medium
@@ -4156,110 +4138,187 @@ private class WebBoardArrowView(context: Context) : View(context) {
     }
 
     /**
-     * v19.0: Renders touch-through Live WDL % Bar (above board) + Opponent/Player Material &
-     * King Safety chips right around the chessboard so you never have to open Settings mid-game.
+     * v19.1: Unified, density-scaled (dp) Bottom Telemetry Bar right below the chessboard.
+     * Combines Live WDL % Bar (left 44%) + White Material & King Safety (center 28%) +
+     * Black Material & King Safety (right 28%) into one crisp, super-readable glass strip.
      */
     private fun drawOnBoardTelemetryHud(canvas: Canvas, sqSize: Float) {
         val bLeft = boardRect.left.toFloat()
         val bRight = boardRect.right.toFloat()
-        val bTop = boardRect.top.toFloat()
         val bBottom = boardRect.bottom.toFloat()
         val bW = bRight - bLeft
         if (bW < 180f) return
 
-        val hudH = (sqSize * 0.42f).coerceIn(28f, 38f)
-        val topY = if (bTop >= hudH + 10f) bTop - hudH - 6f else bTop + 4f
+        val dp = resources.displayMetrics.density.coerceAtLeast(1f)
+        val barH = (48f * dp).coerceIn(72f, 128f)
+        val gap = 8f * dp
+        val margin = 6f * dp
+        val barTop = if (height - bBottom >= barH + gap + margin) {
+            bBottom + gap
+        } else {
+            (height - barH - margin).coerceAtLeast(bBottom - barH - 4f * dp)
+        }
+        val barRect = RectF(bLeft, barTop, bRight, barTop + barH)
+        val radius = 14f * dp
 
-        // 1) Compact Live WDL % Bar on top-left of board
-        val wdlW = (bW * 0.46f).coerceIn(170f, 290f)
-        val wdlRect = RectF(bLeft, topY, bLeft + wdlW, topY + hudH)
-        canvas.drawRoundRect(wdlRect, 11f, 11f, hudCardBgPaint)
-        hudCardBorderPaint.color = if (hasHumanEngineSplit) Color.parseColor("#F59E0B") else Color.argb(150, 56, 189, 248)
-        canvas.drawRoundRect(wdlRect, 11f, 11f, hudCardBorderPaint)
+        // Unified obsidian glass backdrop + Cyan-to-Purple neon border
+        hudCardBgPaint.color = Color.argb(238, 9, 15, 34)
+        canvas.drawRoundRect(barRect, radius, radius, hudCardBgPaint)
 
-        hudTextPaint.textSize = (hudH * 0.34f).coerceIn(10f, 13f)
-        val labelY = topY + hudH * 0.46f
+        hudCardBorderPaint.strokeWidth = 1.4f * dp
+        hudCardBorderPaint.shader = if (hasHumanEngineSplit) {
+            null
+        } else {
+            LinearGradient(
+                barRect.left, barRect.top, barRect.right, barRect.bottom,
+                intArrayOf(
+                    Color.parseColor("#00D4FF"),
+                    Color.parseColor("#3B82F6"),
+                    Color.parseColor("#8B5CF6"),
+                    Color.parseColor("#D946EF")
+                ),
+                null,
+                Shader.TileMode.CLAMP
+            )
+        }
+        hudCardBorderPaint.color = if (hasHumanEngineSplit) Color.parseColor("#F59E0B") else Color.WHITE
+        canvas.drawRoundRect(barRect, radius, radius, hudCardBorderPaint)
+        hudCardBorderPaint.shader = null
+
+        val padX = 12f * dp
+        val sec1Right = bLeft + bW * 0.44f
+        val sec2Right = bLeft + bW * 0.72f
+
+        // Vertical glass dividers between the 3 sections
+        hudBarPaint.color = Color.argb(48, 255, 255, 255)
+        val divW = 1.2f * dp
+        val divPadY = 9f * dp
+        canvas.drawRect(sec1Right - divW * 0.5f, barTop + divPadY, sec1Right + divW * 0.5f, barTop + barH - divPadY, hudBarPaint)
+        canvas.drawRect(sec2Right - divW * 0.5f, barTop + divPadY, sec2Right + divW * 0.5f, barTop + barH - divPadY, hudBarPaint)
+
+        // SECTION 1 (Left 44%): Large Live WDL % Bar
+        val wdlLeft = bLeft + padX
+        val wdlRight = sec1Right - padX
+        hudTextPaint.textSize = (12.5f * dp).coerceIn(18f, 34f)
+        val wdlLabelY = barTop + barH * 0.43f
+
         hudTextPaint.textAlign = Paint.Align.LEFT
         hudTextPaint.color = Color.parseColor("#F8FAFC")
-        canvas.drawText("W ${wdlProbs.whitePct}%", wdlRect.left + 9f, labelY, hudTextPaint)
+        canvas.drawText("W ${wdlProbs.whitePct}%", wdlLeft, wdlLabelY, hudTextPaint)
 
         hudTextPaint.textAlign = Paint.Align.CENTER
         hudTextPaint.color = if (hasHumanEngineSplit) Color.parseColor("#FBBF24") else Color.parseColor("#94A3B8")
         val centerTxt = if (hasHumanEngineSplit) "⚡Split • D ${wdlProbs.drawPct}%" else "D ${wdlProbs.drawPct}%"
-        canvas.drawText(centerTxt, wdlRect.centerX(), labelY, hudTextPaint)
+        canvas.drawText(centerTxt, (wdlLeft + wdlRight) * 0.5f, wdlLabelY, hudTextPaint)
 
         hudTextPaint.textAlign = Paint.Align.RIGHT
         hudTextPaint.color = Color.parseColor("#7DD3FC")
-        canvas.drawText("B ${wdlProbs.blackPct}%", wdlRect.right - 9f, labelY, hudTextPaint)
+        canvas.drawText("B ${wdlProbs.blackPct}%", wdlRight, wdlLabelY, hudTextPaint)
 
-        // 3-segment smooth WDL bar below text
-        val segLeft = wdlRect.left + 9f
-        val segRight = wdlRect.right - 9f
-        val segW = (segRight - segLeft).coerceAtLeast(40f)
-        val segTop = topY + hudH * 0.62f
-        val segBot = topY + hudH * 0.84f
+        val segW = (wdlRight - wdlLeft).coerceAtLeast(48f * dp)
+        val segH = 8.5f * dp
+        val segTop = barTop + barH * 0.60f
+        val segBot = (segTop + segH).coerceAtMost(barTop + barH - 6f * dp)
         val total = (wdlProbs.whitePct + wdlProbs.drawPct + wdlProbs.blackPct).coerceAtLeast(1).toFloat()
-        val wEnd = segLeft + segW * (wdlProbs.whitePct / total)
+        val wEnd = wdlLeft + segW * (wdlProbs.whitePct / total)
         val dEnd = wEnd + segW * (wdlProbs.drawPct / total)
 
         val segClip = Path().apply {
-            addRoundRect(RectF(segLeft, segTop, segRight, segBot), 5f, 5f, Path.Direction.CW)
+            addRoundRect(RectF(wdlLeft, segTop, wdlRight, segBot), segH * 0.5f, segH * 0.5f, Path.Direction.CW)
         }
         canvas.save()
         canvas.clipPath(segClip)
         hudBarPaint.color = Color.parseColor("#F1F5F9")
-        canvas.drawRect(segLeft, segTop, wEnd, segBot, hudBarPaint)
+        canvas.drawRect(wdlLeft, segTop, wEnd, segBot, hudBarPaint)
         hudBarPaint.color = Color.parseColor("#64748B")
         canvas.drawRect(wEnd, segTop, dEnd, segBot, hudBarPaint)
-        hudBarPaint.color = Color.parseColor("#1E293B")
-        canvas.drawRect(dEnd, segTop, segRight, segBot, hudBarPaint)
+        hudBarPaint.color = Color.parseColor("#1E3A5F")
+        canvas.drawRect(dEnd, segTop, wdlRight, segBot, hudBarPaint)
         canvas.restore()
 
-        // 2) Top-Right (Opponent) & Bottom-Right (Player) Material + King Safety Chips
-        val topIsWhite = isFlipped
-        val botIsWhite = !isFlipped
-        drawPlayerSafetyChip(canvas, isWhiteSide = topIsWhite, rightX = bRight, yTop = topY, chipH = hudH)
+        // SECTION 2 (Center 28%): ♔ White Material & King Safety
+        drawUnifiedSideSection(
+            canvas = canvas,
+            isWhiteSide = true,
+            secLeft = sec1Right + 8f * dp,
+            secRight = sec2Right - 8f * dp,
+            barTop = barTop,
+            barH = barH,
+            dp = dp
+        )
 
-        val botY = if (height - bBottom >= hudH + 10f) bBottom + 6f else bBottom - hudH - 4f
-        drawPlayerSafetyChip(canvas, isWhiteSide = botIsWhite, rightX = bRight, yTop = botY, chipH = hudH)
+        // SECTION 3 (Right 28%): ♚ Black Material & King Safety
+        drawUnifiedSideSection(
+            canvas = canvas,
+            isWhiteSide = false,
+            secLeft = sec2Right + 8f * dp,
+            secRight = bRight - padX,
+            barTop = barTop,
+            barH = barH,
+            dp = dp
+        )
     }
 
-    private fun drawPlayerSafetyChip(
+    private fun drawUnifiedSideSection(
         canvas: Canvas,
         isWhiteSide: Boolean,
-        rightX: Float,
-        yTop: Float,
-        chipH: Float
+        secLeft: Float,
+        secRight: Float,
+        barTop: Float,
+        barH: Float,
+        dp: Float
     ) {
         val mat = boardInsights.material
         val safety = if (isWhiteSide) boardInsights.whiteKingSafety else boardInsights.blackKingSafety
         val captured = if (isWhiteSide) mat.whiteCaptured else mat.blackCaptured
         val adv = if (isWhiteSide) mat.whiteAdvPawns else -mat.whiteAdvPawns
         val kingIcon = if (isWhiteSide) "♔" else "♚"
-        val capGlyphs = captured.take(6).joinToString("") { BoardInsightsAnalyzer.pieceGlyph(it, isWhite = !isWhiteSide) }
+        val capGlyphs = captured.take(5).joinToString("") { BoardInsightsAnalyzer.pieceGlyph(it, isWhite = !isWhiteSide) }
         val advStr = if (adv > 0) " +$adv" else ""
-        val matPart = if (capGlyphs.isNotEmpty() || advStr.isNotEmpty()) "$kingIcon $capGlyphs$advStr  " else "$kingIcon  "
-        val safetyPart = "${safety.emoji} ${safety.label}"
-        val fullText = "$matPart$safetyPart"
 
-        hudTextPaint.textSize = (chipH * 0.37f).coerceIn(10.5f, 13.5f)
-        hudTextPaint.textAlign = Paint.Align.RIGHT
-        val textW = hudTextPaint.measureText(fullText)
-        val chipW = (textW + 20f).coerceIn(96f, 260f)
-        val rect = RectF(rightX - chipW, yTop, rightX, yTop + chipH)
+        // Right-anchored colored King Safety pill
+        val safetyText = "${safety.emoji} ${safety.label}"
+        hudTextPaint.textSize = (11.5f * dp).coerceIn(16f, 30f)
+        val pillTextW = hudTextPaint.measureText(safetyText)
+        val pillPadH = 8f * dp
+        val pillW = pillTextW + pillPadH * 2f
+        val pillH = (26f * dp).coerceAtMost(barH - 12f * dp)
+        val pillTop = barTop + (barH - pillH) * 0.5f
+        val pillRect = RectF(secRight - pillW, pillTop, secRight, pillTop + pillH)
 
         val safetyCol = Color.parseColor(safety.colorHex)
-        canvas.drawRoundRect(rect, 11f, 11f, hudCardBgPaint)
-        hudCardBorderPaint.color = if (safety == KingSafetyLevel.SAFE) {
-            Color.argb(150, Color.red(safetyCol), Color.green(safetyCol), Color.blue(safetyCol))
-        } else {
-            safetyCol
-        }
-        canvas.drawRoundRect(rect, 11f, 11f, hudCardBorderPaint)
+        hudBarPaint.color = Color.argb(46, Color.red(safetyCol), Color.green(safetyCol), Color.blue(safetyCol))
+        canvas.drawRoundRect(pillRect, pillH * 0.5f, pillH * 0.5f, hudBarPaint)
+        hudCardBorderPaint.strokeWidth = 1.1f * dp
+        hudCardBorderPaint.color = Color.argb(200, Color.red(safetyCol), Color.green(safetyCol), Color.blue(safetyCol))
+        canvas.drawRoundRect(pillRect, pillH * 0.5f, pillH * 0.5f, hudCardBorderPaint)
 
+        hudTextPaint.textAlign = Paint.Align.CENTER
         hudTextPaint.color = Color.WHITE
-        val baseline = yTop + chipH * 0.5f + hudTextPaint.textSize * 0.35f
-        canvas.drawText(fullText, rect.right - 10f, baseline, hudTextPaint)
+        val pillBaseline = pillRect.centerY() + hudTextPaint.textSize * 0.35f
+        canvas.drawText(safetyText, pillRect.centerX(), pillBaseline, hudTextPaint)
+
+        // Left-anchored King icon + captured pieces + advantage
+        val matRightLimit = pillRect.left - 6f * dp
+        if (matRightLimit > secLeft + 16f * dp) {
+            val matLabel = if (capGlyphs.isNotEmpty() || advStr.isNotEmpty()) {
+                "$kingIcon $capGlyphs$advStr"
+            } else {
+                "$kingIcon Even"
+            }
+            hudTextPaint.textSize = (12.5f * dp).coerceIn(17f, 32f)
+            hudTextPaint.textAlign = Paint.Align.LEFT
+            hudTextPaint.color = if (adv > 0) {
+                if (isWhiteSide) Color.parseColor("#34D399") else Color.parseColor("#38BDF8")
+            } else {
+                Color.parseColor("#E2E8F0")
+            }
+            val matBaseline = barTop + barH * 0.5f + hudTextPaint.textSize * 0.35f
+            canvas.save()
+            canvas.clipRect(secLeft, barTop, matRightLimit, barTop + barH)
+            canvas.drawText(matLabel, secLeft, matBaseline, hudTextPaint)
+            canvas.restore()
+        }
     }
 
     private fun drawPassedPawnHighlights(canvas: Canvas, sqW: Float, sqH: Float) {

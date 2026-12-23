@@ -73,8 +73,10 @@ class EngineCoordinator(
         forceReload: Boolean = false
     ): Pair<MaiaModelSlot?, Boolean> = swapMutex.withLock {
         modelManager.refreshStatus()
-        val resolved = modelManager.getFirstAvailableSlot(target)
-        if (resolved == null) {
+        val candidates = listOf(target, MaiaModelSlot.BALANCED, MaiaModelSlot.FAST, MaiaModelSlot.PRO)
+            .distinct()
+            .mapNotNull { slot -> modelManager.getSlotFile(slot)?.let { slot to it } }
+        if (candidates.isEmpty()) {
             activeJob?.cancel()
             ponderJob?.cancel()
             ponderCache.evictAll()
@@ -82,20 +84,26 @@ class EngineCoordinator(
             activeModelSlot = null
             return@withLock null to false
         }
-        val (slot, file) = resolved
-        if (!forceReload && activeModelSlot == slot && maiaEngine.isLoaded) {
-            return@withLock slot to true
+        val (firstSlot, _) = candidates.first()
+        if (!forceReload && activeModelSlot == firstSlot && maiaEngine.isLoaded) {
+            return@withLock firstSlot to true
         }
         activeJob?.cancel()
         ponderJob?.cancel()
         ponderCache.evictAll()
-        val ok = maiaEngine.loadModel(
-            modelFile = file,
-            preferredThreads = slot.recommendedThreads,
-            forceReload = forceReload
-        )
-        activeModelSlot = if (ok) slot else null
-        activeModelSlot to ok
+        for ((slot, file) in candidates) {
+            val ok = maiaEngine.loadModel(
+                modelFile = file,
+                preferredThreads = slot.recommendedThreads,
+                forceReload = forceReload
+            )
+            if (ok) {
+                activeModelSlot = slot
+                return@withLock slot to true
+            }
+        }
+        activeModelSlot = null
+        null to false
     }
 
     private var activeJob: Job? = null

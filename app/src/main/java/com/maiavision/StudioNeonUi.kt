@@ -175,9 +175,9 @@ internal fun NeonGlassCard(
             .background(
                 Brush.linearGradient(
                     listOf(
-                        Color(0xD9121933),
-                        Color(0xCC0B1024),
-                        Color(0xD90E142A)
+                        Color(0xE60F172F),
+                        Color(0xE00A1022),
+                        Color(0xE60C1327)
                     )
                 )
             )
@@ -318,17 +318,18 @@ internal fun NeonSegmentedTabs(
                             if (active) {
                                 Modifier
                                     .background(
-                                        Brush.horizontalGradient(
+                                        Brush.verticalGradient(
                                             listOf(
-                                                theme.primary.copy(alpha = 0.42f),
-                                                theme.secondary.copy(alpha = 0.62f)
+                                                theme.primary.copy(alpha = 0.68f),
+                                                Color(0xCC0284C7),
+                                                theme.secondary.copy(alpha = 0.45f)
                                             )
                                         )
                                     )
                                     .border(
-                                        width = 1.dp,
+                                        width = 1.2.dp,
                                         brush = Brush.horizontalGradient(
-                                            listOf(theme.primary.copy(alpha = 0.9f), theme.secondary.copy(alpha = 0.9f))
+                                            listOf(Color(0xFF67E8F9), theme.primary, Color(0xFF818CF8))
                                         ),
                                         shape = shape
                                     )
@@ -387,9 +388,9 @@ internal fun NeonSpringSwitch(
         label = "switchTrack"
     )
     val trackBrush = if (checked) {
-        Brush.horizontalGradient(listOf(theme.primary, theme.secondary))
+        Brush.horizontalGradient(listOf(Color(0xFF06B6D4), Color(0xFF22D3EE)))
     } else {
-        Brush.horizontalGradient(listOf(Color(0xFF1E293B), Color(0xFF273449)))
+        Brush.horizontalGradient(listOf(Color(0xFF1A233A), Color(0xFF24304B)))
     }
 
     Box(
@@ -508,7 +509,7 @@ internal fun NeonSliderCard(
     NeonGlassCard(
         theme = theme,
         cornerRadius = 15.dp,
-        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 9.dp)
+        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 8.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -517,32 +518,20 @@ internal fun NeonSliderCard(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(15.dp))
+                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
                 Text(
                     text = title,
                     color = Color.White,
-                    fontSize = 11.5.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold
                 )
             }
             Text(
-                text = rangeLabel,
-                color = Color(0xFF64748B),
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Medium
-            )
-        }
-
-        Box(
-            modifier = Modifier.fillMaxWidth(),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
                 text = "$animatedDisplay$valueSuffix",
                 color = Color.White,
-                fontSize = 17.sp,
+                fontSize = 15.5.sp,
                 fontWeight = FontWeight.ExtraBold,
                 fontFamily = FontFamily.Monospace
             )
@@ -551,14 +540,14 @@ internal fun NeonSliderCard(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             Box(
                 modifier = Modifier
                     .size(26.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFF161F3A))
-                    .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                    .background(Color(0xFF141D36))
+                    .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
                     .clickable {
                         val next = (value - step).coerceIn(minValue, maxValue)
                         onValueChange(next)
@@ -584,15 +573,15 @@ internal fun NeonSliderCard(
                 ),
                 modifier = Modifier
                     .weight(1f)
-                    .height(26.dp)
+                    .height(24.dp)
             )
 
             Box(
                 modifier = Modifier
                     .size(26.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFF161F3A))
-                    .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                    .background(Color(0xFF141D36))
+                    .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
                     .clickable {
                         val next = (value + step).coerceIn(minValue, maxValue)
                         onValueChange(next)
