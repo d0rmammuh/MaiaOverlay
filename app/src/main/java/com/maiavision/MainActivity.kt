@@ -84,7 +84,7 @@ private fun LiteHubScreen(
             )
             Spacer(Modifier.height(14.dp))
             Text(
-                text = "Maia Vision v18.1",
+                text = "Maia Vision v18.2",
                 color = Color.White,
                 fontSize = 26.sp,
                 fontWeight = FontWeight.ExtraBold

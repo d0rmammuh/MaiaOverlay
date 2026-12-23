@@ -628,6 +628,9 @@ class WebChessActivity : ComponentActivity() {
                         onCloseReview = {
                             hudState = hudState.copy(isReviewOpen = false)
                         },
+                        onJumpToPly = { plyIdx ->
+                            jumpToMoveOnWebSite(plyIdx)
+                        },
                         onCopyPgn = { copyPgnToClipboard() },
                         onUpdatePalette = { updated -> updateArrowPalette(updated) },
                         onToggleAdBlock = { toggleAdBlock() },
@@ -1125,6 +1128,19 @@ class WebChessActivity : ComponentActivity() {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("Maia Vision PGN", pgn))
         Toast.makeText(this, "PGN copied (${gameReview.getUciMoves().size} moves)", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun jumpToMoveOnWebSite(plyIndex: Int) {
+        val ply1 = plyIndex + 1
+        val js = "(function(){ var el = document.querySelector('[data-ply=\"$ply1\"]'); if (el) { el.click(); return 'ok'; } var moves = document.querySelectorAll('l4x kwdb, .tview2 move, rm6 u8t, wc-simple-move-list .node, .move-list .node'); if (moves && moves[$plyIndex]) { moves[$plyIndex].click(); return 'ok'; } return 'none'; })();"
+        webView.evaluateJavascript(js) { res ->
+            if (res?.contains("ok") == true) {
+                hudState = hudState.copy(isReviewOpen = false)
+                Toast.makeText(this, "Jumped to move ${(plyIndex / 2) + 1}", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this, "Move list not clickable during live play (use Mini Board preview)", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     private fun updateArrowCanvasVisibility() {
@@ -2019,6 +2035,7 @@ private fun WebStudioHudOverlay(
     onToggleTactics: () -> Unit,
     onOpenReview: () -> Unit,
     onCloseReview: () -> Unit,
+    onJumpToPly: (Int) -> Unit,
     onCopyPgn: () -> Unit,
     onUpdatePalette: (ArrowColorPalette) -> Unit,
     onToggleAdBlock: () -> Unit,
@@ -2351,7 +2368,7 @@ private fun WebStudioHudOverlay(
                             val tc = if (state.detectedTimeControl.isNotEmpty()) " • ${state.detectedTimeControl}" else ""
                             val modeTag = if (state.isPuzzleMode) " • Deep" else ""
                             Text(
-                                text = "v18.1 • ${state.site} • ${state.turnLabel}$tc$modeTag",
+                                text = "v18.2 • ${state.site} • ${state.turnLabel}$tc$modeTag",
                                 color = theme.primary,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Medium,
@@ -3001,7 +3018,7 @@ private fun WebStudioHudOverlay(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "Maia Vision v18.1 • Made by @Dormammuh",
+                            text = "Maia Vision v18.2 • Made by @Dormammuh",
                             color = ComposeColor(0xFF64748B),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Medium
@@ -3011,464 +3028,21 @@ private fun WebStudioHudOverlay(
             }
         }
 
-        // In-App Liquid Glass Game Review Modal
+        // In-App Responsive Scrollable Liquid Glass Game Review Modal (v18.2)
         AnimatedVisibility(
             visible = state.isReviewOpen,
             enter = fadeIn(tween(220)),
             exit = fadeOut(tween(180)),
             modifier = Modifier.fillMaxSize()
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(ComposeColor(0xA6030712))
-                    .clickable { onCloseReview() },
-                contentAlignment = Alignment.Center
-            ) {
-                Box(modifier = Modifier.clickable(enabled = false) {}) {
-                    MiniGameReviewCard(
-                        summary = state.reviewSummary,
-                        openingName = state.openingName,
-                        onCopyPgn = onCopyPgn,
-                        onClose = onCloseReview
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun MiniGameReviewCard(
-    summary: GameReviewSummary,
-    openingName: String,
-    onCopyPgn: () -> Unit,
-    onClose: () -> Unit
-) {
-    val glassBorder = Brush.linearGradient(
-        colors = listOf(
-            ComposeColor.White.copy(alpha = 0.34f),
-            ComposeColor.White.copy(alpha = 0.07f),
-            ComposeColor(0xFF38BDF8).copy(alpha = 0.30f)
-        )
-    )
-    val glassSurface = Brush.verticalGradient(
-        colors = listOf(
-            ComposeColor(0xE8162238),
-            ComposeColor(0xEE0B1222),
-            ComposeColor(0xF2080D1A)
-        )
-    )
-
-    Surface(
-        shape = RoundedCornerShape(28.dp),
-        color = ComposeColor.Transparent,
-        border = BorderStroke(1.2.dp, glassBorder),
-        shadowElevation = 28.dp,
-        modifier = Modifier
-            .widthIn(min = 328.dp, max = 408.dp)
-            .padding(vertical = 12.dp, horizontal = 10.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .background(glassSurface)
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(ComposeColor(0x2838BDF8), ComposeColor.Transparent),
-                        center = Offset(120f, 60f),
-                        radius = 420f
-                    )
-                )
-        ) {
-            Column(
-                modifier = Modifier
-                    .verticalScroll(rememberScrollState())
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                // Liquid Glass Header
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp)
-                        ) {
-                            Text(
-                                text = "Game Review",
-                                color = ComposeColor.White,
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = ComposeColor(0x2838BDF8),
-                                border = BorderStroke(1.dp, ComposeColor(0x5538BDF8))
-                            ) {
-                                Text(
-                                    text = "${summary.moveCount} moves",
-                                    color = ComposeColor(0xFF7DD3FC),
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = openingName,
-                            color = ComposeColor(0xFF94A3B8),
-                            fontSize = 11.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Surface(
-                        shape = CircleShape,
-                        color = ComposeColor.White.copy(alpha = 0.08f),
-                        border = BorderStroke(1.dp, ComposeColor.White.copy(alpha = 0.16f)),
-                        modifier = Modifier.size(34.dp)
-                    ) {
-                        IconButton(onClick = onClose, modifier = Modifier.fillMaxSize()) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Close", tint = ComposeColor(0xFFE2E8F0), modifier = Modifier.size(18.dp))
-                        }
-                    }
-                }
-
-                // Luminous Frosted Advantage Eval Graph
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = ComposeColor.White.copy(alpha = 0.05f),
-                    border = BorderStroke(1.dp, ComposeColor.White.copy(alpha = 0.14f)),
-                    modifier = Modifier.fillMaxWidth().height(92.dp)
-                ) {
-                    val points = summary.evalHistoryWhiteCp
-                    if (points.size < 2) {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text("Play 2+ moves to render Advantage Graph", color = ComposeColor(0xFF94A3B8), fontSize = 11.sp)
-                        }
-                    } else {
-                        ComposeCanvas(modifier = Modifier.fillMaxSize()) {
-                            val w = size.width
-                            val h = size.height
-                            val midY = h / 2f
-                            val stepX = w / (points.size - 1).coerceAtLeast(1)
-
-                            drawLine(ComposeColor.White.copy(alpha = 0.06f), Offset(0f, h * 0.25f), Offset(w, h * 0.25f), 1f)
-                            drawLine(ComposeColor.White.copy(alpha = 0.06f), Offset(0f, h * 0.75f), Offset(w, h * 0.75f), 1f)
-
-                            val whiteFill = ComposePath().apply {
-                                moveTo(0f, h)
-                                points.forEachIndexed { idx, cp ->
-                                    val norm = (cp.coerceIn(-700, 700) / 700f)
-                                    val y = (midY - norm * (h * 0.44f)).coerceIn(5f, h - 5f)
-                                    lineTo(idx * stepX, y)
-                                }
-                                lineTo(w, h)
-                                close()
-                            }
-                            drawPath(
-                                path = whiteFill,
-                                brush = Brush.verticalGradient(
-                                    colors = listOf(
-                                        ComposeColor(0xE6F1F5F9),
-                                        ComposeColor(0x6638BDF8),
-                                        ComposeColor(0x180F172A)
-                                    )
-                                )
-                            )
-
-                            drawLine(
-                                color = ComposeColor.White.copy(alpha = 0.28f),
-                                start = Offset(0f, midY),
-                                end = Offset(w, midY),
-                                strokeWidth = 1.4f
-                            )
-
-                            val linePath = ComposePath()
-                            points.forEachIndexed { idx, cp ->
-                                val norm = (cp.coerceIn(-700, 700) / 700f)
-                                val x = idx * stepX
-                                val y = (midY - norm * (h * 0.44f)).coerceIn(5f, h - 5f)
-                                if (idx == 0) linePath.moveTo(x, y) else linePath.lineTo(x, y)
-                            }
-                            drawPath(linePath, color = ComposeColor(0x5538BDF8), style = Stroke(width = 6.5f, cap = StrokeCap.Round))
-                            drawPath(linePath, color = ComposeColor(0xFF7DD3FC), style = Stroke(width = 2.6f, cap = StrokeCap.Round))
-                        }
-                    }
-                }
-
-                // Frosted Glass Circular Accuracy Rings (White vs Black)
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    GlassAccuracyRingCard(
-                        label = "WHITE",
-                        accuracyPct = summary.whiteAccuracyPct,
-                        estElo = summary.whiteEstElo,
-                        ringColor = ComposeColor(0xFFF8FAFC),
-                        glowColor = ComposeColor(0x55E2E8F0),
-                        modifier = Modifier.weight(1f)
-                    )
-                    GlassAccuracyRingCard(
-                        label = "BLACK",
-                        accuracyPct = summary.blackAccuracyPct,
-                        estElo = summary.blackEstElo,
-                        ringColor = ComposeColor(0xFF38BDF8),
-                        glowColor = ComposeColor(0x5538BDF8),
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                // Frosted 9-Tier Classification Breakdown Table
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = ComposeColor.White.copy(alpha = 0.045f),
-                    border = BorderStroke(1.dp, ComposeColor.White.copy(alpha = 0.12f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        val wc = summary.whiteCounts
-                        val bc = summary.blackCounts
-                        ReviewMetricRow("Brilliant", R.drawable.ic_move_brilliant, "#26C2A3", wc.brilliant, bc.brilliant, false)
-                        ReviewMetricRow("Great", R.drawable.ic_move_great, "#749BBF", wc.great, bc.great, true)
-                        ReviewMetricRow("Best", R.drawable.ic_move_best, "#5BA829", wc.best, bc.best, false)
-                        ReviewMetricRow("Excellent", R.drawable.ic_move_excellent, "#6EAF20", wc.excellent, bc.excellent, true)
-                        ReviewMetricRow("Good", R.drawable.ic_move_good, "#73A45A", wc.good, bc.good, false)
-                        ReviewMetricRow("Book", R.drawable.ic_move_book, "#C49A2A", wc.book, bc.book, true)
-                        ReviewMetricRow("Inaccuracy", R.drawable.ic_move_inaccuracy, "#E8BA02", wc.inaccuracy, bc.inaccuracy, false)
-                        ReviewMetricRow("Mistake", R.drawable.ic_move_mistake, "#E5820D", wc.mistake, bc.mistake, true)
-                        ReviewMetricRow("Miss", R.drawable.ic_move_miss, "#D45959", wc.miss, bc.miss, false)
-                        ReviewMetricRow("Blunder", R.drawable.ic_move_blunder, "#CF3120", wc.blunder, bc.blunder, true)
-                    }
-                }
-
-                // Frosted Key Moments Cards (Blunders, Mistakes & Brilliants)
-                if (summary.keyMoments.isNotEmpty()) {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = ComposeColor.White.copy(alpha = 0.045f),
-                        border = BorderStroke(1.dp, ComposeColor.White.copy(alpha = 0.12f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = "KEY MOMENTS",
-                                color = ComposeColor(0xFF94A3B8),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            summary.keyMoments.takeLast(5).forEach { km ->
-                                val badgeCol = ComposeColor(Color.parseColor(km.classification.colorHex))
-                                val sideTag = if (km.movedByWhite) "W" else "B"
-                                Surface(
-                                    shape = RoundedCornerShape(11.dp),
-                                    color = badgeCol.copy(alpha = 0.10f),
-                                    border = BorderStroke(1.dp, badgeCol.copy(alpha = 0.28f)),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(7.dp)
-                                    ) {
-                                        Image(
-                                            painter = painterResource(MoveBadgeTier.fromClassification(km.classification).drawableRes),
-                                            contentDescription = km.classification.label,
-                                            modifier = Modifier
-                                                .size(22.dp)
-                                                .clip(RoundedCornerShape(5.dp))
-                                        )
-                                        Text(
-                                            text = "M${km.moveNumber} ($sideTag) ${km.playedUci}",
-                                            color = ComposeColor.White,
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        if (!km.bestUci.isNullOrBlank() && km.bestUci != km.playedUci) {
-                                            Text(
-                                                text = "→ Best ${km.bestUci}",
-                                                color = ComposeColor(0xFF34D399),
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Luminous Gradient PGN CTA Button
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = ComposeColor.Transparent,
-                    border = BorderStroke(1.dp, ComposeColor(0x8834D399)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(42.dp)
-                        .clickable { onCopyPgn() }
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.horizontalGradient(
-                                    listOf(ComposeColor(0xFF059669), ComposeColor(0xFF0D9488))
-                                )
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp)
-                        ) {
-                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = ComposeColor.White, modifier = Modifier.size(16.dp))
-                            Text(
-                                text = "Copy Full PGN (${summary.moveCount} moves)",
-                                color = ComposeColor.White,
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun GlassAccuracyRingCard(
-    label: String,
-    accuracyPct: Int,
-    estElo: Int,
-    ringColor: ComposeColor,
-    glowColor: ComposeColor,
-    modifier: Modifier
-) {
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = ComposeColor.White.copy(alpha = 0.06f),
-        border = BorderStroke(
-            1.dp,
-            Brush.linearGradient(listOf(ComposeColor.White.copy(alpha = 0.22f), ComposeColor.White.copy(alpha = 0.05f)))
-        ),
-        modifier = modifier
-    ) {
-        Column(
-            modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Text(label, color = ComposeColor(0xFF94A3B8), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-            Box(modifier = Modifier.size(66.dp), contentAlignment = Alignment.Center) {
-                ComposeCanvas(modifier = Modifier.fillMaxSize()) {
-                    val strokeW = 7f
-                    val inset = strokeW / 2f + 2f
-                    val arcSize = Size(size.width - inset * 2f, size.height - inset * 2f)
-                    val topLeft = Offset(inset, inset)
-                    drawArc(
-                        color = ComposeColor.White.copy(alpha = 0.12f),
-                        startAngle = 0f,
-                        sweepAngle = 360f,
-                        useCenter = false,
-                        topLeft = topLeft,
-                        size = arcSize,
-                        style = Stroke(width = strokeW, cap = StrokeCap.Round)
-                    )
-                    val sweep = (accuracyPct.coerceIn(0, 100) / 100f) * 360f
-                    drawArc(
-                        color = glowColor,
-                        startAngle = -90f,
-                        sweepAngle = sweep,
-                        useCenter = false,
-                        topLeft = topLeft,
-                        size = arcSize,
-                        style = Stroke(width = strokeW + 5f, cap = StrokeCap.Round)
-                    )
-                    drawArc(
-                        color = ringColor,
-                        startAngle = -90f,
-                        sweepAngle = sweep,
-                        useCenter = false,
-                        topLeft = topLeft,
-                        size = arcSize,
-                        style = Stroke(width = strokeW, cap = StrokeCap.Round)
-                    )
-                }
-                Text(
-                    text = "$accuracyPct%",
-                    color = ComposeColor.White,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.ExtraBold
-                )
-            }
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = ComposeColor.White.copy(alpha = 0.08f)
-            ) {
-                Text(
-                    text = "Est. $estElo",
-                    color = ComposeColor(0xFFE2E8F0),
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ReviewMetricRow(
-    label: String,
-    iconRes: Int,
-    colorHex: String,
-    whiteCount: Int,
-    blackCount: Int,
-    striped: Boolean
-) {
-    val accent = ComposeColor(Color.parseColor(colorHex))
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (striped) ComposeColor.White.copy(alpha = 0.035f) else ComposeColor.Transparent)
-            .padding(horizontal = 6.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = "$whiteCount",
-            color = if (whiteCount > 0) accent else ComposeColor(0xFF475569),
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.width(32.dp)
-        )
-        Row(
-            modifier = Modifier.weight(1f),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
-        ) {
-            Image(
-                painter = painterResource(iconRes),
-                contentDescription = label,
-                modifier = Modifier
-                    .size(22.dp)
-                    .clip(RoundedCornerShape(5.dp))
-            )
-            Spacer(Modifier.width(7.dp))
-            Text(label, color = ComposeColor(0xFFE2E8F0), fontSize = 12.sp, fontWeight = FontWeight.Medium)
-        }
-        Box(modifier = Modifier.width(32.dp), contentAlignment = Alignment.CenterEnd) {
-            Text(
-                text = "$blackCount",
-                color = if (blackCount > 0) accent else ComposeColor(0xFF475569),
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.Bold
+            GameReviewModal(
+                summary = state.reviewSummary,
+                openingName = state.openingName,
+                theme = state.neonTheme,
+                isFlipped = state.isFlipped,
+                onCopyPgn = onCopyPgn,
+                onJumpToPly = onJumpToPly,
+                onClose = onCloseReview
             )
         }
     }

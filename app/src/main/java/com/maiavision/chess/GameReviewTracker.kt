@@ -26,7 +26,22 @@ data class KeyMoment(
     val movedByWhite: Boolean,
     val playedUci: String,
     val bestUci: String?,
-    val classification: MoveClassification
+    val classification: MoveClassification,
+    val plyIndex: Int = 0,
+    val evalBeforeCp: Int = 0,
+    val evalAfterCp: Int = 0
+)
+
+data class ReviewedMove(
+    val plyIndex: Int,
+    val moveNumber: Int,
+    val movedByWhite: Boolean,
+    val playedUci: String,
+    val bestUci: String?,
+    val classification: MoveClassification,
+    val evalBeforeCp: Int,
+    val evalAfterCp: Int,
+    val accuracyPct: Int
 )
 
 data class SideClassificationCounts(
@@ -59,7 +74,12 @@ data class GameReviewSummary(
     val whiteCounts: SideClassificationCounts = SideClassificationCounts(),
     val blackCounts: SideClassificationCounts = SideClassificationCounts(),
     val evalHistoryWhiteCp: List<Int> = emptyList(),
-    val keyMoments: List<KeyMoment> = emptyList()
+    val keyMoments: List<KeyMoment> = emptyList(),
+    val reviewedMoves: List<ReviewedMove> = emptyList(),
+    val uciMoves: List<String> = emptyList(),
+    val openingAccuracyPct: Int? = null,
+    val middlegameAccuracyPct: Int? = null,
+    val endgameAccuracyPct: Int? = null
 )
 
 /**
@@ -79,6 +99,7 @@ class GameReviewTracker {
     private val blackClassifications = ArrayList<MoveClassification>()
     private val evalHistoryWhiteCp = ArrayList<Int>()
     private val keyMoments = ArrayList<KeyMoment>()
+    private val reviewedMoves = ArrayList<ReviewedMove>()
 
     var lastClassification: MoveClassification? = null
         private set
@@ -94,6 +115,7 @@ class GameReviewTracker {
         blackClassifications.clear()
         evalHistoryWhiteCp.clear()
         keyMoments.clear()
+        reviewedMoves.clear()
         lastEvalWhiteCp = null
         lastClassification = null
         lastDeltaPawns = null
@@ -141,15 +163,29 @@ class GameReviewTracker {
         evalHistoryWhiteCp.add(newEvalWhiteCp.coerceIn(-1000, 1000))
         if (evalHistoryWhiteCp.size > 160) evalHistoryWhiteCp.removeAt(0)
 
+        val plyIdx = (uciMoves.size - 1).coerceAtLeast(0)
+        val moveNumNow = (plyIdx / 2) + 1
+        val playedNow = playedUci ?: uciMoves.lastOrNull() ?: ""
+
         if (isBookMove) {
             lastDeltaPawns = 0f
             recordSide(movedBy, MoveClassification.BOOK, 100f)
+            if (playedNow.isNotEmpty()) {
+                reviewedMoves.add(
+                    ReviewedMove(plyIdx, moveNumNow, movedBy == Color.WHITE, playedNow, bestUci, MoveClassification.BOOK, prevCp ?: newEvalWhiteCp, newEvalWhiteCp, 100)
+                )
+            }
             return MoveClassification.BOOK
         }
 
         if (prevCp == null) {
             lastDeltaPawns = 0f
             recordSide(movedBy, MoveClassification.BEST, 100f)
+            if (playedNow.isNotEmpty()) {
+                reviewedMoves.add(
+                    ReviewedMove(plyIdx, moveNumNow, movedBy == Color.WHITE, playedNow, bestUci, MoveClassification.BEST, newEvalWhiteCp, newEvalWhiteCp, 100)
+                )
+            }
             return MoveClassification.BEST
         }
 
@@ -204,17 +240,33 @@ class GameReviewTracker {
 
         val acc = if (matchedEngineBest) 100f else moveAccuracyFromWinLoss(winLoss)
         recordSide(movedBy, cls, acc)
+        if (playedNow.isNotEmpty()) {
+            reviewedMoves.add(
+                ReviewedMove(
+                    plyIndex = plyIdx,
+                    moveNumber = moveNumNow,
+                    movedByWhite = movedBy == Color.WHITE,
+                    playedUci = playedNow,
+                    bestUci = bestUci,
+                    classification = cls,
+                    evalBeforeCp = prevCp,
+                    evalAfterCp = newEvalWhiteCp,
+                    accuracyPct = acc.roundToInt().coerceIn(0, 100)
+                )
+            )
+        }
         if (cls == MoveClassification.BLUNDER || cls == MoveClassification.MISS || cls == MoveClassification.MISTAKE || cls == MoveClassification.BRILLIANT) {
-            val uci = playedUci ?: uciMoves.lastOrNull() ?: ""
-            if (uci.isNotEmpty()) {
-                val moveNum = ((uciMoves.size - 1).coerceAtLeast(0) / 2) + 1
+            if (playedNow.isNotEmpty()) {
                 keyMoments.add(
                     KeyMoment(
-                        moveNumber = moveNum,
+                        moveNumber = moveNumNow,
                         movedByWhite = movedBy == Color.WHITE,
-                        playedUci = uci,
+                        playedUci = playedNow,
                         bestUci = bestUci,
-                        classification = cls
+                        classification = cls,
+                        plyIndex = plyIdx,
+                        evalBeforeCp = prevCp,
+                        evalAfterCp = newEvalWhiteCp
                     )
                 )
             }
@@ -302,14 +354,19 @@ class GameReviewTracker {
             whiteCounts = wc,
             blackCounts = bc,
             evalHistoryWhiteCp = evalHistoryWhiteCp.toList(),
-            keyMoments = keyMoments.toList()
+            keyMoments = keyMoments.toList(),
+            reviewedMoves = reviewedMoves.toList(),
+            uciMoves = uciMoves.toList(),
+            openingAccuracyPct = reviewedMoves.filter { it.plyIndex < 16 }.takeIf { it.isNotEmpty() }?.map { it.accuracyPct }?.average()?.roundToInt(),
+            middlegameAccuracyPct = reviewedMoves.filter { it.plyIndex in 16..49 }.takeIf { it.isNotEmpty() }?.map { it.accuracyPct }?.average()?.roundToInt(),
+            endgameAccuracyPct = reviewedMoves.filter { it.plyIndex >= 50 }.takeIf { it.isNotEmpty() }?.map { it.accuracyPct }?.average()?.roundToInt()
         )
     }
 
     fun exportPgn(): String {
         val opening = OpeningBook.lookup(uciMoves) ?: "Unknown"
         val sb = StringBuilder()
-        sb.appendLine("[Event \"MaiaOverlay Live Game\"]")
+        sb.appendLine("[Event \"Maia Vision Live Game\"]")
         sb.appendLine("[Opening \"$opening\"]")
         sb.appendLine("[Result \"*\"]")
         sb.appendLine()
