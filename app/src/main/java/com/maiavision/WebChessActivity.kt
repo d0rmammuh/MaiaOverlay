@@ -3247,23 +3247,23 @@ private fun WebStudioHudOverlay(
                                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                                         ) {
                                             listOf(
-                                                Triple("Minimal", isMinimalPreset) {
+                                                Triple<String, Boolean, () -> Unit>("Minimal", isMinimalPreset, {
                                                     onTogglePref { it.copy(stealthDotMode = false, showThreatArrow = false, showHangingPieces = false, showEvalBar = true, showEvalTags = true) }
                                                     if (state.showTactics) onToggleTactics()
                                                     if (state.showPassedPawns) onTogglePassedPawns()
                                                     if (state.showOnBoardTelemetryHud) onToggleOnBoardTelemetryHud()
-                                                },
-                                                Triple("Pro", isProPreset) {
+                                                }),
+                                                Triple<String, Boolean, () -> Unit>("Pro", isProPreset, {
                                                     onTogglePref { it.copy(stealthDotMode = false, showThreatArrow = true, showHangingPieces = true, showEvalBar = true, showEvalTags = true) }
                                                     if (!state.showTactics) onToggleTactics()
                                                     if (!state.showPassedPawns) onTogglePassedPawns()
                                                     if (!state.showMoveBadges) onToggleMoveBadges()
                                                     if (!state.showOnBoardTelemetryHud) onToggleOnBoardTelemetryHud()
-                                                },
-                                                Triple("Stealth", isStealthPreset) {
+                                                }),
+                                                Triple<String, Boolean, () -> Unit>("Stealth", isStealthPreset, {
                                                     onTogglePref { it.copy(stealthDotMode = true, showThreatArrow = false, showEvalTags = false) }
                                                     if (state.showTactics) onToggleTactics()
-                                                }
+                                                })
                                             ).forEach { (label, active, onPick) ->
                                                 val pShape = RoundedCornerShape(10.dp)
                                                 Box(

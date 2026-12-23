@@ -723,7 +723,7 @@ class Maia3Engine : AutoCloseable {
         }
 
         val ply2Values = if (ply2Tokens.isNotEmpty()) {
-            runBatchValueHead(env, activeSession, ply2Tokens, cSelf, cOppo)
+            runBatchWinProbs(env, activeSession, ply2Tokens, cSelf, cOppo)
         } else {
             null
         }
@@ -816,7 +816,7 @@ class Maia3Engine : AutoCloseable {
             }
         }
         // Fallback for batch=1 models
-        val singleVals = runBatchValueHead(env, session, tokenList, selfElo, oppoElo) ?: return null
+        val singleVals = runBatchWinProbs(env, session, tokenList, selfElo, oppoElo) ?: return null
         return List(batch) { i -> singleVals[i] to null }
     }
 
@@ -828,6 +828,42 @@ class Maia3Engine : AutoCloseable {
         val eWin = exp(v[2] - maxV)
         val sum = (eLoss + eDraw + eWin).coerceAtLeast(1e-9)
         return ((eWin + 0.5 * eDraw) / sum).toFloat().coerceIn(0f, 1f)
+    }
+
+    /**
+     * Evaluates a list of encoded board tokens through Maia-3's Value Head,
+     * returning side-to-move win probabilities [0..1] (handles both dynamic batch & batch=1 models).
+     */
+    private fun runBatchWinProbs(
+        env: OrtEnvironment,
+        session: OrtSession,
+        tokenList: List<FloatArray>,
+        sideToMoveElo: Int,
+        opponentElo: Int
+    ): FloatArray? {
+        val vName = valueOutputName ?: return null
+        val batch = tokenList.size
+        if (batch == 0) return null
+        val singleSize = tokenList[0].size
+        if (supportsDynamicBatch || batch == 1) {
+            val flat = FloatArray(singleSize * batch)
+            for (i in 0 until batch) {
+                System.arraycopy(tokenList[i], 0, flat, i * singleSize, singleSize)
+            }
+            val raw = runBatchValueHead(env, session, vName, flat, batch, sideToMoveElo, opponentElo)
+            if (raw != null && raw.size >= batch) {
+                return FloatArray(batch) { i -> valueLogitsToWinProb(raw[i]) }
+            }
+        }
+        // Sequential batch=1 fallback
+        val out = FloatArray(batch) { 0.5f }
+        for (i in 0 until batch) {
+            val raw = runBatchValueHead(env, session, vName, tokenList[i], 1, sideToMoveElo, opponentElo)
+            if (raw != null && raw.isNotEmpty()) {
+                out[i] = valueLogitsToWinProb(raw[0])
+            }
+        }
+        return out
     }
 
     private fun runBatchValueHead(
