@@ -33,17 +33,22 @@ private data class PvLineData(
 /**
  * Manages the native Stockfish binary packaged in `nativeLibraryDir/libstockfish.so`
  * (compatible with Android 10+ W^X security rules).
- * Supports native MultiPV (Top-3 candidate lines with exact centipawn/mate scores),
- * ponder/PV threat extraction, and immediate search cancellation.
+ *
+ * v19.2 Pro Hardening:
+ * - Dedicated [writeLock] around all UCI writes so `stop` never interleaves with `position fen`.
+ * - Mandatory `isready` / `readyok` barrier before every search so cancelled Bullet/Blitz
+ *   searches can NEVER leak a stale `info` or `bestmove` into the next position.
+ * - Auto-scaled 64 MB Hash on high-RAM devices (e.g., OnePlus Pad 4) for sharper MultiPV-3 tactics.
  */
 class StockfishEngine : AutoCloseable {
 
     private val mutex = Mutex()
+    private val writeLock = Any()
     private var process: Process? = null
     private var reader: BufferedReader? = null
     private var writer: BufferedWriter? = null
     private val isSearching = AtomicBoolean(false)
-    private var currentMultiPv: Int = 1
+    private var currentMultiPv: Int = 3
 
     val isRunning: Boolean get() = process?.isAlive == true
 
@@ -72,9 +77,11 @@ class StockfishEngine : AutoCloseable {
                     return@withLock false
                 }
 
-                val threads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
+                val cores = Runtime.getRuntime().availableProcessors()
+                val threads = (cores / 2).coerceIn(2, 4)
+                val hashMb = if (Runtime.getRuntime().maxMemory() >= 256L * 1024L * 1024L) 64 else 32
                 sendLine(bw, "setoption name Threads value $threads")
-                sendLine(bw, "setoption name Hash value 32")
+                sendLine(bw, "setoption name Hash value $hashMb")
                 sendLine(bw, "setoption name MultiPV value 3")
                 currentMultiPv = 3
                 sendLine(bw, "isready")
@@ -83,7 +90,7 @@ class StockfishEngine : AutoCloseable {
                     return@withLock false
                 }
 
-                Log.i(TAG, "Stockfish UCI engine started (threads=$threads, MultiPV=3)")
+                Log.i(TAG, "Stockfish UCI engine started (threads=$threads, Hash=${hashMb}MB, MultiPV=3)")
                 true
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to start Stockfish process", e)
@@ -95,12 +102,14 @@ class StockfishEngine : AutoCloseable {
 
     fun cancelActiveSearch() {
         if (isSearching.get()) {
-            try {
-                writer?.let {
-                    it.write("stop\n")
-                    it.flush()
+            synchronized(writeLock) {
+                try {
+                    writer?.let {
+                        it.write("stop\n")
+                        it.flush()
+                    }
+                } catch (_: Exception) {
                 }
-            } catch (_: Exception) {
             }
         }
     }
@@ -111,7 +120,8 @@ class StockfishEngine : AutoCloseable {
         depth: Int,
         moveTimeMs: Int,
         useMoveTime: Boolean,
-        multiPv: Int = 3
+        multiPv: Int = 3,
+        legalMoves: Set<Move>? = null
     ): StockfishOutput? = withContext(Dispatchers.IO) {
         cancelActiveSearch()
         mutex.withLock {
@@ -119,17 +129,26 @@ class StockfishEngine : AutoCloseable {
             val bw = writer ?: return@withLock null
             if (process?.isAlive != true) return@withLock null
 
-            isSearching.set(true)
             try {
+                // UCI Barrier: drain any leftover lines from a cancelled previous search
+                sendLine(bw, "isready")
+                if (!waitForToken(br, "readyok", 1_200L)) {
+                    Log.w(TAG, "Stockfish readyok timeout before search; aborting stale read")
+                    return@withLock null
+                }
+
                 val desiredPv = multiPv.coerceIn(1, 3)
                 if (desiredPv != currentMultiPv) {
                     sendLine(bw, "setoption name MultiPV value $desiredPv")
                     currentMultiPv = desiredPv
+                    sendLine(bw, "isready")
+                    if (!waitForToken(br, "readyok", 1_200L)) return@withLock null
                 }
 
+                isSearching.set(true)
                 sendLine(bw, "position fen $fen")
                 val goCmd = if (useMoveTime) {
-                    "go movetime ${moveTimeMs.coerceIn(140, 5000)}"
+                    "go movetime ${moveTimeMs.coerceIn(90, 5000)} depth ${depth.coerceIn(8, 24)}"
                 } else {
                     "go depth ${depth.coerceIn(6, 24)}"
                 }
@@ -159,6 +178,11 @@ class StockfishEngine : AutoCloseable {
                 val pv1 = pvMap[1]
                 val primaryMoveUci = pv1?.moveUci ?: bestMoveUci
                 val primaryMove = primaryMoveUci?.let { Move.fromUci(it) } ?: return@withLock null
+                if (legalMoves != null && primaryMove !in legalMoves) {
+                    Log.w(TAG, "Discarding stale/illegal Stockfish move ${primaryMove.toUci()} for FEN $fen")
+                    return@withLock null
+                }
+
                 val primaryWhiteCp = pv1?.cp?.times(perspectiveSign)
                 val primaryWhiteMate = pv1?.mate?.times(perspectiveSign)
                 val threat = (ponderUci ?: pv1?.replyUci)?.let { Move.fromUci(it) }
@@ -168,6 +192,7 @@ class StockfishEngine : AutoCloseable {
                     val pvd = pvMap[rank] ?: continue
                     val altMove = Move.fromUci(pvd.moveUci) ?: continue
                     if (altMove == primaryMove) continue
+                    if (legalMoves != null && altMove !in legalMoves) continue
                     val wCp = pvd.cp?.times(perspectiveSign)
                     val wMate = pvd.mate?.times(perspectiveSign)
                     alts.add(
@@ -252,9 +277,11 @@ class StockfishEngine : AutoCloseable {
     }
 
     private fun sendLine(bw: BufferedWriter, cmd: String) {
-        bw.write(cmd)
-        bw.newLine()
-        bw.flush()
+        synchronized(writeLock) {
+            bw.write(cmd)
+            bw.newLine()
+            bw.flush()
+        }
     }
 
     private fun waitForToken(br: BufferedReader, expected: String, timeoutMs: Long): Boolean {
@@ -267,17 +294,20 @@ class StockfishEngine : AutoCloseable {
     }
 
     private fun stopProcessInternal() {
-        try {
-            writer?.write("quit\n")
-            writer?.flush()
-        } catch (_: Exception) {
+        synchronized(writeLock) {
+            try {
+                writer?.write("quit\n")
+                writer?.flush()
+            } catch (_: Exception) {
+            }
+            try {
+                writer?.close()
+            } catch (_: Exception) {
+            }
+            writer = null
         }
         try {
             reader?.close()
-        } catch (_: Exception) {
-        }
-        try {
-            writer?.close()
         } catch (_: Exception) {
         }
         try {
@@ -286,8 +316,7 @@ class StockfishEngine : AutoCloseable {
         }
         process = null
         reader = null
-        writer = null
-        currentMultiPv = 1
+        currentMultiPv = 3
         isSearching.set(false)
     }
 

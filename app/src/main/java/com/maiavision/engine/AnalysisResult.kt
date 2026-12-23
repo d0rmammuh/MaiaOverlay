@@ -29,6 +29,9 @@ data class AnalysisResult(
     val pvLine: List<String> = emptyList(),
     val usedCloud: Boolean = false,
     val isAnalyzing: Boolean = false,
+    val blunderShieldTriggered: Boolean = false,
+    val shieldedMaiaMove: Move? = null,
+    val shieldReason: String? = null,
     val timestampMs: Long = System.currentTimeMillis()
 ) {
     val evalWhiteCp: Int? get() = stockfish?.centipawns

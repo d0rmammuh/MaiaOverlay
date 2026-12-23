@@ -43,19 +43,28 @@ class CloudStockfishEngine(private val context: Context) {
         if (!isNetworkAvailable()) return@withContext null
 
         // 1. Try Lichess Cloud Eval first (ultra-fast depth 30+ cache)
-        queryLichessCloudEval(fen)?.let { return@withContext it }
+        queryLichessCloudEval(fen, timeoutMs = 850)?.let { return@withContext it }
 
-        // 2. Fallback to Stockfish.online API for positions outside Lichess cache
+        // 2. Fallback to Stockfish.online API only when local Stockfish is unavailable
         queryStockfishOnline(fen, depth.coerceIn(10, 15))
     }
 
-    private fun queryLichessCloudEval(fen: String): CloudEvalResult? {
+    /**
+     * Ultra-fast Lichess Cloud Eval lookup (500ms budget) used in parallel with Local Stockfish
+     * during Blitz & Rapid so novel positions NEVER stall waiting on cloud APIs.
+     */
+    suspend fun queryLichessFast(fen: String, timeoutMs: Int = 500): CloudEvalResult? = withContext(Dispatchers.IO) {
+        if (!isNetworkAvailable()) return@withContext null
+        queryLichessCloudEval(fen, timeoutMs = timeoutMs)
+    }
+
+    private fun queryLichessCloudEval(fen: String, timeoutMs: Int = 850): CloudEvalResult? {
         return try {
             val encodedFen = URLEncoder.encode(fen, "UTF-8")
             val url = URL("https://lichess.org/api/cloud-eval?fen=$encodedFen&multiPv=3")
             val conn = (url.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 1100
-                readTimeout = 1200
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
                 requestMethod = "GET"
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("User-Agent", "MaiaVision-Android/2.0")

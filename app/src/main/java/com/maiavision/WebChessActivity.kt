@@ -14,7 +14,6 @@ import android.graphics.LinearGradient
 import android.graphics.Shader
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.Region
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
@@ -23,16 +22,10 @@ import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
-import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
-import android.view.InputDevice
-import android.view.MotionEvent
-import android.view.ViewConfiguration
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.webkit.CookieManager
@@ -91,6 +84,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Assessment
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Tune
@@ -322,6 +316,8 @@ private data class WebHudUiState(
     val isPuzzleMode: Boolean = false,
     val savedDockX: Float = 0f,
     val savedDockY: Float = 0f,
+    val savedTelemetryX: Float = 0f,
+    val savedTelemetryY: Float = 0f,
     val maiaDiagnostics: MaiaDiagnosticsSnapshot = MaiaDiagnosticsSnapshot(),
     val isImportingMaia: Boolean = false,
     val isTestingMaia: Boolean = false,
@@ -391,6 +387,8 @@ class WebChessActivity : ComponentActivity() {
     private var lastGameUrlKey: String = ""
     private var lastOpeningExplorerFen: String = ""
     private var lowClockAlerted: Boolean = false
+    private var gameInitialClockSec: Int = 0
+    @Volatile private var userCustomizedSfDepth: Boolean = false
     private var lastMateAlertFen: String = ""
     private var lastDangerAlertFen: String = ""
     @Volatile private var soundAlertsEnabled: Boolean = true
@@ -403,10 +401,6 @@ class WebChessActivity : ComponentActivity() {
     private var modelDownloadJob: Job? = null
     private var lastPlayedUci: String? = null
     private var lastBestBeforeMove: String? = null
-    private val arrowMoveHandler = Handler(Looper.getMainLooper())
-    private val arrowMoveCallbackToken = Any()
-    private var lastArrowMoveAtMs: Long = 0L
-    @Volatile private var lastSiteBoardFlipped: Boolean = false
 
     private val maiaModelPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -501,6 +495,8 @@ class WebChessActivity : ComponentActivity() {
         oppEloOffset = studioSp.getInt("opp_elo_offset", 100)
         val savedDockX = studioSp.getFloat("dock_offset_x", 0f)
         val savedDockY = studioSp.getFloat("dock_offset_y", 0f)
+        val savedTelemetryX = studioSp.getFloat("telemetry_offset_x", 0f)
+        val savedTelemetryY = studioSp.getFloat("telemetry_offset_y", 0f)
         val savedTheme = StudioNeonTheme.fromName(studioSp.getString("studio_neon_theme", null))
         soundAlertsEnabled = studioSp.getBoolean("sound_alerts", true)
         showPassedPawns = studioSp.getBoolean("show_passed_pawns", true)
@@ -517,6 +513,8 @@ class WebChessActivity : ComponentActivity() {
             oppEloOffset = oppEloOffset,
             savedDockX = savedDockX,
             savedDockY = savedDockY,
+            savedTelemetryX = savedTelemetryX,
+            savedTelemetryY = savedTelemetryY,
             neonTheme = savedTheme,
             soundAlertsEnabled = soundAlertsEnabled,
             showPassedPawns = showPassedPawns,
@@ -588,7 +586,6 @@ class WebChessActivity : ComponentActivity() {
             )
             isClickable = false
             isFocusable = false
-            onArrowTap = { move -> performMoveFromArrow(move) }
         }
 
         val composeHud = ComposeView(this).apply {
@@ -716,6 +713,7 @@ class WebChessActivity : ComponentActivity() {
                         onDismissOnnxBanner = { hudState = hudState.copy(onnxBanner = OnnxBannerState()) },
                         onSelectNeonTheme = { selectNeonTheme(it) },
                         onSaveDockOffset = { dx, dy -> saveDockOffset(dx, dy) },
+                        onSaveTelemetryOffset = { dx, dy -> saveTelemetryOffset(dx, dy) },
                         onCheckAppUpdate = { checkForGitHubUpdate() },
                         onToggleSoundAlerts = { toggleSoundAlerts() },
                         onTogglePassedPawns = { togglePassedPawns() },
@@ -1043,10 +1041,12 @@ class WebChessActivity : ComponentActivity() {
         }
         val maia1 = res.maiaTopMoves.firstOrNull()
         val sfBest = res.stockfish
-        val splitNote = if (!hudState.pureStockfishMode && maia1 != null && sfBest != null && maia1.move != sfBest.move) {
-            "Human vs Engine Split: Maia ${maia1.move.toUci()} ≠ SF ${sfBest.move.toUci()}"
-        } else {
-            null
+        val splitNote = when {
+            res.blunderShieldTriggered && res.shieldReason != null ->
+                "🛡 Blunder Shield: ${res.shieldReason} (${res.shieldedMaiaMove?.toUci() ?: "Maia"} → ${sfBest?.move?.toUci() ?: "SF"})"
+            !hudState.pureStockfishMode && maia1 != null && sfBest != null && maia1.move != sfBest.move ->
+                "Human vs Engine Split: Maia ${maia1.move.toUci()} ≠ SF ${sfBest.move.toUci()}"
+            else -> null
         }
         hudState = hudState.copy(
             engineStatusLabel = engLabel,
@@ -1133,6 +1133,7 @@ class WebChessActivity : ComponentActivity() {
         historyBuffer.clear()
         gameReview.reset()
         lastDangerAlertFen = ""
+        gameInitialClockSec = 0
         arrowCanvas.resetEvalBar()
         hudState = hudState.copy(
             manualFlipOverride = null,
@@ -1210,7 +1211,7 @@ class WebChessActivity : ComponentActivity() {
         tacticalMotifs = TacticalScanner.findTacticalMotifs(effective)
         updateArrowCanvasVisibility()
         pushCanvasState()
-        engineCoordinator.analyzePosition(effective, historyBuffer.toList(), currentPrefs)
+        engineCoordinator.analyzePosition(effective, historyBuffer.toList(), currentPrefs, opponentRating = hudState.opponentRating)
     }
 
     private fun selectSpeedPreset(preset: SpeedPreset) {
@@ -1231,16 +1232,30 @@ class WebChessActivity : ComponentActivity() {
         } else if (clockSec > 25) {
             lowClockAlerted = false
         }
-        if (clockSec <= 0 || currentPrefs.speedPreset != SpeedPreset.AUTO) return
-        val (tcName, depth, moveMs) = when {
-            clockSec <= 135 -> Triple("Bullet", 10, 140)
-            clockSec <= 450 -> Triple("Blitz", 14, 280)
-            else -> Triple("Rapid", 17, 520)
+        if (clockSec <= 0) return
+
+        // Latch initial game time control so Blitz/Rapid never wrongly downgrade mid-game
+        if (gameInitialClockSec == 0 || (gameReview.getUciMoves().size <= 2 && clockSec > gameInitialClockSec)) {
+            gameInitialClockSec = clockSec
         }
-        if (hudState.detectedTimeControl != tcName) {
-            currentPrefs = currentPrefs.copy(stockfishDepth = depth, stockfishMoveTimeMs = moveMs)
+        if (currentPrefs.speedPreset != SpeedPreset.AUTO) return
+
+        val refClock = gameInitialClockSec.coerceAtLeast(clockSec)
+        val (tcName, baseDepth, baseMoveMs) = when {
+            refClock <= 135 -> Triple("Bullet", 14, 140)
+            refClock <= 450 -> Triple("Blitz", 16, 260)
+            else -> Triple("Rapid", 20, 550)
+        }
+        // Automatic Low-Time Scramble Mode (<30s remaining): cap movetime to 110ms so arrows never lag
+        val effectiveMoveMs = if (clockSec in 1..30) 110 else baseMoveMs
+        val effectiveDepth = if (clockSec in 1..30) 12 else baseDepth
+        val displayTc = if (clockSec in 1..30) "$tcName ⚡" else tcName
+
+        val targetDepth = if (userCustomizedSfDepth) currentPrefs.stockfishDepth else effectiveDepth
+        if (hudState.detectedTimeControl != displayTc || currentPrefs.stockfishMoveTimeMs != effectiveMoveMs) {
+            currentPrefs = currentPrefs.copy(stockfishDepth = targetDepth, stockfishMoveTimeMs = effectiveMoveMs)
             runOnUiThread {
-                hudState = hudState.copy(detectedTimeControl = tcName, prefs = currentPrefs)
+                hudState = hudState.copy(detectedTimeControl = displayTc, prefs = currentPrefs)
             }
             if (autoSwitchModelByTc && gameReview.getUciMoves().size <= 2) {
                 val targetSlot = when (tcName) {
@@ -1261,11 +1276,14 @@ class WebChessActivity : ComponentActivity() {
     }
 
     private fun saveDepthAndReanalyze() {
+        userCustomizedSfDepth = true
+        currentPrefs = currentPrefs.copy(useStockfishMoveTime = false)
+        hudState = hudState.copy(prefs = currentPrefs)
         lifecycleScope.launch {
             prefsRepo.setStockfishConfig(
                 depth = currentPrefs.stockfishDepth,
                 moveTimeMs = currentPrefs.stockfishMoveTimeMs,
-                useMoveTime = currentPrefs.useStockfishMoveTime
+                useMoveTime = false
             )
         }
         reanalyzeCurrentPosition()
@@ -1282,7 +1300,9 @@ class WebChessActivity : ComponentActivity() {
                 showEvalBar = currentPrefs.showEvalBar,
                 showThreatArrow = currentPrefs.showThreatArrow,
                 showHangingPieces = currentPrefs.showHangingPieces,
-                stealthDotMode = currentPrefs.stealthDotMode
+                stealthDotMode = currentPrefs.stealthDotMode,
+                blunderShieldEnabled = currentPrefs.blunderShieldEnabled,
+                maiaHumanLookahead = currentPrefs.maiaHumanLookahead
             )
         }
     }
@@ -1307,150 +1327,6 @@ class WebChessActivity : ComponentActivity() {
         }
     }
 
-    private fun performMoveFromArrow(move: Move) {
-        val board = lastBoard ?: return
-        val now = SystemClock.uptimeMillis()
-        if (now - lastArrowMoveAtMs < 450L) return
-
-        val matchingLegalMoves = MoveGenerator.generateLegalMoves(board).filter {
-            it.from == move.from && it.to == move.to
-        }
-        if (matchingLegalMoves.isEmpty()) {
-            Toast.makeText(
-                this,
-                "Move ${move.toUci()} is not available for the current turn",
-                Toast.LENGTH_SHORT
-            ).show()
-            return
-        }
-
-        val promotionChar = when {
-            move.promotion != null -> move.promotion.promoChar.toString()
-            matchingLegalMoves.first().promotion != null -> "q"
-            else -> ""
-        }
-        lastArrowMoveAtMs = now
-        triggerSubtleAlertHaptic()
-
-        val fromAlg = move.from.toAlgebraic()
-        val toAlg = move.to.toAlgebraic()
-        val js = """
-            (function(){
-              try {
-                var boards = document.querySelectorAll('wc-chess-board, chess-board, [data-cy="board"]');
-                var from = '$fromAlg', to = '$toAlg', promo = '$promotionChar';
-                for (var i = 0; i < boards.length; i++) {
-                  var g = boards[i] && boards[i].game;
-                  if (!g || typeof g.move !== 'function' || typeof g.getLegalMoves !== 'function') continue;
-                  var legal = g.getLegalMoves() || [];
-                  var found = null;
-                  for (var j = 0; j < legal.length; j++) {
-                    var m = legal[j];
-                    if (m.from !== from || m.to !== to) continue;
-                    var mp = String(m.promotion || '').toLowerCase();
-                    mp = ({queen:'q', rook:'r', bishop:'b', knight:'n'})[mp] || mp;
-                    if (!promo || !mp || mp === promo) { found = m; break; }
-                  }
-                  if (!found) return 'fallback';
-                  var payload = Object.assign({}, found, { animate: true, userGenerated: true });
-                  if (found.promotion || promo) payload.promotion = promo || 'q';
-                  g.move(payload);
-                  return 'api-ok';
-                }
-                return 'fallback';
-              } catch (e) { return 'fallback'; }
-            })();
-        """.trimIndent()
-
-        webView.evaluateJavascript(js) { result ->
-            if (result?.trim('"') == "api-ok") {
-                arrowMoveHandler.postAtTime(
-                    Runnable { afterWebMoveDispatched(promotionChar) },
-                    arrowMoveCallbackToken,
-                    SystemClock.uptimeMillis() + 180L
-                )
-            } else {
-                performNativeBoardDrag(move, promotionChar)
-            }
-        }
-    }
-
-    private fun performNativeBoardDrag(move: Move, promotionChar: String) {
-        val fromPt = arrowCanvas.viewSquareCenter(move.from, lastSiteBoardFlipped)
-        val toPt = arrowCanvas.viewSquareCenter(move.to, lastSiteBoardFlipped)
-        if (fromPt == null || toPt == null) return
-
-        val sx = fromPt.first
-        val sy = fromPt.second
-        val ex = toPt.first
-        val ey = toPt.second
-        val downTime = SystemClock.uptimeMillis()
-
-        dispatchWebTouch(MotionEvent.ACTION_DOWN, sx, sy, downTime)
-        for (step in 1..5) {
-            val fraction = step / 6f
-            arrowMoveHandler.postAtTime(
-                Runnable {
-                    dispatchWebTouch(
-                        MotionEvent.ACTION_MOVE,
-                        sx + (ex - sx) * fraction,
-                        sy + (ey - sy) * fraction,
-                        downTime
-                    )
-                },
-                arrowMoveCallbackToken,
-                downTime + step * 20L
-            )
-        }
-        arrowMoveHandler.postAtTime(
-            Runnable {
-                dispatchWebTouch(MotionEvent.ACTION_UP, ex, ey, downTime)
-                arrowMoveHandler.postAtTime(
-                    Runnable { afterWebMoveDispatched(promotionChar) },
-                    arrowMoveCallbackToken,
-                    SystemClock.uptimeMillis() + 180L
-                )
-            },
-            arrowMoveCallbackToken,
-            downTime + 130L
-        )
-    }
-
-    private fun dispatchWebTouch(action: Int, x: Float, y: Float, downTime: Long) {
-        val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0)
-        event.source = InputDevice.SOURCE_TOUCHSCREEN
-        try {
-            webView.dispatchTouchEvent(event)
-        } finally {
-            event.recycle()
-        }
-    }
-
-    private fun afterWebMoveDispatched(promotionChar: String) {
-        if (promotionChar.isNotEmpty()) {
-            val role = when (promotionChar) {
-                "r" -> "rook"
-                "b" -> "bishop"
-                "n" -> "knight"
-                else -> "queen"
-            }
-            val promoJs = """
-                (function(){
-                  var piece = document.querySelector('#promotion-choice piece.$role, .promotion-choice piece.$role');
-                  if (!piece) return false;
-                  var target = piece.closest('square') || piece.parentElement || piece;
-                  target.click();
-                  return true;
-                })();
-            """.trimIndent()
-            webView.evaluateJavascript(promoJs, null)
-        }
-        webView.evaluateJavascript(
-            "window.__maiaPrevGrid = null; if (window.__maiaForceTick) window.__maiaForceTick();",
-            null
-        )
-    }
-
     private fun updateArrowCanvasVisibility() {
         val board = lastBoard
         val isMyTurn = if (!hudState.myTurnOnly || board == null) {
@@ -1464,7 +1340,7 @@ class WebChessActivity : ComponentActivity() {
 
     private fun reanalyzeCurrentPosition() {
         val board = lastBoard ?: return
-        engineCoordinator.analyzePosition(board, historyBuffer.toList(), currentPrefs)
+        engineCoordinator.analyzePosition(board, historyBuffer.toList(), currentPrefs, opponentRating = hudState.opponentRating)
     }
 
     private fun injectDomObserverJs() {
@@ -1578,6 +1454,13 @@ class WebChessActivity : ComponentActivity() {
         getSharedPreferences("maia_studio_lite", Context.MODE_PRIVATE).edit()
             .putFloat("dock_offset_x", dx)
             .putFloat("dock_offset_y", dy)
+            .apply()
+    }
+
+    private fun saveTelemetryOffset(dx: Float, dy: Float) {
+        getSharedPreferences("maia_studio_lite", Context.MODE_PRIVATE).edit()
+            .putFloat("telemetry_offset_x", dx)
+            .putFloat("telemetry_offset_y", dy)
             .apply()
     }
 
@@ -1992,7 +1875,6 @@ class WebChessActivity : ComponentActivity() {
                 val obj = JSONObject(jsonStr)
                 val fen = obj.optString("fen", "")
                 val flipped = obj.optBoolean("flipped", false)
-                lastSiteBoardFlipped = flipped
                 val site = obj.optString("site", "Web")
                 val turnSrc = obj.optString("turnSrc", "")
                 val playerIsWhite = obj.optBoolean("playerWhite", !flipped)
@@ -2043,6 +1925,10 @@ class WebChessActivity : ComponentActivity() {
                     } catch (_: Exception) {
                         null
                     } ?: return
+
+                    if (parsedRaw.findKing(com.maiavision.chess.Color.WHITE) == null ||
+                        parsedRaw.findKing(com.maiavision.chess.Color.BLACK) == null
+                    ) return
 
                     val prevBoard = lastBoard
                     val parsed = hudState.manualTurnOverride?.let { parsedRaw.withSideToMove(it) } ?: parsedRaw
@@ -2104,7 +1990,7 @@ class WebChessActivity : ComponentActivity() {
 
                     // Engine-First Priority: check Ponder Cache & launch Maia/Stockfish BEFORE tactical scanners!
                     if (legalNow.isNotEmpty()) {
-                        engineCoordinator.analyzePosition(parsed, historyBuffer.toList(), currentPrefs)
+                        engineCoordinator.analyzePosition(parsed, historyBuffer.toList(), currentPrefs, opponentRating = oppRating ?: hudState.opponentRating)
                     } else {
                         engineCoordinator.clearAnalysis()
                     }
@@ -2165,8 +2051,6 @@ class WebChessActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        arrowMoveHandler.removeCallbacksAndMessages(arrowMoveCallbackToken)
-        arrowCanvas.onArrowTap = null
         engineCoordinator.close()
         webView.destroy()
         super.onDestroy()
@@ -2555,6 +2439,7 @@ private fun WebStudioHudOverlay(
     onDismissOnnxBanner: () -> Unit,
     onSelectNeonTheme: (StudioNeonTheme) -> Unit,
     onSaveDockOffset: (Float, Float) -> Unit,
+    onSaveTelemetryOffset: (Float, Float) -> Unit,
     onCheckAppUpdate: () -> Unit,
     onToggleSoundAlerts: () -> Unit,
     onTogglePassedPawns: () -> Unit,
@@ -2572,6 +2457,8 @@ private fun WebStudioHudOverlay(
 ) {
     var dockOffsetX by remember { mutableFloatStateOf(state.savedDockX) }
     var dockOffsetY by remember { mutableFloatStateOf(state.savedDockY) }
+    var telemetryOffsetX by remember { mutableFloatStateOf(state.savedTelemetryX) }
+    var telemetryOffsetY by remember { mutableFloatStateOf(state.savedTelemetryY) }
     var lastInteractionTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var isDimmed by remember { mutableStateOf(false) }
 
@@ -2601,6 +2488,28 @@ private fun WebStudioHudOverlay(
             .navigationBarsPadding()
             .padding(12.dp)
     ) {
+        // v19.4: Draggable Unified Bottom Telemetry Bar (sits cleanly below player name & clock by default)
+        if (state.showOnBoardTelemetryHud && state.arrowsEnabled) {
+            DraggableTelemetryBar(
+                wdlProbs = state.wdlProbs,
+                boardInsights = state.boardInsights,
+                hasHumanEngineSplit = state.humanEngineSplitNote != null,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 8.dp, bottom = 2.dp)
+                    .offset { IntOffset(telemetryOffsetX.roundToInt(), telemetryOffsetY.roundToInt()) }
+                    .pointerInput(Unit) {
+                        detectDragGestures(
+                            onDragEnd = { onSaveTelemetryOffset(telemetryOffsetX, telemetryOffsetY) },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                telemetryOffsetX += dragAmount.x
+                                telemetryOffsetY += dragAmount.y
+                            }
+                        )
+                    }
+            )
+        }
         // Draggable Auto-Dim Floating Glass Dock (Bottom-Right default)
         Column(
             modifier = Modifier
@@ -2658,7 +2567,7 @@ private fun WebStudioHudOverlay(
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
                                 color = accent.copy(alpha = 0.16f),
-                                border = BorderStroke(1.dp, accent.copy(alpha = 0.72f))
+                                border = BorderStroke(if (item.uci.startsWith("★ SF")) 1.5.dp else 1.dp, accent.copy(alpha = if (item.uci.startsWith("★ SF")) 0.95f else 0.72f))
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
@@ -2801,7 +2710,7 @@ private fun WebStudioHudOverlay(
                             val tc = if (state.detectedTimeControl.isNotEmpty()) " • ${state.detectedTimeControl}" else ""
                             val modeTag = if (state.isPuzzleMode) " • Deep" else ""
                             Text(
-                                text = "v19.1 • ${state.site} • ${state.turnLabel}$tc$modeTag",
+                                text = "v19.4 • ${state.site} • ${state.turnLabel}$tc$modeTag",
                                 color = theme.primary,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Medium,
@@ -3226,13 +3135,35 @@ private fun WebStudioHudOverlay(
 
                                     NeonToggleCard(
                                         title = "Show Stockfish Best Line",
-                                        subtitle = "Display the best move line",
+                                        subtitle = "4th optional animated Stockfish arrow at your depth",
                                         icon = Icons.Rounded.Memory,
                                         iconTint = ComposeColor(0xFF38BDF8),
                                         checked = state.prefs.showStockfish,
                                         theme = theme
                                     ) {
                                         onTogglePref { it.copy(showStockfish = !it.showStockfish) }
+                                    }
+
+                                    NeonToggleCard(
+                                        title = "Maia-3 Human Lookahead",
+                                        subtitle = "2-ply Maia Value Head search for stronger human moves",
+                                        icon = Icons.Rounded.AutoAwesome,
+                                        iconTint = ComposeColor(0xFF00D4FF),
+                                        checked = state.prefs.maiaHumanLookahead,
+                                        theme = theme
+                                    ) {
+                                        onTogglePref { it.copy(maiaHumanLookahead = !it.maiaHumanLookahead) }
+                                    }
+
+                                    NeonToggleCard(
+                                        title = "Tactical Blunder Shield",
+                                        subtitle = "Warn (⚠) on Maia blunders while keeping all 3 Maia moves",
+                                        icon = Icons.Rounded.Shield,
+                                        iconTint = ComposeColor(0xFF10B981),
+                                        checked = state.prefs.blunderShieldEnabled,
+                                        theme = theme
+                                    ) {
+                                        onTogglePref { it.copy(blunderShieldEnabled = !it.blunderShieldEnabled) }
                                     }
 
                                     NeonToggleCard(
@@ -3498,7 +3429,7 @@ private fun WebStudioHudOverlay(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "Maia Vision v19.1 • Made by @Dormammuh • What's New",
+                            text = "Maia Vision v19.4 • Made by @Dormammuh • What's New",
                             color = ComposeColor(0xFF64748B),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Medium
@@ -3693,18 +3624,6 @@ private class WebBoardArrowView(context: Context) : View(context) {
     private var boardAlertText: String? = null
     private var boardAlertKind: Int = 0
 
-    var onArrowTap: ((Move) -> Unit)? = null
-    private data class RenderedArrow(val move: Move, val path: Path)
-    private val renderedArrows = ArrayList<RenderedArrow>()
-    private val savedArrowPaths = ArrayList<Path>()
-    private val hitTestPath = Path()
-    private val hitRegion = Region()
-    private val hitClipRegion = Region()
-    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-    private var activeArrowMove: Move? = null
-    private var arrowDownX = 0f
-    private var arrowDownY = 0f
-
     private var animatedEvalRatio: Float = 0.5f
     private var evalAnimator: ValueAnimator? = null
     private var lastKnownEvalCp: Int? = null
@@ -3735,6 +3654,8 @@ private class WebBoardArrowView(context: Context) : View(context) {
     }
     private var dangerPulsePhase: Float = 1.0f
     private var dangerPulseAnimator: ValueAnimator? = null
+    private var sfHeadPulsePhase: Float = 0f
+    private var sfHeadPulseAnimator: ValueAnimator? = null
     private var badgePopScale: Float = 1.0f
     private var badgePopAnimator: ValueAnimator? = null
     private var badgeRippleProgress: Float = 1.0f
@@ -3917,80 +3838,13 @@ private class WebBoardArrowView(context: Context) : View(context) {
         invalidate()
     }
 
-    fun viewSquareCenter(sq: Square, flipped: Boolean): Pair<Float, Float>? {
-        if (boardRect.width() < 80 || boardRect.height() < 80) return null
-        val (row, col) = ChessBoard.squareToVisualRowCol(sq, flipped)
-        return (boardRect.left + (col + 0.5f) * (boardRect.width() / 8f)) to
-            (boardRect.top + (row + 0.5f) * (boardRect.height() / 8f))
-    }
-
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (onArrowTap == null || boardRect.width() < 80 || boardRect.height() < 80) return false
-        return when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                val hit = findArrowAt(event.x, event.y)
-                if (hit != null) {
-                    activeArrowMove = hit
-                    arrowDownX = event.x
-                    arrowDownY = event.y
-                    parent?.requestDisallowInterceptTouchEvent(true)
-                    true
-                } else {
-                    false
-                }
-            }
-            MotionEvent.ACTION_MOVE -> activeArrowMove != null
-            MotionEvent.ACTION_UP -> {
-                val downMove = activeArrowMove
-                val movedDistance = hypot(
-                    (event.x - arrowDownX).toDouble(),
-                    (event.y - arrowDownY).toDouble()
-                )
-                val isTap = downMove != null && movedDistance <= touchSlop &&
-                    findArrowAt(event.x, event.y) == downMove
-                activeArrowMove = null
-                parent?.requestDisallowInterceptTouchEvent(false)
-                if (isTap) onArrowTap?.invoke(downMove!!)
-                downMove != null
-            }
-            MotionEvent.ACTION_CANCEL -> {
-                val wasTracking = activeArrowMove != null
-                activeArrowMove = null
-                parent?.requestDisallowInterceptTouchEvent(false)
-                wasTracking
-            }
-            else -> activeArrowMove != null
-        }
-    }
-
-    private fun findArrowAt(x: Float, y: Float): Move? {
-        if (!boardRect.contains(x.toInt(), y.toInt())) return null
-        hitClipRegion.set(
-            boardRect.left - 24, boardRect.top - 24,
-            boardRect.right + 24, boardRect.bottom + 24
-        )
-        val pad = (resources.displayMetrics.density * 6f).coerceIn(5f, 12f)
-        val probes = arrayOf(
-            0f to 0f, pad to 0f, -pad to 0f, 0f to pad, 0f to -pad,
-            pad to pad, -pad to pad, pad to -pad, -pad to -pad
-        )
-        for (i in renderedArrows.indices.reversed()) {
-            val candidate = renderedArrows[i]
-            for ((dx, dy) in probes) {
-                hitTestPath.set(candidate.path)
-                hitTestPath.offset(dx, dy)
-                hitRegion.setPath(hitTestPath, hitClipRegion)
-                if (hitRegion.contains(x.toInt(), y.toInt())) return candidate.move
-            }
-        }
-        return null
-    }
-
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         evalAnimator?.cancel()
         dangerPulseAnimator?.cancel()
         dangerPulseAnimator = null
+        sfHeadPulseAnimator?.cancel()
+        sfHeadPulseAnimator = null
         badgePopAnimator?.cancel()
         badgePopAnimator = null
         badgeRippleAnimator?.cancel()
@@ -4092,6 +3946,29 @@ private class WebBoardArrowView(context: Context) : View(context) {
             dangerPulsePhase = 1.0f
         }
 
+        // v19.4: Smooth Stockfish Arrowhead Pulse Animation (runs only while Stockfish arrow is visible)
+        val hasAnimatedSfArrow = p.showStockfish && res.stockfish != null && !p.stealthDotMode
+        if (hasAnimatedSfArrow) {
+            if (sfHeadPulseAnimator == null || sfHeadPulseAnimator?.isRunning != true) {
+                sfHeadPulseAnimator?.cancel()
+                sfHeadPulseAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                    duration = 1150L
+                    repeatMode = ValueAnimator.RESTART
+                    repeatCount = ValueAnimator.INFINITE
+                    interpolator = android.view.animation.LinearInterpolator()
+                    addUpdateListener {
+                        sfHeadPulsePhase = it.animatedValue as Float
+                        invalidate()
+                    }
+                    start()
+                }
+            }
+        } else {
+            sfHeadPulseAnimator?.cancel()
+            sfHeadPulseAnimator = null
+            sfHeadPulsePhase = 0f
+        }
+
         if (res.evalWhiteCp != null || res.evalWhiteMate != null) {
             lastKnownEvalCp = res.evalWhiteCp
             lastKnownEvalMate = res.evalWhiteMate
@@ -4114,7 +3991,6 @@ private class WebBoardArrowView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        renderedArrows.clear()
         if (boardRect.width() < 80 || boardRect.height() < 80) return
         placedTagRects.clear()
 
@@ -4123,7 +3999,7 @@ private class WebBoardArrowView(context: Context) : View(context) {
         val sqSize = minOf(sqW, sqH)
 
         if (prefs.showEvalBar) drawChessComLichessEvalBar(canvas, sqSize)
-        if (showOnBoardTelemetryHud) drawOnBoardTelemetryHud(canvas, sqSize)
+        // v19.4: Bottom Telemetry Bar is now rendered as a Draggable Compose Glass Bar in WebStudioHudOverlay
         if (passedPawns.isNotEmpty()) drawPassedPawnHighlights(canvas, sqW, sqH)
         if (prefs.showHangingPieces && hangingPieces.isNotEmpty()) drawHangingHighlights(canvas, sqW, sqH)
         if (prefs.showHangingPieces && dangerPieces.isNotEmpty()) drawDangerSquarePulses(canvas, sqW, sqH)
@@ -4156,19 +4032,37 @@ private class WebBoardArrowView(context: Context) : View(context) {
                     else -> 0.72f
                 }
                 val widthScale = if (rank == 0) 1.0f else 0.78f
-                val arrowCol = humanPalette[rank.coerceAtMost(2)]
-                drawCustomArrow(canvas, rec.move, arrowCol, 0f, sqSize, alphaScale, widthScale)
+                val isShieldedPrimary = (rank == 0 && analysis.blunderShieldTriggered && rec.move == sfBest)
+                val isUnsafeMaia = (analysis.blunderShieldTriggered && analysis.shieldedMaiaMove == rec.move)
+                val arrowCol = when {
+                    isShieldedPrimary -> Color.parseColor("#06B6D4")
+                    isUnsafeMaia -> Color.parseColor("#EF4444")
+                    else -> humanPalette[rank.coerceAtMost(2)]
+                }
+                drawCustomArrow(canvas, rec.move, arrowCol, 0f, sqSize, if (isUnsafeMaia) 0.55f else alphaScale, if (isUnsafeMaia) 0.72f else widthScale)
+                if (prefs.showStockfish && sfBest != null && rec.move == sfBest && !isUnsafeMaia) {
+                    drawStockfishHeadAnimation(canvas, rec.move, Color.parseColor(palette.stockfishHex), sqSize, widthScale)
+                }
                 if (prefs.showEvalTags) {
                     val isSfAgree = sfBest != null && rec.move == sfBest
                     val inSfAlts = analysis.altStockfishMoves.any { it.move == rec.move }
-                    val isTrap = (rank == 0 && sfBest != null && !isSfAgree && !inSfAlts && (rec.probability ?: 0f) >= 0.20f)
-                    val prefix = when {
-                        isTrap -> "⚠ Trap"
-                        isSfAgree -> "★ #${rank + 1}"
-                        else -> "#${rank + 1}"
+                    val isTrap = isUnsafeMaia || (
+                        rank == 0 && !isShieldedPrimary && sfBest != null && !isSfAgree &&
+                            !inSfAlts && analysis.altStockfishMoves.isNotEmpty() && (rec.probability ?: 0f) >= 0.25f
+                        )
+                    val tagBody = when {
+                        isShieldedPrimary -> rec.tagText
+                        isUnsafeMaia -> "⚠ Blunder"
+                        isTrap -> "⚠ Trap ${rec.tagText}"
+                        isSfAgree -> "★ #${rank + 1} ${rec.tagText}"
+                        else -> "#${rank + 1} ${rec.tagText}"
                     }
-                    val pillColor = if (isTrap) Color.parseColor("#EF4444") else arrowCol
-                    drawSingleTagPill(canvas, tx, ty, sqSize, "$prefix ${rec.tagText}", pillColor, isSfAgree, isTrap)
+                    val pillColor = when {
+                        isShieldedPrimary -> Color.parseColor("#0891B2")
+                        isTrap -> Color.parseColor("#EF4444")
+                        else -> arrowCol
+                    }
+                    drawSingleTagPill(canvas, tx, ty, sqSize, tagBody, pillColor, isSfAgree || isShieldedPrimary, isTrap)
                 }
             }
             // Also draw Stockfish Best Move arrow alongside Maia whenever Stockfish line is enabled and differs
@@ -4179,7 +4073,8 @@ private class WebBoardArrowView(context: Context) : View(context) {
                     drawStealthDots(canvas, stx, sty, sqSize, listOf(sfRec))
                 } else {
                     val sfCol = Color.parseColor(palette.stockfishHex)
-                    drawCustomArrow(canvas, sfRec.move, sfCol, 0f, sqSize, 0.92f, 0.88f)
+                    drawCustomArrow(canvas, sfRec.move, sfCol, 0f, sqSize, 0.94f, 0.90f)
+                    drawStockfishHeadAnimation(canvas, sfRec.move, sfCol, sqSize, 0.90f)
                     if (prefs.showEvalTags) {
                         drawSingleTagPill(canvas, stx, sty, sqSize, "★ SF ${sfRec.tagText}", sfCol, true, false)
                     }
@@ -4930,6 +4825,98 @@ private class WebBoardArrowView(context: Context) : View(context) {
         return (boardRect.left + (col + 0.5f) * sqW) to (boardRect.top + (row + 0.5f) * sqH)
     }
 
+    private val sfHeadRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val sfHeadGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val sfHeadFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val sfHeadChevronPath = Path()
+
+    /**
+     * v19.4: Animated Stockfish Arrowhead ("মুখটা") —
+     * Draws a smooth expanding electric-cyan ripple ring at the arrow tip + a breathing luminous
+     * chevron outline hugging the arrowhead so Stockfish's 4th optional move stands out at a glance.
+     */
+    private fun drawStockfishHeadAnimation(
+        canvas: Canvas,
+        move: Move,
+        baseColor: Int,
+        sqSize: Float,
+        widthScale: Float
+    ) {
+        val (fx, fy) = squareCenter(move.from)
+        val (tx, ty) = squareCenter(move.to)
+        val df = abs(move.to.file - move.from.file)
+        val dr = abs(move.to.rank - move.from.rank)
+        val isKnight = (df == 1 && dr == 2) || (df == 2 && dr == 1)
+
+        val ux: Float
+        val uy: Float
+        if (isKnight) {
+            val verticalFirst = abs(ty - fy) > abs(tx - fx)
+            val cx = if (verticalFirst) fx else tx
+            val cy = if (verticalFirst) ty else fy
+            val len2 = hypot((tx - cx).toDouble(), (ty - cy).toDouble()).toFloat().coerceAtLeast(1f)
+            ux = (tx - cx) / len2
+            uy = (ty - cy) / len2
+        } else {
+            val dist = hypot((tx - fx).toDouble(), (ty - fy).toDouble()).toFloat().coerceAtLeast(1f)
+            ux = (tx - fx) / dist
+            uy = (ty - fy) / dist
+        }
+        val nx = -uy
+        val ny = ux
+
+        val tipTrim = sqSize * 0.04f
+        val tipX = tx - ux * tipTrim
+        val tipY = ty - uy * tipTrim
+
+        val phase = sfHeadPulsePhase.coerceIn(0f, 1f)
+        val breath = (0.5f + 0.5f * sin(phase * 2.0 * Math.PI).toFloat()).coerceIn(0f, 1f)
+        val r = Color.red(baseColor)
+        val g = Color.green(baseColor)
+        val b = Color.blue(baseColor)
+
+        // 1) Expanding electric ripple ring radiating from the Stockfish arrowhead tip
+        val rippleRadius = sqSize * (0.12f + phase * 0.30f)
+        val rippleAlpha = ((1f - phase) * 195f).toInt().coerceIn(0, 195)
+        sfHeadRingPaint.color = Color.argb(rippleAlpha, r, g, b)
+        sfHeadRingPaint.strokeWidth = (sqSize * 0.048f * (1f - phase * 0.45f)).coerceIn(2f, 5.5f)
+        canvas.drawCircle(tipX, tipY, rippleRadius, sfHeadRingPaint)
+
+        // 2) Breathing bright white-cyan chevron halo hugging the arrowhead ("মুখ")
+        val headLen = (sqSize * 0.35f * widthScale).coerceIn(14f, 44f)
+        val headHalfW = (sqSize * 0.26f * widthScale).coerceIn(11f, 34f)
+        val hbX = tipX - ux * headLen
+        val hbY = tipY - uy * headLen
+
+        sfHeadChevronPath.reset()
+        sfHeadChevronPath.moveTo(hbX + nx * headHalfW, hbY + ny * headHalfW)
+        sfHeadChevronPath.lineTo(tipX, tipY)
+        sfHeadChevronPath.lineTo(hbX - nx * headHalfW, hbY - ny * headHalfW)
+
+        // Soft outer cyan glow
+        sfHeadGlowPaint.color = Color.argb((85 + 115 * breath).toInt().coerceIn(60, 210), r, g, b)
+        sfHeadGlowPaint.strokeWidth = (sqSize * (0.075f + 0.025f * breath)).coerceIn(4f, 9f)
+        canvas.drawPath(sfHeadChevronPath, sfHeadGlowPaint)
+
+        // Crisp inner bright shimmer edge
+        sfHeadGlowPaint.color = Color.argb((150 + 100 * breath).toInt().coerceIn(120, 255), 224, 247, 255)
+        sfHeadGlowPaint.strokeWidth = (sqSize * 0.032f).coerceIn(2f, 4f)
+        canvas.drawPath(sfHeadChevronPath, sfHeadGlowPaint)
+
+        // Tiny glowing beacon dot right at the tip
+        sfHeadFillPaint.color = Color.argb((170 + 85 * breath).toInt().coerceIn(140, 255), 240, 253, 255)
+        canvas.drawCircle(tipX, tipY, (sqSize * (0.045f + 0.015f * breath)).coerceIn(2.5f, 5.5f), sfHeadFillPaint)
+    }
+
     private fun drawCustomArrow(
         canvas: Canvas,
         move: Move,
@@ -5070,16 +5057,6 @@ private class WebBoardArrowView(context: Context) : View(context) {
         unifiedArrowRimPaint.color = Color.argb((alpha * 0.34f).toInt(), 255, 255, 255)
         unifiedArrowRimPaint.strokeWidth = 1.4f
         canvas.drawPath(arrowPath, unifiedArrowRimPaint)
-
-        // Keep the exact drawn polygon (in draw order) for precise arrow hit-testing.
-        val poolIndex = renderedArrows.size
-        val savedPath = if (poolIndex < savedArrowPaths.size) {
-            savedArrowPaths[poolIndex]
-        } else {
-            Path().also { savedArrowPaths.add(it) }
-        }
-        savedPath.set(arrowPath)
-        renderedArrows.add(RenderedArrow(move, savedPath))
     }
 
     private fun drawStyledPath(canvas: Canvas, path: Path, shaftW: Float, mainColor: Int, glowColor: Int) {

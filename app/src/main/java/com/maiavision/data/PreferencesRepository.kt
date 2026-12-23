@@ -33,10 +33,10 @@ enum class SpeedPreset(
     val sfMoveTimeMs: Int,
     val sfDepth: Int
 ) {
-    AUTO("Auto", 220, 120L, 220, 12),
-    BULLET("Bullet", 150, 80L, 120, 10),
-    BLITZ("Blitz", 220, 120L, 220, 12),
-    RAPID("Rapid", 380, 200L, 450, 16);
+    AUTO("Auto", 200, 100L, 240, 16),
+    BULLET("Bullet", 130, 60L, 140, 14),
+    BLITZ("Blitz", 200, 100L, 260, 16),
+    RAPID("Rapid", 340, 160L, 550, 20);
 
     companion object {
         fun fromString(value: String?): SpeedPreset =
@@ -69,6 +69,8 @@ data class OverlayPreferences(
     val showHangingPieces: Boolean = true,
     val stealthDotMode: Boolean = false,
     val blunderVibrationEnabled: Boolean = true,
+    val blunderShieldEnabled: Boolean = true,
+    val maiaHumanLookahead: Boolean = true,
     val maiaModelDownloadUrl: String = "",
     val classifierModelDownloadUrl: String = ""
 ) {
@@ -102,6 +104,8 @@ class PreferencesRepository(private val context: Context) {
         val SHOW_HANGING_PIECES = booleanPreferencesKey("show_hanging_pieces")
         val STEALTH_DOT_MODE = booleanPreferencesKey("stealth_dot_mode")
         val BLUNDER_VIBRATION = booleanPreferencesKey("blunder_vibration")
+        val BLUNDER_SHIELD = booleanPreferencesKey("blunder_shield")
+        val MAIA_HUMAN_LOOKAHEAD = booleanPreferencesKey("maia_human_lookahead")
         val MAIA_DOWNLOAD_URL = stringPreferencesKey("maia_download_url")
         val CLASSIFIER_DOWNLOAD_URL = stringPreferencesKey("classifier_download_url")
     }
@@ -132,6 +136,8 @@ class PreferencesRepository(private val context: Context) {
             showHangingPieces = prefs[Keys.SHOW_HANGING_PIECES] ?: true,
             stealthDotMode = prefs[Keys.STEALTH_DOT_MODE] ?: false,
             blunderVibrationEnabled = prefs[Keys.BLUNDER_VIBRATION] ?: true,
+            blunderShieldEnabled = prefs[Keys.BLUNDER_SHIELD] ?: true,
+            maiaHumanLookahead = prefs[Keys.MAIA_HUMAN_LOOKAHEAD] ?: true,
             maiaModelDownloadUrl = prefs[Keys.MAIA_DOWNLOAD_URL] ?: "",
             classifierModelDownloadUrl = prefs[Keys.CLASSIFIER_DOWNLOAD_URL] ?: ""
         )
@@ -199,7 +205,9 @@ class PreferencesRepository(private val context: Context) {
         showThreatArrow: Boolean? = null,
         showHangingPieces: Boolean? = null,
         stealthDotMode: Boolean? = null,
-        blunderVibrationEnabled: Boolean? = null
+        blunderVibrationEnabled: Boolean? = null,
+        blunderShieldEnabled: Boolean? = null,
+        maiaHumanLookahead: Boolean? = null
     ) {
         context.dataStore.edit { prefs ->
             showMaia1?.let { prefs[Keys.SHOW_MAIA_1] = it }
@@ -211,6 +219,8 @@ class PreferencesRepository(private val context: Context) {
             showHangingPieces?.let { prefs[Keys.SHOW_HANGING_PIECES] = it }
             stealthDotMode?.let { prefs[Keys.STEALTH_DOT_MODE] = it }
             blunderVibrationEnabled?.let { prefs[Keys.BLUNDER_VIBRATION] = it }
+            blunderShieldEnabled?.let { prefs[Keys.BLUNDER_SHIELD] = it }
+            maiaHumanLookahead?.let { prefs[Keys.MAIA_HUMAN_LOOKAHEAD] = it }
         }
     }
 

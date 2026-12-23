@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DragIndicator
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Memory
@@ -43,8 +44,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -64,6 +63,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.maiavision.assets.MaiaModelSlot
 import com.maiavision.assets.MaiaSlotStatus
+import com.maiavision.chess.BoardInsights
+import com.maiavision.chess.BoardInsightsAnalyzer
+import com.maiavision.chess.KingSafetyLevel
+import com.maiavision.chess.WdlProbs
 import com.maiavision.engine.MaiaDiagnosticsSnapshot
 
 /**
@@ -923,6 +926,218 @@ internal fun MultiModelHubCard(
                     color = Color.White,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.ExtraBold
+                )
+            }
+        }
+    }
+}
+
+
+/**
+ * Maia Vision v19.3 — Draggable Unified Bottom Telemetry Bar.
+ * Sits cleanly in the dark space below the player's name & clock by default,
+ * and can be dragged freely anywhere on screen with persistent position memory.
+ */
+@Composable
+internal fun DraggableTelemetryBar(
+    wdlProbs: WdlProbs,
+    boardInsights: BoardInsights,
+    hasHumanEngineSplit: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val barShape = RoundedCornerShape(14.dp)
+    val borderBrush = if (hasHumanEngineSplit) {
+        Brush.horizontalGradient(listOf(Color(0xFFF59E0B), Color(0xFFFBBF24)))
+    } else {
+        Brush.horizontalGradient(
+            listOf(
+                Color(0xFF00D4FF),
+                Color(0xFF3B82F6),
+                Color(0xFF8B5CF6),
+                Color(0xFFD946EF)
+            )
+        )
+    }
+
+    Surface(
+        shape = barShape,
+        color = Color(0xEE090F22),
+        border = BorderStroke(1.3.dp, borderBrush),
+        shadowElevation = 10.dp,
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Subtle drag grip handle
+            Icon(
+                imageVector = Icons.Rounded.DragIndicator,
+                contentDescription = "Drag telemetry bar",
+                tint = Color(0xFF64748B),
+                modifier = Modifier.size(16.dp)
+            )
+
+            // Section 1: Live WDL % Bar
+            Column(
+                modifier = Modifier.width(176.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(if (hasHumanEngineSplit) Color(0xFFFBBF24) else Color(0xFF00D4FF))
+                        )
+                        Text(
+                            text = "W ${wdlProbs.whitePct}%",
+                            color = Color(0xFFF8FAFC),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                    Text(
+                        text = if (hasHumanEngineSplit) "⚡Split • D ${wdlProbs.drawPct}%" else "D ${wdlProbs.drawPct}%",
+                        color = if (hasHumanEngineSplit) Color(0xFFFBBF24) else Color(0xFF94A3B8),
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = "B ${wdlProbs.blackPct}%",
+                        color = Color(0xFF7DD3FC),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+
+                val total = (wdlProbs.whitePct + wdlProbs.drawPct + wdlProbs.blackPct).coerceAtLeast(1).toFloat()
+                val wWeight = (wdlProbs.whitePct / total).coerceAtLeast(0.02f)
+                val dWeight = (wdlProbs.drawPct / total).coerceAtLeast(0.02f)
+                val bWeight = (wdlProbs.blackPct / total).coerceAtLeast(0.02f)
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(7.dp)
+                        .clip(RoundedCornerShape(99.dp))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(wWeight)
+                            .height(7.dp)
+                            .background(Color(0xFFF1F5F9))
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(dWeight)
+                            .height(7.dp)
+                            .background(Color(0xFF64748B))
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(bWeight)
+                            .height(7.dp)
+                            .background(Color(0xFF1E3A5F))
+                    )
+                }
+            }
+
+            // Glass Divider
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(26.dp)
+                    .background(Color.White.copy(alpha = 0.16f))
+            )
+
+            // Section 2: White Material & King Safety
+            TelemetrySideCompact(
+                kingGlyph = "♔",
+                advPawns = boardInsights.material.whiteAdvPawns,
+                capturedSymbols = boardInsights.material.whiteCaptured.take(5).joinToString("") { BoardInsightsAnalyzer.pieceGlyph(it, false) },
+                safety = boardInsights.whiteKingSafety
+            )
+
+            // Glass Divider
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(26.dp)
+                    .background(Color.White.copy(alpha = 0.16f))
+            )
+
+            // Section 3: Black Material & King Safety
+            TelemetrySideCompact(
+                kingGlyph = "♚",
+                advPawns = -boardInsights.material.whiteAdvPawns,
+                capturedSymbols = boardInsights.material.blackCaptured.take(5).joinToString("") { BoardInsightsAnalyzer.pieceGlyph(it, true) },
+                safety = boardInsights.blackKingSafety
+            )
+        }
+    }
+}
+
+@Composable
+private fun TelemetrySideCompact(
+    kingGlyph: String,
+    advPawns: Int,
+    capturedSymbols: String,
+    safety: KingSafetyLevel
+) {
+    val matText = when {
+        advPawns > 0 -> "+$advPawns"
+        capturedSymbols.isNotEmpty() -> capturedSymbols.take(5)
+        else -> "Even"
+    }
+    val safetyColor = when (safety) {
+        KingSafetyLevel.SAFE -> Color(0xFF10B981)
+        KingSafetyLevel.EXPOSED -> Color(0xFFF59E0B)
+        KingSafetyLevel.DANGER -> Color(0xFFEF4444)
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        Text(
+            text = "$kingGlyph $matText",
+            color = if (advPawns > 0) Color(0xFF6EE7B7) else Color(0xFFE2E8F0),
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1
+        )
+        Surface(
+            shape = RoundedCornerShape(99.dp),
+            color = safetyColor.copy(alpha = 0.16f),
+            border = BorderStroke(1.dp, safetyColor.copy(alpha = 0.65f))
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(safetyColor)
+                )
+                Text(
+                    text = safety.label,
+                    color = Color.White,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold
                 )
             }
         }

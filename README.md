@@ -2,7 +2,7 @@
 
 **Maia Vision** (`com.maiavision`) is a native Android (Kotlin + Jetpack Compose) Chess AI Studio for **Chess.com** and **Lichess.org**, combining **Maia-3 ONNX** human-like move modeling with **Stockfish** tactical verification inside a sleek Liquid Glass interface.
 
-> **Latest Release:** `v19.1` • **Made by @Dormammuh**
+> **Latest Release:** `v19.4` • **Made by @Dormammuh**
 
 ---
 
@@ -12,7 +12,7 @@
   - **Batched Dual-ELO ONNX (`[2, 64, C]`)**: Evaluates Normal ELO (`#1`) and Higher ELO (`#2`) in a single forward pass.
   - **Predictive Ponder Cache**: Pre-analyzes top expected opponent replies in RAM while your opponent thinks for ~1–4ms instant arrows.
   - **100% Offline Bullet Fast-Path**: Skips cloud latency in Bullet mode and streams local Stockfish at your configured depth.
-- **Chess.com-Style Evaluation Bar & Live Board Intelligence (`v19.1`)**
+- **Chess.com-Style Evaluation Bar & Live Board Intelligence (`v19.4`)**
   - Wide, zero-flicker **Evaluation Bar** with smooth easing, full-fill on forced mate (`♔ Mate N` / `⚠ -Mate N`), and persistent eval hold between moves.
   - **Live Win / Draw / Loss (WDL %) Bar** (`White % • Draw % • Black %`).
   - **Live Material & Captured Pieces Counter** with `+N` advantage display.
