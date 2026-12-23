@@ -14,7 +14,6 @@ import android.graphics.LinearGradient
 import android.graphics.Shader
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.Region
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
@@ -23,16 +22,10 @@ import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
-import android.os.SystemClock
-import android.view.InputDevice
-import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import android.view.ViewConfiguration
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.webkit.CookieManager
@@ -164,10 +157,13 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import java.util.EnumMap
 import androidx.lifecycle.lifecycleScope
+import com.maiavision.assets.MaiaModelSlot
+import com.maiavision.assets.MaiaSlotStatus
 import com.maiavision.assets.ModelManager
 import com.maiavision.assets.ModelType
 import com.maiavision.chess.BoardInsights
 import com.maiavision.chess.BoardInsightsAnalyzer
+import com.maiavision.chess.KingSafetyLevel
 import com.maiavision.chess.ChessBoard
 import com.maiavision.chess.PassedPawnInfo
 import com.maiavision.chess.WdlProbs
@@ -195,6 +191,7 @@ import com.maiavision.engine.EngineMoveRecommendation
 import com.maiavision.engine.EngineSource
 import com.maiavision.engine.MaiaDiagnosticsSnapshot
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
@@ -329,7 +326,15 @@ private data class WebHudUiState(
     val soundAlertsEnabled: Boolean = true,
     val showPassedPawns: Boolean = true,
     val dockedPanelMode: Boolean = false,
-    val isChangelogOpen: Boolean = false
+    val isChangelogOpen: Boolean = false,
+    val activeSlot: MaiaModelSlot? = null,
+    val slotStatuses: List<MaiaSlotStatus> = emptyList(),
+    val autoSwitchModelByTc: Boolean = true,
+    val downloadingSlot: MaiaModelSlot? = null,
+    val downloadProgressPct: Int = 0,
+    val downloadProgressLabel: String = "",
+    val showOnBoardTelemetryHud: Boolean = true,
+    val isSwitchingModel: Boolean = false
 )
 
 /**
@@ -384,37 +389,49 @@ class WebChessActivity : ComponentActivity() {
     @Volatile private var soundAlertsEnabled: Boolean = true
     @Volatile private var showPassedPawns: Boolean = true
     @Volatile private var dockedPanelMode: Boolean = false
+    @Volatile private var autoSwitchModelByTc: Boolean = true
+    @Volatile private var showOnBoardTelemetryHud: Boolean = true
+    private var preferredMaiaSlot: MaiaModelSlot = MaiaModelSlot.BALANCED
+    private var pendingImportSlot: MaiaModelSlot = MaiaModelSlot.BALANCED
+    private var modelDownloadJob: Job? = null
     private var lastPlayedUci: String? = null
     private var lastBestBeforeMove: String? = null
-    private val arrowMoveHandler = Handler(Looper.getMainLooper())
-    private val arrowMoveCallbackToken = Any()
-    private var lastArrowMoveAtMs: Long = 0L
-    @Volatile private var lastSiteBoardFlipped: Boolean = false
 
     private val maiaModelPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
+            val targetSlot = pendingImportSlot
             hudState = hudState.copy(
                 isImportingMaia = true,
+                isSwitchingModel = true,
                 onnxBanner = OnnxBannerState()
             )
             lifecycleScope.launch {
-                val res = modelManager.importModelFromUri(uri, ModelType.MAIA3)
+                val res = modelManager.importSlotFromUri(uri, targetSlot)
                 if (res.isSuccess) {
-                    val (maiaOk, _) = engineCoordinator.initializeEngines()
+                    val (loadedSlot, maiaOk) = engineCoordinator.switchMaiaSlot(targetSlot, forceReload = true)
                     val diag = if (maiaOk) {
                         engineCoordinator.runMaiaSelfTest(currentPrefs.maiaElo1)
                     } else {
                         engineCoordinator.getMaiaDiagnostics()
                     }
+                    val slots = modelManager.getAllSlotStatuses()
                     runOnUiThread {
                         val okWorking = maiaOk && diag.lastError == null
+                        if (loadedSlot != null) {
+                            preferredMaiaSlot = loadedSlot
+                            getSharedPreferences("maia_studio_lite", Context.MODE_PRIVATE).edit()
+                                .putString("preferred_maia_slot", loadedSlot.slotKey).apply()
+                        }
                         hudState = hudState.copy(
                             isImportingMaia = false,
+                            isSwitchingModel = false,
+                            activeSlot = loadedSlot,
+                            slotStatuses = slots,
                             maiaDiagnostics = diag,
                             onnxBanner = if (okWorking) {
                                 OnnxBannerState(
                                     kind = OnnxBannerKind.SUCCESS,
-                                    message = "Maia-3 model loaded & verified (${diag.lastInferenceMs}ms • ${diag.lastTopMove})",
+                                    message = "${targetSlot.title} loaded (${diag.lastInferenceMs}ms • ${diag.fileName})",
                                     tick = System.currentTimeMillis()
                                 )
                             } else {
@@ -433,6 +450,8 @@ class WebChessActivity : ComponentActivity() {
                     runOnUiThread {
                         hudState = hudState.copy(
                             isImportingMaia = false,
+                            isSwitchingModel = false,
+                            slotStatuses = modelManager.getAllSlotStatuses(),
                             maiaDiagnostics = engineCoordinator.getMaiaDiagnostics(),
                             onnxBanner = OnnxBannerState(
                                 kind = OnnxBannerKind.ERROR,
@@ -475,6 +494,9 @@ class WebChessActivity : ComponentActivity() {
         soundAlertsEnabled = studioSp.getBoolean("sound_alerts", true)
         showPassedPawns = studioSp.getBoolean("show_passed_pawns", true)
         dockedPanelMode = studioSp.getBoolean("docked_panel_mode", false)
+        autoSwitchModelByTc = studioSp.getBoolean("auto_switch_model_tc", true)
+        showOnBoardTelemetryHud = studioSp.getBoolean("show_onboard_telemetry_hud", true)
+        preferredMaiaSlot = MaiaModelSlot.fromKey(studioSp.getString("preferred_maia_slot", null))
         arrowPalette = loadArrowPalette()
         hudState = hudState.copy(
             palette = arrowPalette,
@@ -487,7 +509,9 @@ class WebChessActivity : ComponentActivity() {
             neonTheme = savedTheme,
             soundAlertsEnabled = soundAlertsEnabled,
             showPassedPawns = showPassedPawns,
-            dockedPanelMode = dockedPanelMode
+            dockedPanelMode = dockedPanelMode,
+            autoSwitchModelByTc = autoSwitchModelByTc,
+            showOnBoardTelemetryHud = showOnBoardTelemetryHud
         )
         modelManager = ModelManager(applicationContext)
         engineCoordinator = EngineCoordinator(applicationContext, modelManager, lifecycleScope)
@@ -553,7 +577,6 @@ class WebChessActivity : ComponentActivity() {
             )
             isClickable = false
             isFocusable = false
-            onArrowTap = { move -> performMoveFromArrow(move) }
         }
 
         val composeHud = ComposeView(this).apply {
@@ -690,7 +713,18 @@ class WebChessActivity : ComponentActivity() {
                         },
                         onCloseChangelog = {
                             hudState = hudState.copy(isChangelogOpen = false)
-                        }
+                        },
+                        onCycleSlot = { cycleNextInstalledSlot() },
+                        onActivateSlot = { slot -> switchToSlot(slot) },
+                        onDownloadSlot = { slot -> downloadSlotModel(slot) },
+                        onCancelDownload = { cancelSlotDownload() },
+                        onImportSlot = { slot ->
+                            pendingImportSlot = slot
+                            maiaModelPicker.launch(arrayOf("*/*"))
+                        },
+                        onDeleteSlot = { slot -> deleteSlotModel(slot) },
+                        onToggleAutoSwitchModel = { toggleAutoSwitchModelByTc() },
+                        onToggleOnBoardTelemetryHud = { toggleOnBoardTelemetryHud() }
                     )
                 }
             }
@@ -737,10 +771,15 @@ class WebChessActivity : ComponentActivity() {
             currentPrefs = prefsRepo.preferencesFlow.first()
             hudState = hudState.copy(prefs = currentPrefs)
             modelManager.refreshStatus()
-            engineCoordinator.initializeEngines()
+            engineCoordinator.initializeEngines(preferredMaiaSlot)
             val diag = engineCoordinator.getMaiaDiagnostics()
+            val slots = modelManager.getAllSlotStatuses()
             runOnUiThread {
-                hudState = hudState.copy(maiaDiagnostics = diag)
+                hudState = hudState.copy(
+                    maiaDiagnostics = diag,
+                    activeSlot = engineCoordinator.activeModelSlot,
+                    slotStatuses = slots
+                )
                 updateHudFromAnalysis(lastAnalysis)
             }
         }
@@ -1049,7 +1088,11 @@ class WebChessActivity : ComponentActivity() {
             alertKind = alertKind,
             immediateThreat = effectiveThreat,
             openingTrap = trap,
-            passedPawns = if (hudState.showPassedPawns) hudState.boardInsights.passedPawns else emptyList()
+            passedPawns = if (hudState.showPassedPawns) hudState.boardInsights.passedPawns else emptyList(),
+            wdlProbs = hudState.wdlProbs,
+            boardInsights = hudState.boardInsights,
+            hasHumanEngineSplit = hudState.humanEngineSplitNote != null,
+            showOnBoardTelemetryHud = hudState.showOnBoardTelemetryHud
         )
     }
 
@@ -1176,6 +1219,16 @@ class WebChessActivity : ComponentActivity() {
             runOnUiThread {
                 hudState = hudState.copy(detectedTimeControl = tcName, prefs = currentPrefs)
             }
+            if (autoSwitchModelByTc && gameReview.getUciMoves().size <= 2) {
+                val targetSlot = when (tcName) {
+                    "Bullet" -> MaiaModelSlot.FAST
+                    "Rapid" -> MaiaModelSlot.PRO
+                    else -> MaiaModelSlot.BALANCED
+                }
+                if (engineCoordinator.activeModelSlot != targetSlot && modelManager.getSlotFile(targetSlot) != null) {
+                    switchToSlot(targetSlot, silent = true)
+                }
+            }
         }
     }
 
@@ -1229,150 +1282,6 @@ class WebChessActivity : ComponentActivity() {
                 Toast.makeText(this, "Move list not clickable during live play (use Mini Board preview)", Toast.LENGTH_SHORT).show()
             }
         }
-    }
-
-    private fun performMoveFromArrow(move: Move) {
-        val board = lastBoard ?: return
-        val now = SystemClock.uptimeMillis()
-        if (now - lastArrowMoveAtMs < 450L) return
-
-        val matchingLegalMoves = MoveGenerator.generateLegalMoves(board).filter {
-            it.from == move.from && it.to == move.to
-        }
-        if (matchingLegalMoves.isEmpty()) {
-            Toast.makeText(
-                this,
-                "Move ${move.toUci()} is not available for the current turn",
-                Toast.LENGTH_SHORT
-            ).show()
-            return
-        }
-
-        val promotionChar = when {
-            move.promotion != null -> move.promotion.promoChar.toString()
-            matchingLegalMoves.first().promotion != null -> "q"
-            else -> ""
-        }
-        lastArrowMoveAtMs = now
-        triggerSubtleAlertHaptic()
-
-        val fromAlg = move.from.toAlgebraic()
-        val toAlg = move.to.toAlgebraic()
-        val js = """
-            (function(){
-              try {
-                var boards = document.querySelectorAll('wc-chess-board, chess-board, [data-cy="board"]');
-                var from = '$fromAlg', to = '$toAlg', promo = '$promotionChar';
-                for (var i = 0; i < boards.length; i++) {
-                  var g = boards[i] && boards[i].game;
-                  if (!g || typeof g.move !== 'function' || typeof g.getLegalMoves !== 'function') continue;
-                  var legal = g.getLegalMoves() || [];
-                  var found = null;
-                  for (var j = 0; j < legal.length; j++) {
-                    var m = legal[j];
-                    if (m.from !== from || m.to !== to) continue;
-                    var mp = String(m.promotion || '').toLowerCase();
-                    mp = ({queen:'q', rook:'r', bishop:'b', knight:'n'})[mp] || mp;
-                    if (!promo || !mp || mp === promo) { found = m; break; }
-                  }
-                  if (!found) return 'fallback';
-                  var payload = Object.assign({}, found, { animate: true, userGenerated: true });
-                  if (found.promotion || promo) payload.promotion = promo || 'q';
-                  g.move(payload);
-                  return 'api-ok';
-                }
-                return 'fallback';
-              } catch (e) { return 'fallback'; }
-            })();
-        """.trimIndent()
-
-        webView.evaluateJavascript(js) { result ->
-            if (result?.trim('"') == "api-ok") {
-                arrowMoveHandler.postAtTime(
-                    Runnable { afterWebMoveDispatched(promotionChar) },
-                    arrowMoveCallbackToken,
-                    SystemClock.uptimeMillis() + 180L
-                )
-            } else {
-                performNativeBoardDrag(move, promotionChar)
-            }
-        }
-    }
-
-    private fun performNativeBoardDrag(move: Move, promotionChar: String) {
-        val fromPt = arrowCanvas.viewSquareCenter(move.from, lastSiteBoardFlipped)
-        val toPt = arrowCanvas.viewSquareCenter(move.to, lastSiteBoardFlipped)
-        if (fromPt == null || toPt == null) return
-
-        val sx = fromPt.first
-        val sy = fromPt.second
-        val ex = toPt.first
-        val ey = toPt.second
-        val downTime = SystemClock.uptimeMillis()
-
-        dispatchWebTouch(MotionEvent.ACTION_DOWN, sx, sy, downTime)
-        for (step in 1..5) {
-            val fraction = step / 6f
-            arrowMoveHandler.postAtTime(
-                Runnable {
-                    dispatchWebTouch(
-                        MotionEvent.ACTION_MOVE,
-                        sx + (ex - sx) * fraction,
-                        sy + (ey - sy) * fraction,
-                        downTime
-                    )
-                },
-                arrowMoveCallbackToken,
-                downTime + step * 20L
-            )
-        }
-        arrowMoveHandler.postAtTime(
-            Runnable {
-                dispatchWebTouch(MotionEvent.ACTION_UP, ex, ey, downTime)
-                arrowMoveHandler.postAtTime(
-                    Runnable { afterWebMoveDispatched(promotionChar) },
-                    arrowMoveCallbackToken,
-                    SystemClock.uptimeMillis() + 180L
-                )
-            },
-            arrowMoveCallbackToken,
-            downTime + 130L
-        )
-    }
-
-    private fun dispatchWebTouch(action: Int, x: Float, y: Float, downTime: Long) {
-        val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0)
-        event.source = InputDevice.SOURCE_TOUCHSCREEN
-        try {
-            webView.dispatchTouchEvent(event)
-        } finally {
-            event.recycle()
-        }
-    }
-
-    private fun afterWebMoveDispatched(promotionChar: String) {
-        if (promotionChar.isNotEmpty()) {
-            val role = when (promotionChar) {
-                "r" -> "rook"
-                "b" -> "bishop"
-                "n" -> "knight"
-                else -> "queen"
-            }
-            val promoJs = """
-                (function(){
-                  var piece = document.querySelector('#promotion-choice piece.$role, .promotion-choice piece.$role');
-                  if (!piece) return false;
-                  var target = piece.closest('square') || piece.parentElement || piece;
-                  target.click();
-                  return true;
-                })();
-            """.trimIndent()
-            webView.evaluateJavascript(promoJs, null)
-        }
-        webView.evaluateJavascript(
-            "window.__maiaPrevGrid = null; if (window.__maiaForceTick) window.__maiaForceTick();",
-            null
-        )
     }
 
     private fun updateArrowCanvasVisibility() {
@@ -1759,6 +1668,144 @@ class WebChessActivity : ComponentActivity() {
         hudState = hudState.copy(dockedPanelMode = dockedPanelMode)
     }
 
+    private fun toggleAutoSwitchModelByTc() {
+        autoSwitchModelByTc = !autoSwitchModelByTc
+        getSharedPreferences("maia_studio_lite", Context.MODE_PRIVATE).edit()
+            .putBoolean("auto_switch_model_tc", autoSwitchModelByTc).apply()
+        hudState = hudState.copy(autoSwitchModelByTc = autoSwitchModelByTc)
+    }
+
+    private fun toggleOnBoardTelemetryHud() {
+        showOnBoardTelemetryHud = !showOnBoardTelemetryHud
+        getSharedPreferences("maia_studio_lite", Context.MODE_PRIVATE).edit()
+            .putBoolean("show_onboard_telemetry_hud", showOnBoardTelemetryHud).apply()
+        hudState = hudState.copy(showOnBoardTelemetryHud = showOnBoardTelemetryHud)
+        pushCanvasState()
+    }
+
+    private fun switchToSlot(slot: MaiaModelSlot, silent: Boolean = false) {
+        if (hudState.isSwitchingModel) return
+        hudState = hudState.copy(isSwitchingModel = true)
+        lifecycleScope.launch {
+            val (loadedSlot, ok) = engineCoordinator.switchMaiaSlot(slot)
+            val diag = engineCoordinator.getMaiaDiagnostics()
+            val slots = modelManager.getAllSlotStatuses()
+            runOnUiThread {
+                if (loadedSlot != null) {
+                    preferredMaiaSlot = loadedSlot
+                    getSharedPreferences("maia_studio_lite", Context.MODE_PRIVATE).edit()
+                        .putString("preferred_maia_slot", loadedSlot.slotKey).apply()
+                }
+                hudState = hudState.copy(
+                    isSwitchingModel = false,
+                    activeSlot = loadedSlot,
+                    slotStatuses = slots,
+                    maiaDiagnostics = diag
+                )
+                updateHudFromAnalysis(lastAnalysis)
+                if (ok) {
+                    reanalyzeCurrentPosition()
+                    if (!silent && loadedSlot != null) {
+                        Toast.makeText(
+                            this@WebChessActivity,
+                            "Active ONNX: ${loadedSlot.badgeEmoji} ${loadedSlot.title} (${diag.fileName})",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                } else if (!silent) {
+                    Toast.makeText(this@WebChessActivity, "Slot ${slot.title} is not installed yet", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    private fun cycleNextInstalledSlot() {
+        val installed = modelManager.getAllSlotStatuses().filter { it.isInstalled }.map { it.slot }
+        if (installed.isEmpty()) {
+            hudState = hudState.copy(isPanelOpen = true)
+            Toast.makeText(this, "No ONNX model installed • Download from Engine tab", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (installed.size == 1) {
+            val only = installed.first()
+            Toast.makeText(this, "Active ONNX: ${only.badgeEmoji} ${only.fileName}", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val curIdx = installed.indexOf(hudState.activeSlot)
+        val next = installed[(curIdx + 1) % installed.size]
+        switchToSlot(next)
+    }
+
+    private fun downloadSlotModel(slot: MaiaModelSlot) {
+        if (hudState.downloadingSlot != null) return
+        hudState = hudState.copy(
+            downloadingSlot = slot,
+            downloadProgressPct = 0,
+            downloadProgressLabel = "Connecting to HuggingFace..."
+        )
+        modelDownloadJob = lifecycleScope.launch {
+            val res = modelManager.downloadSlotFromHuggingFace(slot) { dl, total ->
+                val pct = if (total > 0L) ((dl * 100L) / total).toInt().coerceIn(0, 100) else 0
+                val dlMb = dl / (1024.0 * 1024.0)
+                val totMb = total / (1024.0 * 1024.0)
+                runOnUiThread {
+                    hudState = hudState.copy(
+                        downloadProgressPct = pct,
+                        downloadProgressLabel = String.format("%.1f / %.0f MB (%d%%)", dlMb, totMb, pct)
+                    )
+                }
+            }
+            runOnUiThread {
+                hudState = hudState.copy(
+                    downloadingSlot = null,
+                    downloadProgressPct = 0,
+                    downloadProgressLabel = "",
+                    slotStatuses = modelManager.getAllSlotStatuses()
+                )
+                if (res.isSuccess) {
+                    switchToSlot(slot)
+                } else {
+                    val err = res.exceptionOrNull()?.message ?: "Download canceled"
+                    Toast.makeText(this@WebChessActivity, "Download failed: $err", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    private fun cancelSlotDownload() {
+        modelDownloadJob?.cancel()
+        modelDownloadJob = null
+        hudState = hudState.copy(
+            downloadingSlot = null,
+            downloadProgressPct = 0,
+            downloadProgressLabel = ""
+        )
+    }
+
+    private fun deleteSlotModel(slot: MaiaModelSlot) {
+        lifecycleScope.launch {
+            val wasActive = engineCoordinator.activeModelSlot == slot
+            if (wasActive) {
+                engineCoordinator.unloadMaiaModel()
+            }
+            modelManager.deleteSlot(slot)
+            if (wasActive) {
+                engineCoordinator.switchMaiaSlot(MaiaModelSlot.BALANCED)
+            }
+            val diag = engineCoordinator.getMaiaDiagnostics()
+            val slots = modelManager.getAllSlotStatuses()
+            runOnUiThread {
+                hudState = hudState.copy(
+                    activeSlot = engineCoordinator.activeModelSlot,
+                    slotStatuses = slots,
+                    maiaDiagnostics = diag
+                )
+                updateHudFromAnalysis(lastAnalysis)
+                Toast.makeText(this@WebChessActivity, "Removed ${slot.title}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     private fun triggerBlunderHaptic() {
         try {
             val vib = getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator ?: return
@@ -1778,7 +1825,6 @@ class WebChessActivity : ComponentActivity() {
                 val obj = JSONObject(jsonStr)
                 val fen = obj.optString("fen", "")
                 val flipped = obj.optBoolean("flipped", false)
-                lastSiteBoardFlipped = flipped
                 val site = obj.optString("site", "Web")
                 val turnSrc = obj.optString("turnSrc", "")
                 val playerIsWhite = obj.optBoolean("playerWhite", !flipped)
@@ -1951,8 +1997,6 @@ class WebChessActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        arrowMoveHandler.removeCallbacksAndMessages(arrowMoveCallbackToken)
-        arrowCanvas.onArrowTap = null
         engineCoordinator.close()
         webView.destroy()
         super.onDestroy()
@@ -2346,7 +2390,15 @@ private fun WebStudioHudOverlay(
     onTogglePassedPawns: () -> Unit,
     onToggleDockedPanel: () -> Unit,
     onOpenChangelog: () -> Unit,
-    onCloseChangelog: () -> Unit
+    onCloseChangelog: () -> Unit,
+    onCycleSlot: () -> Unit,
+    onActivateSlot: (MaiaModelSlot) -> Unit,
+    onDownloadSlot: (MaiaModelSlot) -> Unit,
+    onCancelDownload: () -> Unit,
+    onImportSlot: (MaiaModelSlot) -> Unit,
+    onDeleteSlot: (MaiaModelSlot) -> Unit,
+    onToggleAutoSwitchModel: () -> Unit,
+    onToggleOnBoardTelemetryHud: () -> Unit
 ) {
     var dockOffsetX by remember { mutableFloatStateOf(state.savedDockX) }
     var dockOffsetY by remember { mutableFloatStateOf(state.savedDockY) }
@@ -2462,136 +2514,30 @@ private fun WebStudioHudOverlay(
                 }
             }
 
-            // Sleek Unified Obsidian Glass Dock Capsule (v15.0)
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = ComposeColor(0xEE0B1120),
-                border = BorderStroke(1.dp, ComposeColor(0xFF334155)),
-                shadowElevation = 12.dp
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(ComposeColor(0xFF111827))
-                            .clickable {
-                                wakeDock()
-                                onTogglePanel()
-                            }
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        val modeDotColor = ComposeColor(
-                            Color.parseColor(if (state.pureStockfishMode) state.palette.stockfishHex else state.palette.maia1Hex)
-                        )
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(modeDotColor)
-                        )
-                        Text(
-                            text = if (state.pureStockfishMode) "SF" else "Maia",
-                            color = ComposeColor(0xFFE2E8F0),
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = state.evalScore,
-                            color = ComposeColor(0xFF38BDF8),
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .width(1.dp)
-                            .height(20.dp)
-                            .background(ComposeColor(0xFF1E293B))
-                    )
-
-                    IconButton(
-                        onClick = {
-                            wakeDock()
-                            onOpenReview()
-                        },
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(if (state.isReviewOpen) ComposeColor(0xFF0F766E) else ComposeColor.Transparent)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Assessment,
-                            contentDescription = "Game Review",
-                            tint = if (state.isReviewOpen) ComposeColor.White else ComposeColor(0xFFCBD5E1),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-
-                    IconButton(
-                        onClick = {
-                            wakeDock()
-                            onToggleFlip()
-                        },
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (state.manualFlipOverride != null) ComposeColor(0x38F59E0B)
-                                else ComposeColor.Transparent
-                            )
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.SwapVert,
-                            contentDescription = "Flip Board Orientation",
-                            tint = if (state.manualFlipOverride != null) ComposeColor(0xFFFBBF24) else ComposeColor(0xFFCBD5E1),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-
-                    IconButton(
-                        onClick = {
-                            wakeDock()
-                            onToggleArrows()
-                        },
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(if (state.arrowsEnabled) ComposeColor(0x2810B981) else ComposeColor.Transparent)
-                    ) {
-                        Icon(
-                            imageVector = if (state.arrowsEnabled) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
-                            contentDescription = "Toggle Arrows",
-                            tint = if (state.arrowsEnabled) ComposeColor(0xFF34D399) else ComposeColor(0xFF64748B),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-
-                    IconButton(
-                        onClick = {
-                            wakeDock()
-                            onTogglePanel()
-                        },
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(if (state.isPanelOpen) ComposeColor(0xFF1E293B) else ComposeColor.Transparent)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Tune,
-                            contentDescription = "Maia Studio",
-                            tint = if (state.isPanelOpen) ComposeColor(0xFF38BDF8) else ComposeColor(0xFFE2E8F0),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
+            // Redesigned 2-Row Frosted Neon Glass Command Pill v2 (v19.0)
+            MaiaCommandPillV2(
+                evalScore = state.evalScore,
+                detectedTimeControl = state.detectedTimeControl,
+                isPuzzleMode = state.isPuzzleMode,
+                pureStockfishMode = state.pureStockfishMode,
+                maiaElo1 = state.prefs.maiaElo1,
+                activeSlot = state.activeSlot,
+                maiaDiagnostics = state.maiaDiagnostics,
+                isSwitchingModel = state.isSwitchingModel,
+                arrowsEnabled = state.arrowsEnabled,
+                isPanelOpen = state.isPanelOpen,
+                isReviewOpen = state.isReviewOpen,
+                manualFlipOverride = state.manualFlipOverride,
+                theme = state.neonTheme,
+                onWakeDock = { wakeDock() },
+                onCycleSlot = onCycleSlot,
+                onTogglePureStockfish = onTogglePureStockfish,
+                onToggleArrows = onToggleArrows,
+                onToggleFlip = onToggleFlip,
+                onForceSync = onForceSync,
+                onOpenReview = onOpenReview,
+                onTogglePanel = onTogglePanel
+            )
         }
 
         // v17.3 Minimal Glassmorphism + Subtle Neon Studio Drawer
@@ -2685,7 +2631,7 @@ private fun WebStudioHudOverlay(
                             val tc = if (state.detectedTimeControl.isNotEmpty()) " • ${state.detectedTimeControl}" else ""
                             val modeTag = if (state.isPuzzleMode) " • Deep" else ""
                             Text(
-                                text = "v18.5 • ${state.site} • ${state.turnLabel}$tc$modeTag",
+                                text = "v19.0 • ${state.site} • ${state.turnLabel}$tc$modeTag",
                                 color = theme.primary,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Medium,
@@ -3146,7 +3092,28 @@ private fun WebStudioHudOverlay(
                                         onToggle = onTogglePureStockfish
                                     )
 
-                                    // ONNX Model Status + Live Working Diagnostics Card
+                                    // 3-Slot Multi-Model Hub (Fast 5M / Balanced 23M / Pro 79M)
+                                    MultiModelHubCard(
+                                        activeSlot = state.activeSlot,
+                                        slotStatuses = state.slotStatuses,
+                                        autoSwitchByTc = state.autoSwitchModelByTc,
+                                        downloadingSlot = state.downloadingSlot,
+                                        downloadProgressPct = state.downloadProgressPct,
+                                        downloadProgressLabel = state.downloadProgressLabel,
+                                        isSwitchingModel = state.isSwitchingModel,
+                                        diagnostics = state.maiaDiagnostics,
+                                        isTestingMaia = state.isTestingMaia,
+                                        theme = theme,
+                                        onToggleAutoSwitch = onToggleAutoSwitchModel,
+                                        onActivateSlot = onActivateSlot,
+                                        onDownloadSlot = onDownloadSlot,
+                                        onCancelDownload = onCancelDownload,
+                                        onImportSlot = onImportSlot,
+                                        onDeleteSlot = onDeleteSlot,
+                                        onRunSelfTest = onRunMaiaSelfTest
+                                    )
+
+                                    // Detailed ONNX Diagnostics Card
                                     OnnxModelStatusCard(
                                         diagnostics = state.maiaDiagnostics,
                                         isImporting = state.isImportingMaia,
@@ -3247,6 +3214,15 @@ private fun WebStudioHudOverlay(
                                     ) {
                                         onTogglePref { it.copy(showEvalTags = !it.showEvalTags) }
                                     }
+                                    NeonToggleCard(
+                                        title = "On-Board WDL & Safety HUD",
+                                        subtitle = "Show live WDL % bar, Material & King Safety around board",
+                                        icon = Icons.Rounded.Equalizer,
+                                        iconTint = ComposeColor(0xFF38BDF8),
+                                        checked = state.showOnBoardTelemetryHud,
+                                        theme = theme,
+                                        onToggle = onToggleOnBoardTelemetryHud
+                                    )
                                     NeonToggleCard(
                                         title = "Passed Pawn Highlight",
                                         subtitle = "Subtle glow & chevron on passed pawns",
@@ -3381,7 +3357,7 @@ private fun WebStudioHudOverlay(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "Maia Vision v18.5 • Made by @Dormammuh • What's New",
+                            text = "Maia Vision v19.0 • Made by @Dormammuh • What's New",
                             color = ComposeColor(0xFF64748B),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Medium
@@ -3576,23 +3552,28 @@ private class WebBoardArrowView(context: Context) : View(context) {
     private var boardAlertText: String? = null
     private var boardAlertKind: Int = 0
 
-    var onArrowTap: ((Move) -> Unit)? = null
-    private data class RenderedArrow(val move: Move, val path: Path)
-    private val renderedArrows = ArrayList<RenderedArrow>()
-    private val savedArrowPaths = ArrayList<Path>()
-    private val hitTestPath = Path()
-    private val hitRegion = Region()
-    private val hitClipRegion = Region()
-    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-    private var activeArrowMove: Move? = null
-    private var arrowDownX = 0f
-    private var arrowDownY = 0f
-
     private var animatedEvalRatio: Float = 0.5f
     private var evalAnimator: ValueAnimator? = null
     private var lastKnownEvalCp: Int? = null
     private var lastKnownEvalMate: Int? = null
     private var passedPawns: List<PassedPawnInfo> = emptyList()
+    private var wdlProbs: WdlProbs = WdlProbs()
+    private var boardInsights: BoardInsights = BoardInsights()
+    private var hasHumanEngineSplit: Boolean = false
+    private var showOnBoardTelemetryHud: Boolean = true
+    private val hudCardBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.argb(226, 11, 17, 32)
+    }
+    private val hudCardBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
+    }
+    private val hudBarPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val hudTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+    }
     private val passedPawnFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val passedPawnBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val passedPawnChevronPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -3783,75 +3764,6 @@ private class WebBoardArrowView(context: Context) : View(context) {
         invalidate()
     }
 
-    fun viewSquareCenter(sq: Square, flipped: Boolean): Pair<Float, Float>? {
-        if (boardRect.width() < 80 || boardRect.height() < 80) return null
-        val (row, col) = ChessBoard.squareToVisualRowCol(sq, flipped)
-        return (boardRect.left + (col + 0.5f) * (boardRect.width() / 8f)) to
-            (boardRect.top + (row + 0.5f) * (boardRect.height() / 8f))
-    }
-
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (onArrowTap == null || boardRect.width() < 80 || boardRect.height() < 80) return false
-        return when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                val hit = findArrowAt(event.x, event.y)
-                if (hit != null) {
-                    activeArrowMove = hit
-                    arrowDownX = event.x
-                    arrowDownY = event.y
-                    parent?.requestDisallowInterceptTouchEvent(true)
-                    true
-                } else {
-                    false
-                }
-            }
-            MotionEvent.ACTION_MOVE -> activeArrowMove != null
-            MotionEvent.ACTION_UP -> {
-                val downMove = activeArrowMove
-                val movedDistance = hypot(
-                    (event.x - arrowDownX).toDouble(),
-                    (event.y - arrowDownY).toDouble()
-                )
-                val isTap = downMove != null && movedDistance <= touchSlop &&
-                    findArrowAt(event.x, event.y) == downMove
-                activeArrowMove = null
-                parent?.requestDisallowInterceptTouchEvent(false)
-                if (isTap) onArrowTap?.invoke(downMove!!)
-                downMove != null
-            }
-            MotionEvent.ACTION_CANCEL -> {
-                val wasTracking = activeArrowMove != null
-                activeArrowMove = null
-                parent?.requestDisallowInterceptTouchEvent(false)
-                wasTracking
-            }
-            else -> activeArrowMove != null
-        }
-    }
-
-    private fun findArrowAt(x: Float, y: Float): Move? {
-        if (!boardRect.contains(x.toInt(), y.toInt())) return null
-        hitClipRegion.set(
-            boardRect.left - 24, boardRect.top - 24,
-            boardRect.right + 24, boardRect.bottom + 24
-        )
-        val pad = (resources.displayMetrics.density * 6f).coerceIn(5f, 12f)
-        val probes = arrayOf(
-            0f to 0f, pad to 0f, -pad to 0f, 0f to pad, 0f to -pad,
-            pad to pad, -pad to pad, pad to -pad, -pad to -pad
-        )
-        for (i in renderedArrows.indices.reversed()) {
-            val candidate = renderedArrows[i]
-            for ((dx, dy) in probes) {
-                hitTestPath.set(candidate.path)
-                hitTestPath.offset(dx, dy)
-                hitRegion.setPath(hitTestPath, hitClipRegion)
-                if (hitRegion.contains(x.toInt(), y.toInt())) return candidate.move
-            }
-        }
-        return null
-    }
-
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         evalAnimator?.cancel()
@@ -3878,7 +3790,11 @@ private class WebBoardArrowView(context: Context) : View(context) {
         alertKind: Int,
         immediateThreat: ImmediateThreat? = null,
         openingTrap: OpeningTrapAlert? = null,
-        passedPawns: List<PassedPawnInfo> = emptyList()
+        passedPawns: List<PassedPawnInfo> = emptyList(),
+        wdlProbs: WdlProbs = WdlProbs(),
+        boardInsights: BoardInsights = BoardInsights(),
+        hasHumanEngineSplit: Boolean = false,
+        showOnBoardTelemetryHud: Boolean = true
     ) {
         this.palette = palette
         analysis = res
@@ -3929,6 +3845,10 @@ private class WebBoardArrowView(context: Context) : View(context) {
         boardAlertText = alertText
         boardAlertKind = alertKind
         this.passedPawns = passedPawns
+        this.wdlProbs = wdlProbs
+        this.boardInsights = boardInsights
+        this.hasHumanEngineSplit = hasHumanEngineSplit
+        this.showOnBoardTelemetryHud = showOnBoardTelemetryHud
 
         if (p.showHangingPieces && danger.isNotEmpty()) {
             if (dangerPulseAnimator == null || dangerPulseAnimator?.isRunning != true) {
@@ -3972,7 +3892,6 @@ private class WebBoardArrowView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        renderedArrows.clear()
         if (boardRect.width() < 80 || boardRect.height() < 80) return
         placedTagRects.clear()
 
@@ -3981,6 +3900,7 @@ private class WebBoardArrowView(context: Context) : View(context) {
         val sqSize = minOf(sqW, sqH)
 
         if (prefs.showEvalBar) drawChessComLichessEvalBar(canvas, sqSize)
+        if (showOnBoardTelemetryHud) drawOnBoardTelemetryHud(canvas, sqSize)
         if (passedPawns.isNotEmpty()) drawPassedPawnHighlights(canvas, sqW, sqH)
         if (prefs.showHangingPieces && hangingPieces.isNotEmpty()) drawHangingHighlights(canvas, sqW, sqH)
         if (prefs.showHangingPieces && dangerPieces.isNotEmpty()) drawDangerSquarePulses(canvas, sqW, sqH)
@@ -4233,6 +4153,113 @@ private class WebBoardArrowView(context: Context) : View(context) {
         val cp = lastKnownEvalCp ?: return "0.0"
         val p = abs(cp) / 100.0
         return if (p >= 10.0) String.format("%.0f", p) else String.format("%.1f", p)
+    }
+
+    /**
+     * v19.0: Renders touch-through Live WDL % Bar (above board) + Opponent/Player Material &
+     * King Safety chips right around the chessboard so you never have to open Settings mid-game.
+     */
+    private fun drawOnBoardTelemetryHud(canvas: Canvas, sqSize: Float) {
+        val bLeft = boardRect.left.toFloat()
+        val bRight = boardRect.right.toFloat()
+        val bTop = boardRect.top.toFloat()
+        val bBottom = boardRect.bottom.toFloat()
+        val bW = bRight - bLeft
+        if (bW < 180f) return
+
+        val hudH = (sqSize * 0.42f).coerceIn(28f, 38f)
+        val topY = if (bTop >= hudH + 10f) bTop - hudH - 6f else bTop + 4f
+
+        // 1) Compact Live WDL % Bar on top-left of board
+        val wdlW = (bW * 0.46f).coerceIn(170f, 290f)
+        val wdlRect = RectF(bLeft, topY, bLeft + wdlW, topY + hudH)
+        canvas.drawRoundRect(wdlRect, 11f, 11f, hudCardBgPaint)
+        hudCardBorderPaint.color = if (hasHumanEngineSplit) Color.parseColor("#F59E0B") else Color.argb(150, 56, 189, 248)
+        canvas.drawRoundRect(wdlRect, 11f, 11f, hudCardBorderPaint)
+
+        hudTextPaint.textSize = (hudH * 0.34f).coerceIn(10f, 13f)
+        val labelY = topY + hudH * 0.46f
+        hudTextPaint.textAlign = Paint.Align.LEFT
+        hudTextPaint.color = Color.parseColor("#F8FAFC")
+        canvas.drawText("W ${wdlProbs.whitePct}%", wdlRect.left + 9f, labelY, hudTextPaint)
+
+        hudTextPaint.textAlign = Paint.Align.CENTER
+        hudTextPaint.color = if (hasHumanEngineSplit) Color.parseColor("#FBBF24") else Color.parseColor("#94A3B8")
+        val centerTxt = if (hasHumanEngineSplit) "⚡Split • D ${wdlProbs.drawPct}%" else "D ${wdlProbs.drawPct}%"
+        canvas.drawText(centerTxt, wdlRect.centerX(), labelY, hudTextPaint)
+
+        hudTextPaint.textAlign = Paint.Align.RIGHT
+        hudTextPaint.color = Color.parseColor("#7DD3FC")
+        canvas.drawText("B ${wdlProbs.blackPct}%", wdlRect.right - 9f, labelY, hudTextPaint)
+
+        // 3-segment smooth WDL bar below text
+        val segLeft = wdlRect.left + 9f
+        val segRight = wdlRect.right - 9f
+        val segW = (segRight - segLeft).coerceAtLeast(40f)
+        val segTop = topY + hudH * 0.62f
+        val segBot = topY + hudH * 0.84f
+        val total = (wdlProbs.whitePct + wdlProbs.drawPct + wdlProbs.blackPct).coerceAtLeast(1).toFloat()
+        val wEnd = segLeft + segW * (wdlProbs.whitePct / total)
+        val dEnd = wEnd + segW * (wdlProbs.drawPct / total)
+
+        val segClip = Path().apply {
+            addRoundRect(RectF(segLeft, segTop, segRight, segBot), 5f, 5f, Path.Direction.CW)
+        }
+        canvas.save()
+        canvas.clipPath(segClip)
+        hudBarPaint.color = Color.parseColor("#F1F5F9")
+        canvas.drawRect(segLeft, segTop, wEnd, segBot, hudBarPaint)
+        hudBarPaint.color = Color.parseColor("#64748B")
+        canvas.drawRect(wEnd, segTop, dEnd, segBot, hudBarPaint)
+        hudBarPaint.color = Color.parseColor("#1E293B")
+        canvas.drawRect(dEnd, segTop, segRight, segBot, hudBarPaint)
+        canvas.restore()
+
+        // 2) Top-Right (Opponent) & Bottom-Right (Player) Material + King Safety Chips
+        val topIsWhite = isFlipped
+        val botIsWhite = !isFlipped
+        drawPlayerSafetyChip(canvas, isWhiteSide = topIsWhite, rightX = bRight, yTop = topY, chipH = hudH)
+
+        val botY = if (height - bBottom >= hudH + 10f) bBottom + 6f else bBottom - hudH - 4f
+        drawPlayerSafetyChip(canvas, isWhiteSide = botIsWhite, rightX = bRight, yTop = botY, chipH = hudH)
+    }
+
+    private fun drawPlayerSafetyChip(
+        canvas: Canvas,
+        isWhiteSide: Boolean,
+        rightX: Float,
+        yTop: Float,
+        chipH: Float
+    ) {
+        val mat = boardInsights.material
+        val safety = if (isWhiteSide) boardInsights.whiteKingSafety else boardInsights.blackKingSafety
+        val captured = if (isWhiteSide) mat.whiteCaptured else mat.blackCaptured
+        val adv = if (isWhiteSide) mat.whiteAdvPawns else -mat.whiteAdvPawns
+        val kingIcon = if (isWhiteSide) "♔" else "♚"
+        val capGlyphs = captured.take(6).joinToString("") { BoardInsightsAnalyzer.pieceGlyph(it, isWhite = !isWhiteSide) }
+        val advStr = if (adv > 0) " +$adv" else ""
+        val matPart = if (capGlyphs.isNotEmpty() || advStr.isNotEmpty()) "$kingIcon $capGlyphs$advStr  " else "$kingIcon  "
+        val safetyPart = "${safety.emoji} ${safety.label}"
+        val fullText = "$matPart$safetyPart"
+
+        hudTextPaint.textSize = (chipH * 0.37f).coerceIn(10.5f, 13.5f)
+        hudTextPaint.textAlign = Paint.Align.RIGHT
+        val textW = hudTextPaint.measureText(fullText)
+        val chipW = (textW + 20f).coerceIn(96f, 260f)
+        val rect = RectF(rightX - chipW, yTop, rightX, yTop + chipH)
+
+        val safetyCol = Color.parseColor(safety.colorHex)
+        canvas.drawRoundRect(rect, 11f, 11f, hudCardBgPaint)
+        hudCardBorderPaint.color = if (safety == KingSafetyLevel.SAFE) {
+            Color.argb(150, Color.red(safetyCol), Color.green(safetyCol), Color.blue(safetyCol))
+        } else {
+            safetyCol
+        }
+        canvas.drawRoundRect(rect, 11f, 11f, hudCardBorderPaint)
+
+        hudTextPaint.color = Color.WHITE
+        val baseline = yTop + chipH * 0.5f + hudTextPaint.textSize * 0.35f
+        canvas.drawText(fullText, rect.right - 10f, baseline, hudTextPaint)
     }
 
     private fun drawPassedPawnHighlights(canvas: Canvas, sqW: Float, sqH: Float) {
@@ -4743,16 +4770,6 @@ private class WebBoardArrowView(context: Context) : View(context) {
         unifiedArrowRimPaint.color = Color.argb((alpha * 0.34f).toInt(), 255, 255, 255)
         unifiedArrowRimPaint.strokeWidth = 1.4f
         canvas.drawPath(arrowPath, unifiedArrowRimPaint)
-
-        // Keep the exact drawn polygon (in draw order) for precise arrow hit-testing.
-        val poolIndex = renderedArrows.size
-        val savedPath = if (poolIndex < savedArrowPaths.size) {
-            savedArrowPaths[poolIndex]
-        } else {
-            Path().also { savedArrowPaths.add(it) }
-        }
-        savedPath.set(arrowPath)
-        renderedArrows.add(RenderedArrow(move, savedPath))
     }
 
     private fun drawStyledPath(canvas: Canvas, path: Path, shaftW: Float, mainColor: Int, glowColor: Int) {

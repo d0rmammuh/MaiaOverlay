@@ -156,14 +156,19 @@ class Maia3Engine : AutoCloseable {
         return getDiagnostics()
     }
 
-    suspend fun loadModel(modelFile: File): Boolean = mutex.withLock {
+    suspend fun loadModel(
+        modelFile: File,
+        preferredThreads: Int = 4,
+        forceReload: Boolean = false
+    ): Boolean = mutex.withLock {
         if (!modelFile.exists()) return@withLock false
-        if (loadedModelPath == modelFile.absolutePath && session != null) return@withLock true
+        if (!forceReload && loadedModelPath == modelFile.absolutePath && session != null) return@withLock true
 
         closeInternal()
         try {
             val env = OrtEnvironment.getEnvironment()
-            val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+            val maxThreads = preferredThreads.coerceIn(2, 6)
+            val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, maxThreads)
             val opts = OrtSession.SessionOptions().apply {
                 setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
                 setIntraOpNumThreads(threads)

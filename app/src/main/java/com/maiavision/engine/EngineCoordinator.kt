@@ -2,7 +2,10 @@ package com.maiavision.engine
 
 import android.content.Context
 import android.util.LruCache
+import com.maiavision.assets.MaiaModelSlot
 import com.maiavision.assets.ModelManager
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import com.maiavision.chess.ChessBoard
 import com.maiavision.chess.Move
 import com.maiavision.data.EngineMode
@@ -41,6 +44,11 @@ class EngineCoordinator(
     private val _analysisResult = MutableStateFlow(AnalysisResult())
     val analysisResult: StateFlow<AnalysisResult> = _analysisResult.asStateFlow()
 
+    private val swapMutex = Mutex()
+    @Volatile
+    var activeModelSlot: MaiaModelSlot? = null
+        private set
+
     val isMaiaLoaded: Boolean get() = maiaEngine.isLoaded
     val isLocalStockfishRunning: Boolean get() = localStockfish.isRunning
 
@@ -48,19 +56,54 @@ class EngineCoordinator(
 
     suspend fun runMaiaSelfTest(elo: Int = 1500): MaiaDiagnosticsSnapshot = maiaEngine.runSelfTest(elo)
 
-    suspend fun unloadMaiaModel() {
+    suspend fun unloadMaiaModel() = swapMutex.withLock {
         activeJob?.cancel()
         ponderJob?.cancel()
         ponderCache.evictAll()
         maiaEngine.unloadModel()
+        activeModelSlot = null
+    }
+
+    /**
+     * Zero-crash Single-Active-Session Swap: closes the previous OrtSession before loading the
+     * target slot, with graceful fallback (target -> BALANCED -> FAST -> PRO).
+     */
+    suspend fun switchMaiaSlot(
+        target: MaiaModelSlot,
+        forceReload: Boolean = false
+    ): Pair<MaiaModelSlot?, Boolean> = swapMutex.withLock {
+        modelManager.refreshStatus()
+        val resolved = modelManager.getFirstAvailableSlot(target)
+        if (resolved == null) {
+            activeJob?.cancel()
+            ponderJob?.cancel()
+            ponderCache.evictAll()
+            maiaEngine.unloadModel()
+            activeModelSlot = null
+            return@withLock null to false
+        }
+        val (slot, file) = resolved
+        if (!forceReload && activeModelSlot == slot && maiaEngine.isLoaded) {
+            return@withLock slot to true
+        }
+        activeJob?.cancel()
+        ponderJob?.cancel()
+        ponderCache.evictAll()
+        val ok = maiaEngine.loadModel(
+            modelFile = file,
+            preferredThreads = slot.recommendedThreads,
+            forceReload = forceReload
+        )
+        activeModelSlot = if (ok) slot else null
+        activeModelSlot to ok
     }
 
     private var activeJob: Job? = null
     private var ponderJob: Job? = null
 
-    suspend fun initializeEngines(): Pair<Boolean, Boolean> {
+    suspend fun initializeEngines(preferredSlot: MaiaModelSlot = MaiaModelSlot.BALANCED): Pair<Boolean, Boolean> {
         modelManager.refreshStatus()
-        val maiaOk = modelManager.getMaiaModelFile()?.let { maiaEngine.loadModel(it) } ?: false
+        val (_, maiaOk) = switchMaiaSlot(preferredSlot, forceReload = false)
         val sfOk = modelManager.getStockfishBinaryFile()?.let { localStockfish.start(it) } ?: false
         return maiaOk to sfOk
     }

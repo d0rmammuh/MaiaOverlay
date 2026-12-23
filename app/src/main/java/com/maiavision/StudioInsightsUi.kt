@@ -295,7 +295,7 @@ internal fun ChangelogModal(
                     ) {
                         Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = theme.primary, modifier = Modifier.size(20.dp))
                         Column {
-                            Text("What's New in v18.5", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+                            Text("What's New in v19.0", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
                             Text("Maia Vision • Made by @Dormammuh", color = Color(0xFF94A3B8), fontSize = 10.5.sp)
                         }
                     }
@@ -310,6 +310,7 @@ internal fun ChangelogModal(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
+                    ChangelogEntry("v19.0", "3-Slot Multi-Model Engine (5M Bullet / 23M Blitz / 79M Rapid) with 1-Tap HuggingFace downloads, Mutex single-session swap & Auto-Switch by Time Control; Redesigned 2-Row Floating Command Pill v2 showing live Game Mode, Engine Mode & active ONNX filename without opening Settings; On-Board touch-through Live WDL % Bar + King Safety & Material HUD anchored around the chessboard.")
                     ChangelogEntry("v18.5", "Wider Chess.com-style Eval Bar (zero 50/50 flicker), Live WDL % bar, Material & Captured Pieces counter, King Safety badges, Human vs Engine Split banner, Passed Pawn glow, Micro-Sound + Haptic alerts, Tablet Docked Side-Panel & refreshed README.")
                     ChangelogEntry("v18.3", "Maia-First Ultra-Fast Pipeline: Predictive Ponder Cache (~1-4ms RAM hits), Batched Dual-ELO ONNX [2,64,C], and 100% Offline Bullet Fast-Path.")
                     ChangelogEntry("v18.2", "Scrollable Neon Glass Game Review with Interactive Eval Graph, Tap-to-Filter Move Quality accordion, and In-Modal Mini Chessboard Replay.")
