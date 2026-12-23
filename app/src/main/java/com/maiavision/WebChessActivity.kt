@@ -98,6 +98,7 @@ import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -280,6 +281,7 @@ private data class WebHudUiState(
     val showMoveBadges: Boolean = true,
     val showTactics: Boolean = true,
     val manualTurnOverride: com.maiavision.chess.Color? = null,
+    val manualFlipOverride: Boolean? = null,
     val isFlipped: Boolean = false,
     val isPanelOpen: Boolean = false,
     val isReviewOpen: Boolean = false,
@@ -557,15 +559,25 @@ class WebChessActivity : ComponentActivity() {
                         onToggleFlip = {
                             val nf = !hudState.isFlipped
                             lastPlayerIsWhite = !nf
-                            hudState = hudState.copy(isFlipped = nf)
+                            hudState = hudState.copy(isFlipped = nf, manualFlipOverride = nf)
                             arrowCanvas.updateFlip(nf)
                             updateArrowCanvasVisibility()
+                            Toast.makeText(
+                                this@WebChessActivity,
+                                if (nf) "Board Flipped: Black Bottom (Locked)" else "Board Flipped: White Bottom (Locked)",
+                                Toast.LENGTH_SHORT
+                            ).show()
                         },
                         onForceSync = {
                             lastFen = ""
-                            hudState = hudState.copy(manualTurnOverride = null)
+                            hudState = hudState.copy(manualTurnOverride = null, manualFlipOverride = null)
                             injectDomObserverJs()
-                            webView.evaluateJavascript("if (window.__maiaForceTick) window.__maiaForceTick();", null)
+                            webView.evaluateJavascript("window.__maiaPrevGrid = null; if (window.__maiaForceTick) window.__maiaForceTick();", null)
+                            Toast.makeText(
+                                this@WebChessActivity,
+                                "Board Synced • Auto-Orientation Restored",
+                                Toast.LENGTH_SHORT
+                            ).show()
                         },
                         onElo1Change = { elo ->
                             currentPrefs = currentPrefs.copy(maiaElo1 = elo)
@@ -977,6 +989,8 @@ class WebChessActivity : ComponentActivity() {
         historyBuffer.clear()
         gameReview.reset()
         hudState = hudState.copy(
+            manualFlipOverride = null,
+            manualTurnOverride = null,
             openingName = "Starting Position",
             opponentBlunderBanner = null,
             mateBanner = null,
@@ -1002,6 +1016,7 @@ class WebChessActivity : ComponentActivity() {
         gameReview.reset()
         hudState = hudState.copy(
             manualTurnOverride = null,
+            manualFlipOverride = null,
             openingName = "Starting Position",
             lastBadge = null,
             preMovePreviews = emptyList(),
@@ -1503,10 +1518,12 @@ class WebChessActivity : ComponentActivity() {
 
                 val boardRect = Rect(left, top, right, bottom)
                 runOnUiThread {
-                    lastPlayerIsWhite = playerIsWhite
-                    arrowCanvas.updateGeometry(boardRect, flipped)
-                    if (hudState.isFlipped != flipped || (oppRating != null && hudState.opponentRating != oppRating)) {
-                        hudState = hudState.copy(isFlipped = flipped, opponentRating = oppRating ?: hudState.opponentRating)
+                    val effectiveFlipped = hudState.manualFlipOverride ?: flipped
+                    val effectivePlayerWhite = if (hudState.manualFlipOverride != null) !effectiveFlipped else playerIsWhite
+                    lastPlayerIsWhite = effectivePlayerWhite
+                    arrowCanvas.updateGeometry(boardRect, effectiveFlipped)
+                    if (hudState.isFlipped != effectiveFlipped || (oppRating != null && hudState.opponentRating != oppRating)) {
+                        hudState = hudState.copy(isFlipped = effectiveFlipped, opponentRating = oppRating ?: hudState.opponentRating)
                         if (autoMatchOppElo && !hudState.isPuzzleMode && oppRating != null && oppRating != lastAutoMatchedOppRating) {
                             lastAutoMatchedOppRating = oppRating
                             applyOpponentAutoElo(silent = true)
@@ -1752,12 +1769,70 @@ class WebChessActivity : ComponentActivity() {
                 return window.__maiaLastSide;
               }
 
+              function detectChessComFlipped(board, rect) {
+                var sqW = rect.width / 8, sqH = rect.height / 8;
+                var root = (board.shadowRoot && board.querySelectorAll('.piece').length === 0) ? board.shadowRoot : board;
+                var pieces = root.querySelectorAll('.piece');
+                var normalVotes = 0, flippedVotes = 0;
+                if (pieces && pieces.length > 0 && sqW > 6 && sqH > 6) {
+                  for (var i = 0; i < pieces.length; i++) {
+                    var el = pieces[i];
+                    var cls = (typeof el.className === 'string') ? el.className : '';
+                    var sm = cls.match(/\bsquare-(\d)(\d)\b/);
+                    if (!sm) continue;
+                    var f = parseInt(sm[1], 10);
+                    var r = parseInt(sm[2], 10);
+                    if (f < 1 || f > 8 || r < 1 || r > 8) continue;
+                    var pr = el.getBoundingClientRect();
+                    if (pr.width < 4 || pr.height < 4) continue;
+                    var vCol = Math.round(((pr.left + pr.width * 0.5) - rect.left) / sqW - 0.5);
+                    var vRow = Math.round(((pr.top + pr.height * 0.5) - rect.top) / sqH - 0.5);
+                    var distNormal = Math.abs(vRow - (8 - r)) + Math.abs(vCol - (f - 1));
+                    var distFlipped = Math.abs(vRow - (r - 1)) + Math.abs(vCol - (8 - f));
+                    if (distFlipped < distNormal) flippedVotes++;
+                    else if (distNormal < distFlipped) normalVotes++;
+                  }
+                }
+                if (flippedVotes !== normalVotes) return flippedVotes > normalVotes;
+
+                // Secondary signal: SVG rank coordinate labels ('1' near top = flipped, '8' near top = normal)
+                try {
+                  var coords = root.querySelectorAll('svg.coordinates text, .coordinates text, text.coordinate-light, text.coordinate-dark');
+                  for (var c = 0; c < coords.length; c++) {
+                    var t = (coords[c].textContent || '').trim();
+                    if (t === '1' || t === '8') {
+                      var tr = coords[c].getBoundingClientRect();
+                      if (tr.height > 0) {
+                        var isTopHalf = (tr.top + tr.height * 0.5) < (rect.top + rect.height * 0.45);
+                        if (t === '1' && isTopHalf) return true;
+                        if (t === '8' && isTopHalf) return false;
+                      }
+                    }
+                  }
+                } catch (e) {}
+
+                // Tertiary signal: DOM class / attribute / board.game options
+                if (board.classList.contains('flipped') || board.hasAttribute('flipped') || board.flipped === true) return true;
+                try {
+                  if (board.game && typeof board.game.getOptions === 'function') {
+                    var opts = board.game.getOptions();
+                    if (opts && typeof opts.flipped === 'boolean') return opts.flipped;
+                  }
+                  if (board.game && typeof board.game.getPlayingAs === 'function') {
+                    var pa0 = board.game.getPlayingAs();
+                    if (pa0 === 2) return true;
+                    if (pa0 === 1) return false;
+                  }
+                } catch (e) {}
+                return false;
+              }
+
               function extractChessCom() {
                 var board = document.querySelector('wc-chess-board, chess-board, .board');
                 if (!board) return null;
                 var rect = board.getBoundingClientRect();
                 if (rect.width < 80 || rect.height < 80) return null;
-                var flipped = board.classList.contains('flipped');
+                var flipped = detectChessComFlipped(board, rect);
                 var playerWhite = !flipped;
                 var clockSec = parseClockSeconds(['.clock-component', '[data-cy="clock-time"]', '.clock-time-monospace']);
                 var oppRating = parseOpponentRating(['.player-top .user-tagline-rating', '#board-layout-player-top .user-tagline-rating', '.user-tagline-rating']);
@@ -1847,6 +1922,10 @@ class WebChessActivity : ComponentActivity() {
                 if (rect.width < 80 || rect.height < 80) return null;
                 var wrap = board.closest('.cg-wrap');
                 var flipped = !!(wrap && wrap.classList.contains('orientation-black'));
+                if (!flipped && wrap) {
+                  var ranksEl = wrap.querySelector('coords.ranks');
+                  if (ranksEl && ranksEl.classList.contains('black')) flipped = true;
+                }
                 var playerWhite = !flipped;
                 var clockSec = parseClockSeconds(['.rclock .time']);
                 var oppRating = parseOpponentRating(['.ruser-top rating', '.ruser rating']);
@@ -2141,6 +2220,27 @@ private fun WebStudioHudOverlay(
                     IconButton(
                         onClick = {
                             wakeDock()
+                            onToggleFlip()
+                        },
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (state.manualFlipOverride != null) ComposeColor(0x38F59E0B)
+                                else ComposeColor.Transparent
+                            )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SwapVert,
+                            contentDescription = "Flip Board Orientation",
+                            tint = if (state.manualFlipOverride != null) ComposeColor(0xFFFBBF24) else ComposeColor(0xFFCBD5E1),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            wakeDock()
                             onToggleArrows()
                         },
                         modifier = Modifier
@@ -2251,7 +2351,7 @@ private fun WebStudioHudOverlay(
                             val tc = if (state.detectedTimeControl.isNotEmpty()) " • ${state.detectedTimeControl}" else ""
                             val modeTag = if (state.isPuzzleMode) " • Deep" else ""
                             Text(
-                                text = "v18.0 • ${state.site} • ${state.turnLabel}$tc$modeTag",
+                                text = "v18.1 • ${state.site} • ${state.turnLabel}$tc$modeTag",
                                 color = theme.primary,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Medium,
@@ -2487,9 +2587,12 @@ private fun WebStudioHudOverlay(
                                             onClick = onToggleMyTurn
                                         )
                                         StudioChip(
-                                            label = if (state.isFlipped) "Flip: B" else "Flip: W",
-                                            active = state.isFlipped,
-                                            activeColor = ComposeColor(0xFF334155),
+                                            label = buildString {
+                                                append(if (state.isFlipped) "Flip: B" else "Flip: W")
+                                                if (state.manualFlipOverride != null) append(" 🔒")
+                                            },
+                                            active = state.isFlipped || state.manualFlipOverride != null,
+                                            activeColor = if (state.manualFlipOverride != null) ComposeColor(0xFFB45309) else ComposeColor(0xFF334155),
                                             onClick = onToggleFlip
                                         )
                                         StudioChip("Sync", true, theme.secondary.copy(alpha = 0.65f), onForceSync)
@@ -2898,7 +3001,7 @@ private fun WebStudioHudOverlay(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "Maia Vision v18.0 • Made by @Dormammuh",
+                            text = "Maia Vision v18.1 • Made by @Dormammuh",
                             color = ComposeColor(0xFF64748B),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Medium
