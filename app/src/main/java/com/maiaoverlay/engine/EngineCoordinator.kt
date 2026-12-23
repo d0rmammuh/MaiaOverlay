@@ -35,6 +35,15 @@ class EngineCoordinator(
     val isMaiaLoaded: Boolean get() = maiaEngine.isLoaded
     val isLocalStockfishRunning: Boolean get() = localStockfish.isRunning
 
+    fun getMaiaDiagnostics(): MaiaDiagnosticsSnapshot = maiaEngine.getDiagnostics()
+
+    suspend fun runMaiaSelfTest(elo: Int = 1500): MaiaDiagnosticsSnapshot = maiaEngine.runSelfTest(elo)
+
+    suspend fun unloadMaiaModel() {
+        activeJob?.cancel()
+        maiaEngine.unloadModel()
+    }
+
     private var activeJob: Job? = null
 
     suspend fun initializeEngines(): Pair<Boolean, Boolean> {

@@ -40,6 +40,7 @@ import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -47,10 +48,12 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.Canvas as ComposeCanvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -81,8 +84,24 @@ import androidx.compose.material.icons.rounded.Assessment
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Eco
+import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.GpsFixed
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.NightsStay
+import androidx.compose.material.icons.rounded.NorthEast
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -150,6 +169,7 @@ import com.maiaoverlay.engine.AnalysisResult
 import com.maiaoverlay.engine.EngineCoordinator
 import com.maiaoverlay.engine.EngineMoveRecommendation
 import com.maiaoverlay.engine.EngineSource
+import com.maiaoverlay.engine.MaiaDiagnosticsSnapshot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -272,7 +292,12 @@ private data class WebHudUiState(
     val openingBookStrip: String? = null,
     val isPuzzleMode: Boolean = false,
     val savedDockX: Float = 0f,
-    val savedDockY: Float = 0f
+    val savedDockY: Float = 0f,
+    val maiaDiagnostics: MaiaDiagnosticsSnapshot = MaiaDiagnosticsSnapshot(),
+    val isImportingMaia: Boolean = false,
+    val isTestingMaia: Boolean = false,
+    val onnxBanner: OnnxBannerState = OnnxBannerState(),
+    val neonTheme: StudioNeonTheme = StudioNeonTheme.COSMIC_NEON
 )
 
 /**
@@ -328,20 +353,53 @@ class WebChessActivity : ComponentActivity() {
 
     private val maiaModelPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            Toast.makeText(this, "Importing Maia-3 ONNX model...", Toast.LENGTH_SHORT).show()
+            hudState = hudState.copy(
+                isImportingMaia = true,
+                onnxBanner = OnnxBannerState()
+            )
             lifecycleScope.launch {
                 val res = modelManager.importModelFromUri(uri, ModelType.MAIA3)
                 if (res.isSuccess) {
                     val (maiaOk, _) = engineCoordinator.initializeEngines()
+                    val diag = if (maiaOk) {
+                        engineCoordinator.runMaiaSelfTest(currentPrefs.maiaElo1)
+                    } else {
+                        engineCoordinator.getMaiaDiagnostics()
+                    }
                     runOnUiThread {
-                        val msg = if (maiaOk) "Maia-3 ONNX loaded & active!" else "Imported, but ONNX failed to load"
-                        Toast.makeText(this@WebChessActivity, msg, Toast.LENGTH_LONG).show()
+                        val okWorking = maiaOk && diag.lastError == null
+                        hudState = hudState.copy(
+                            isImportingMaia = false,
+                            maiaDiagnostics = diag,
+                            onnxBanner = if (okWorking) {
+                                OnnxBannerState(
+                                    kind = OnnxBannerKind.SUCCESS,
+                                    message = "Maia-3 model loaded & verified (${diag.lastInferenceMs}ms • ${diag.lastTopMove})",
+                                    tick = System.currentTimeMillis()
+                                )
+                            } else {
+                                OnnxBannerState(
+                                    kind = OnnxBannerKind.ERROR,
+                                    message = diag.lastError ?: "Imported file failed ONNX session validation",
+                                    tick = System.currentTimeMillis()
+                                )
+                            }
+                        )
                         updateHudFromAnalysis(lastAnalysis)
-                        reanalyzeCurrentPosition()
+                        if (okWorking) reanalyzeCurrentPosition()
                     }
                 } else {
+                    val errMsg = res.exceptionOrNull()?.message ?: "Failed to read selected .onnx file"
                     runOnUiThread {
-                        Toast.makeText(this@WebChessActivity, "Import failed: ${res.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
+                        hudState = hudState.copy(
+                            isImportingMaia = false,
+                            maiaDiagnostics = engineCoordinator.getMaiaDiagnostics(),
+                            onnxBanner = OnnxBannerState(
+                                kind = OnnxBannerKind.ERROR,
+                                message = "Import failed: $errMsg",
+                                tick = System.currentTimeMillis()
+                            )
+                        )
                     }
                 }
             }
@@ -371,6 +429,7 @@ class WebChessActivity : ComponentActivity() {
         oppEloOffset = studioSp.getInt("opp_elo_offset", 100)
         val savedDockX = studioSp.getFloat("dock_offset_x", 0f)
         val savedDockY = studioSp.getFloat("dock_offset_y", 0f)
+        val savedTheme = StudioNeonTheme.fromName(studioSp.getString("studio_neon_theme", null))
         arrowPalette = loadArrowPalette()
         hudState = hudState.copy(
             palette = arrowPalette,
@@ -379,7 +438,8 @@ class WebChessActivity : ComponentActivity() {
             autoMatchOppElo = autoMatchOppElo,
             oppEloOffset = oppEloOffset,
             savedDockX = savedDockX,
-            savedDockY = savedDockY
+            savedDockY = savedDockY,
+            neonTheme = savedTheme
         )
         modelManager = ModelManager(applicationContext)
         engineCoordinator = EngineCoordinator(applicationContext, modelManager, lifecycleScope)
@@ -554,6 +614,10 @@ class WebChessActivity : ComponentActivity() {
                         onToggleAdBlock = { toggleAdBlock() },
                         onToggleZenMode = { toggleZenMode() },
                         onImportMaiaModel = { maiaModelPicker.launch(arrayOf("*/*")) },
+                        onRemoveMaiaModel = { removeMaiaModel() },
+                        onRunMaiaSelfTest = { runMaiaSelfTest() },
+                        onDismissOnnxBanner = { hudState = hudState.copy(onnxBanner = OnnxBannerState()) },
+                        onSelectNeonTheme = { selectNeonTheme(it) },
                         onSaveDockOffset = { dx, dy -> saveDockOffset(dx, dy) },
                         onCheckAppUpdate = { checkForGitHubUpdate() }
                     )
@@ -599,6 +663,11 @@ class WebChessActivity : ComponentActivity() {
             hudState = hudState.copy(prefs = currentPrefs)
             modelManager.refreshStatus()
             engineCoordinator.initializeEngines()
+            val diag = engineCoordinator.getMaiaDiagnostics()
+            runOnUiThread {
+                hudState = hudState.copy(maiaDiagnostics = diag)
+                updateHudFromAnalysis(lastAnalysis)
+            }
         }
 
         lifecycleScope.launch {
@@ -825,6 +894,7 @@ class WebChessActivity : ComponentActivity() {
         }
         hudState = hudState.copy(
             engineStatusLabel = engLabel,
+            maiaDiagnostics = engineCoordinator.getMaiaDiagnostics(),
             evalScore = formatEvalText(res),
             whiteWinPct = computeWhiteWinPct(res.evalWhiteCp, res.evalWhiteMate),
             accuracyPct = summary.estimatedAccuracyPct,
@@ -1145,6 +1215,61 @@ class WebChessActivity : ComponentActivity() {
             .putFloat("dock_offset_x", dx)
             .putFloat("dock_offset_y", dy)
             .apply()
+    }
+
+    private fun selectNeonTheme(theme: StudioNeonTheme) {
+        hudState = hudState.copy(neonTheme = theme)
+        getSharedPreferences("maia_studio_lite", Context.MODE_PRIVATE).edit()
+            .putString("studio_neon_theme", theme.name)
+            .apply()
+    }
+
+    private fun removeMaiaModel() {
+        lifecycleScope.launch {
+            engineCoordinator.unloadMaiaModel()
+            modelManager.deleteModel(ModelType.MAIA3)
+            val diag = engineCoordinator.getMaiaDiagnostics()
+            runOnUiThread {
+                hudState = hudState.copy(
+                    maiaDiagnostics = diag,
+                    onnxBanner = OnnxBannerState(
+                        kind = OnnxBannerKind.SUCCESS,
+                        message = "Maia-3 model removed",
+                        tick = System.currentTimeMillis()
+                    )
+                )
+                updateHudFromAnalysis(lastAnalysis)
+                pushCanvasState()
+            }
+        }
+    }
+
+    private fun runMaiaSelfTest() {
+        if (hudState.isTestingMaia) return
+        hudState = hudState.copy(isTestingMaia = true)
+        lifecycleScope.launch {
+            val diag = engineCoordinator.runMaiaSelfTest(currentPrefs.maiaElo1)
+            runOnUiThread {
+                val ok = diag.isLoaded && diag.lastError == null && diag.lastTopMove.isNotEmpty()
+                hudState = hudState.copy(
+                    isTestingMaia = false,
+                    maiaDiagnostics = diag,
+                    onnxBanner = if (ok) {
+                        OnnxBannerState(
+                            kind = OnnxBannerKind.SUCCESS,
+                            message = "ONNX healthy! Test: ${diag.lastTopMove} (${diag.lastTopProbPct}%) in ${diag.lastInferenceMs}ms",
+                            tick = System.currentTimeMillis()
+                        )
+                    } else {
+                        OnnxBannerState(
+                            kind = OnnxBannerKind.ERROR,
+                            message = diag.lastError ?: "Self-test failed: model returned no move",
+                            tick = System.currentTimeMillis()
+                        )
+                    }
+                )
+            }
+        }
     }
 
     private fun handleUrlContextChange(url: String?) {
@@ -1793,6 +1918,10 @@ private fun WebStudioHudOverlay(
     onToggleAdBlock: () -> Unit,
     onToggleZenMode: () -> Unit,
     onImportMaiaModel: () -> Unit,
+    onRemoveMaiaModel: () -> Unit,
+    onRunMaiaSelfTest: () -> Unit,
+    onDismissOnnxBanner: () -> Unit,
+    onSelectNeonTheme: (StudioNeonTheme) -> Unit,
     onSaveDockOffset: (Float, Float) -> Unit,
     onCheckAppUpdate: () -> Unit
 ) {
@@ -2021,170 +2150,240 @@ private fun WebStudioHudOverlay(
             }
         }
 
-        // Material 3 Right-Side Studio Drawer (v14.1 Sleek 3-Tab Frosted Glass)
+        // v17.3 Minimal Glassmorphism + Subtle Neon Studio Drawer
         var selectedTab by remember { mutableIntStateOf(0) }
+        val theme = state.neonTheme
         AnimatedVisibility(
             visible = state.isPanelOpen,
-            enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
-            exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(),
+            enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(tween(220)),
+            exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(tween(180)),
             modifier = Modifier.align(Alignment.CenterEnd)
         ) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = ComposeColor(0xF50B1120),
-                border = BorderStroke(1.dp, ComposeColor(0xFF1E293B)),
-                shadowElevation = 18.dp,
+            val drawerShape = RoundedCornerShape(26.dp)
+            Box(
                 modifier = Modifier
-                    .widthIn(min = 286.dp, max = 324.dp)
+                    .widthIn(min = 296.dp, max = 338.dp)
                     .padding(bottom = 64.dp)
+                    .clip(drawerShape)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                theme.surfaceTint.copy(alpha = 0.96f),
+                                ComposeColor(0xF5070B19),
+                                ComposeColor(0xF7090D1F)
+                            )
+                        )
+                    )
+                    .border(
+                        width = 1.2.dp,
+                        brush = Brush.linearGradient(
+                            listOf(
+                                theme.primary.copy(alpha = 0.65f),
+                                theme.secondary.copy(alpha = 0.45f),
+                                ComposeColor.White.copy(alpha = 0.14f),
+                                theme.secondary.copy(alpha = 0.55f)
+                            )
+                        ),
+                        shape = drawerShape
+                    )
             ) {
                 Column(
                     modifier = Modifier
                         .verticalScroll(rememberScrollState())
-                        .padding(14.dp),
+                        .padding(13.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // Clean Header
+                    // Neon Header with Glowing Knight Emblem
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        IconButton(onClick = onBack, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = ComposeColor(0xFFE2E8F0))
+                        IconButton(onClick = onBack, modifier = Modifier.size(30.dp)) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Back",
+                                tint = ComposeColor(0xFFCBD5E1),
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
-                        Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
+                        NeonKnightBadge(theme = theme, size = 32.dp)
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Maia Studio v17.2",
+                                text = "Maia Studio",
                                 color = ComposeColor.White,
                                 fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.ExtraBold
                             )
                             val tc = if (state.detectedTimeControl.isNotEmpty()) " • ${state.detectedTimeControl}" else ""
-                            val modeTag = if (state.isPuzzleMode) " • 🧩 Deep" else ""
+                            val modeTag = if (state.isPuzzleMode) " • Deep" else ""
                             Text(
-                                text = "${state.site} • ${state.turnLabel}$tc$modeTag",
-                                color = ComposeColor(0xFF38BDF8),
-                                fontSize = 11.sp,
+                                text = "v17.3 • ${state.site} • ${state.turnLabel}$tc$modeTag",
+                                color = theme.primary,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        IconButton(onClick = onTogglePanel, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Close", tint = ComposeColor(0xFF94A3B8))
+                        IconButton(onClick = onTogglePanel, modifier = Modifier.size(30.dp)) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "Close",
+                                tint = ComposeColor(0xFF94A3B8),
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
 
-                    // 3-Tab Segmented Bar (Play | Engine | Display)
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = ComposeColor(0xFF111827),
-                        border = BorderStroke(1.dp, ComposeColor(0xFF1E293B)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(3.dp),
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    // 3-Tab Neon Segmented Bar (Play | Engine | Display)
+                    NeonSegmentedTabs(
+                        selectedTab = selectedTab,
+                        theme = theme,
+                        onSelect = { selectedTab = it }
+                    )
+
+                    // Smooth Slide Transition between Tabs
+                    AnimatedContent(
+                        targetState = selectedTab,
+                        transitionSpec = {
+                            if (targetState > initialState) {
+                                (slideInHorizontally(tween(240)) { it / 3 } + fadeIn(tween(200)))
+                                    .togetherWith(slideOutHorizontally(tween(200)) { -it / 3 } + fadeOut(tween(150)))
+                            } else {
+                                (slideInHorizontally(tween(240)) { -it / 3 } + fadeIn(tween(200)))
+                                    .togetherWith(slideOutHorizontally(tween(200)) { it / 3 } + fadeOut(tween(150)))
+                            }
+                        },
+                        label = "studioTabSlide"
+                    ) { tab ->
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(9.dp)
                         ) {
-                            listOf("Play", "Engine", "Display").forEachIndexed { idx, title ->
-                                val active = selectedTab == idx
-                                Surface(
-                                    shape = RoundedCornerShape(11.dp),
-                                    color = if (active) ComposeColor(0xFF1E293B) else ComposeColor.Transparent,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clickable { selectedTab = idx }
-                                ) {
-                                    Box(
-                                        modifier = Modifier.padding(vertical = 7.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = title,
-                                            color = if (active) ComposeColor(0xFF38BDF8) else ComposeColor(0xFF94A3B8),
-                                            fontSize = 12.sp,
-                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    when (selectedTab) {
-                        0 -> {
-                            // TAB 0: PLAY (Mode, Speed, Quick Controls, Site, Review)
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = ComposeColor(0xFF111827),
-                                border = BorderStroke(1.dp, ComposeColor(0xFF1E293B)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                val accText = if (state.moveCount >= 2) " • Acc ${state.accuracyPct}%" else ""
-                                Text(
-                                    text = "${state.openingName}$accText",
-                                    color = ComposeColor(0xFFCBD5E1),
-                                    fontSize = 11.5.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-                                )
-                            }
-
-                            if (state.openingBookStrip != null) {
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = ComposeColor(0x1F10B981),
-                                    border = BorderStroke(1.dp, ComposeColor(0xFF10B981).copy(alpha = 0.4f)),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        text = state.openingBookStrip,
-                                        color = ComposeColor(0xFF6EE7B7),
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-                                    )
-                                }
-                            }
-
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = ComposeColor(0xFF111827),
-                                border = BorderStroke(1.dp, ComposeColor(0xFF1E293B)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    val oppSub = if (state.opponentRating != null) {
-                                        " (${state.opponentRating} +${state.oppEloOffset})"
-                                    } else {
-                                        " (+${state.oppEloOffset})"
-                                    }
-                                    StudioToggleRow("Auto-Match Opp ELO$oppSub", state.autoMatchOppElo, onToggleAutoMatchElo)
-                                    if (state.autoMatchOppElo) {
+                            when (tab) {
+                                0 -> {
+                                    // TAB 0: PLAY
+                                    NeonGlassCard(theme = theme) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(9.dp)
                                         ) {
-                                            listOf(0, 50, 100, 200, 300, 400).forEach { offset ->
-                                                val selected = state.oppEloOffset == offset
-                                                Surface(
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    color = if (selected) ComposeColor(0xFF059669) else ComposeColor(0xFF1E293B),
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .clickable { onSelectOppEloOffset(offset) }
-                                                ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(30.dp)
+                                                    .clip(RoundedCornerShape(9.dp))
+                                                    .background(theme.primary.copy(alpha = 0.16f))
+                                                    .border(1.dp, theme.primary.copy(alpha = 0.4f), RoundedCornerShape(9.dp)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(Icons.Rounded.GpsFixed, contentDescription = null, tint = theme.primary, modifier = Modifier.size(17.dp))
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = state.openingName,
+                                                    color = ComposeColor.White,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                val accText = if (state.moveCount >= 2) {
+                                                    "Live Accuracy: ${state.accuracyPct}% • ${state.moveCount} moves"
+                                                } else {
+                                                    "Ready for live move tracking"
+                                                }
+                                                Text(
+                                                    text = accText,
+                                                    color = ComposeColor(0xFF7E8CA6),
+                                                    fontSize = 10.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    if (state.openingBookStrip != null) {
+                                        NeonGlassCard(
+                                            theme = theme,
+                                            accentBorder = ComposeColor(0xFF10B981)
+                                        ) {
+                                            Text(
+                                                text = state.openingBookStrip,
+                                                color = ComposeColor(0xFF6EE7B7),
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+
+                                    // Auto-Match Opp ELO Card with Glowing Offset Chips
+                                    NeonGlassCard(theme = theme) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable { onToggleAutoMatchElo() },
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.EmojiEvents, contentDescription = null, tint = ComposeColor(0xFFFBBF24), modifier = Modifier.size(18.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                val oppSub = if (state.opponentRating != null) {
+                                                    " (${state.opponentRating} +${state.oppEloOffset})"
+                                                } else {
+                                                    " (+${state.oppEloOffset})"
+                                                }
+                                                Text(
+                                                    text = "Auto-Match Opp ELO$oppSub",
+                                                    color = ComposeColor.White,
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "Automatically match opponent strength",
+                                                    color = ComposeColor(0xFF7E8CA6),
+                                                    fontSize = 9.5.sp
+                                                )
+                                            }
+                                            NeonSpringSwitch(
+                                                checked = state.autoMatchOppElo,
+                                                theme = theme,
+                                                onToggle = onToggleAutoMatchElo
+                                            )
+                                        }
+                                        if (state.autoMatchOppElo) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                listOf(0, 50, 100, 200, 300, 400).forEach { offset ->
+                                                    val selected = state.oppEloOffset == offset
+                                                    val chipShape = RoundedCornerShape(9.dp)
                                                     Box(
-                                                        modifier = Modifier.padding(vertical = 5.dp),
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .clip(chipShape)
+                                                            .background(
+                                                                if (selected) theme.primary.copy(alpha = 0.28f)
+                                                                else ComposeColor(0xFF131B33)
+                                                            )
+                                                            .border(
+                                                                1.dp,
+                                                                if (selected) theme.primary else ComposeColor.White.copy(alpha = 0.10f),
+                                                                chipShape
+                                                            )
+                                                            .clickable { onSelectOppEloOffset(offset) }
+                                                            .padding(vertical = 5.dp),
                                                         contentAlignment = Alignment.Center
                                                     ) {
                                                         Text(
                                                             text = "+$offset",
                                                             color = if (selected) ComposeColor.White else ComposeColor(0xFF94A3B8),
-                                                            fontSize = 10.sp,
+                                                            fontSize = 9.5.sp,
                                                             fontWeight = FontWeight.Bold
                                                         )
                                                     }
@@ -2192,243 +2391,468 @@ private fun WebStudioHudOverlay(
                                             }
                                         }
                                     }
-                                }
-                            }
 
-                            Text("SPEED PROFILE", color = ComposeColor(0xFF64748B), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = ComposeColor(0xFF111827),
-                                border = BorderStroke(1.dp, ComposeColor(0xFF1E293B)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(modifier = Modifier.padding(3.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    SpeedPreset.entries.forEach { preset ->
-                                        val active = state.prefs.speedPreset == preset
-                                        Surface(
-                                            shape = RoundedCornerShape(9.dp),
-                                            color = if (active) ComposeColor(0xFF1E293B) else ComposeColor.Transparent,
-                                            border = if (active) BorderStroke(1.dp, ComposeColor(0xFF38BDF8).copy(alpha = 0.5f)) else null,
-                                            modifier = Modifier.weight(1f).clickable { onSelectSpeed(preset) }
+                                    // Speed Profile Glass Card
+                                    NeonGlassCard(theme = theme) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            Box(Modifier.padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
+                                            Icon(Icons.Rounded.Bolt, contentDescription = null, tint = theme.primary, modifier = Modifier.size(16.dp))
+                                            Text("Speed Profile", color = ComposeColor.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            SpeedPreset.entries.forEach { preset ->
+                                                val active = state.prefs.speedPreset == preset
+                                                val pShape = RoundedCornerShape(10.dp)
+                                                Box(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .clip(pShape)
+                                                        .background(
+                                                            if (active) theme.primary.copy(alpha = 0.26f)
+                                                            else ComposeColor(0xFF131B33)
+                                                        )
+                                                        .border(
+                                                            1.dp,
+                                                            if (active) theme.primary else ComposeColor.White.copy(alpha = 0.10f),
+                                                            pShape
+                                                        )
+                                                        .clickable { onSelectSpeed(preset) }
+                                                        .padding(vertical = 6.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(
+                                                        text = preset.shortLabel,
+                                                        color = if (active) ComposeColor.White else ComposeColor(0xFF94A3B8),
+                                                        fontSize = 10.5.sp,
+                                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Quick Actions
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        modifier = Modifier.padding(horizontal = 2.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Bolt, contentDescription = null, tint = theme.primary, modifier = Modifier.size(14.dp))
+                                        Text("Quick Actions", color = ComposeColor(0xFFCBD5E1), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    }
+
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        StudioChip(
+                                            label = if (state.myTurnOnly) "My Turn: ON" else "My Turn",
+                                            active = state.myTurnOnly,
+                                            activeColor = theme.primary.copy(alpha = 0.35f),
+                                            onClick = onToggleMyTurn
+                                        )
+                                        StudioChip(
+                                            label = if (state.isFlipped) "Flip: B" else "Flip: W",
+                                            active = state.isFlipped,
+                                            activeColor = ComposeColor(0xFF334155),
+                                            onClick = onToggleFlip
+                                        )
+                                        StudioChip("Sync", true, theme.secondary.copy(alpha = 0.65f), onForceSync)
+                                    }
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        val turnText = when (state.manualTurnOverride) {
+                                            com.maiaoverlay.chess.Color.WHITE -> "Turn: W*"
+                                            com.maiaoverlay.chess.Color.BLACK -> "Turn: B*"
+                                            null -> "Turn: Auto"
+                                        }
+                                        StudioChip(turnText, state.manualTurnOverride != null, theme.primary.copy(alpha = 0.45f), onToggleTurnOverride)
+                                        if (state.opponentRating != null) {
+                                            StudioChip("Opp ${state.opponentRating} (+${state.oppEloOffset})", true, ComposeColor(0xFF0D9488), onApplyOppAutoElo)
+                                        }
+                                    }
+
+                                    // Chess.com | Lichess Split Bar
+                                    NeonGlassCard(theme = theme, contentPadding = PaddingValues(4.dp)) {
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            val chessActive = state.site == "Chess.com"
+                                            val lichessActive = state.site == "Lichess"
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clip(RoundedCornerShape(11.dp))
+                                                    .background(if (chessActive) theme.primary.copy(alpha = 0.24f) else ComposeColor.Transparent)
+                                                    .border(
+                                                        1.dp,
+                                                        if (chessActive) theme.primary.copy(alpha = 0.7f) else ComposeColor.Transparent,
+                                                        RoundedCornerShape(11.dp)
+                                                    )
+                                                    .clickable { onLoadSite(WebChessActivity.URL_CHESS_COM) }
+                                                    .padding(vertical = 7.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                    Icon(Icons.Rounded.Language, contentDescription = null, tint = if (chessActive) theme.primary else ComposeColor(0xFF94A3B8), modifier = Modifier.size(14.dp))
+                                                    Text("Chess.com", color = if (chessActive) ComposeColor.White else ComposeColor(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clip(RoundedCornerShape(11.dp))
+                                                    .background(if (lichessActive) theme.secondary.copy(alpha = 0.28f) else ComposeColor.Transparent)
+                                                    .border(
+                                                        1.dp,
+                                                        if (lichessActive) theme.secondary.copy(alpha = 0.75f) else ComposeColor.Transparent,
+                                                        RoundedCornerShape(11.dp)
+                                                    )
+                                                    .clickable { onLoadSite(WebChessActivity.URL_LICHESS) }
+                                                    .padding(vertical = 7.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                    Icon(Icons.Rounded.Star, contentDescription = null, tint = if (lichessActive) theme.secondary else ComposeColor(0xFF94A3B8), modifier = Modifier.size(14.dp))
+                                                    Text("Lichess", color = if (lichessActive) ComposeColor.White else ComposeColor(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Review & Copy PGN Buttons
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                        FilledTonalButton(
+                                            onClick = onOpenReview,
+                                            colors = ButtonDefaults.filledTonalButtonColors(
+                                                containerColor = theme.primary.copy(alpha = 0.25f),
+                                                contentColor = ComposeColor.White
+                                            ),
+                                            modifier = Modifier.weight(1f).height(36.dp),
+                                            contentPadding = PaddingValues(horizontal = 8.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Assessment, contentDescription = null, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(5.dp))
+                                            Text("Review", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                        FilledTonalButton(
+                                            onClick = onCopyPgn,
+                                            colors = ButtonDefaults.filledTonalButtonColors(
+                                                containerColor = ComposeColor(0xFF161F3A),
+                                                contentColor = ComposeColor(0xFFE2E8F0)
+                                            ),
+                                            modifier = Modifier.weight(1f).height(36.dp),
+                                            contentPadding = PaddingValues(horizontal = 8.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(5.dp))
+                                            Text("Copy PGN", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+
+                                1 -> {
+                                    // TAB 1: ENGINE
+                                    NeonGlassCard(
+                                        theme = theme,
+                                        accentBorder = ComposeColor(0xFF10B981).copy(alpha = 0.5f)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(8.dp)
+                                                        .clip(CircleShape)
+                                                        .background(ComposeColor(0xFF10B981))
+                                                )
+                                                Column {
+                                                    Text("Active Engine", color = ComposeColor.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                    Text(
+                                                        text = if (state.pureStockfishMode) "Stockfish Only" else "Maia (Primary)",
+                                                        color = ComposeColor(0xFF7E8CA6),
+                                                        fontSize = 10.sp
+                                                    )
+                                                }
+                                            }
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = ComposeColor(0xFF132238),
+                                                border = BorderStroke(1.dp, theme.primary.copy(alpha = 0.5f))
+                                            ) {
                                                 Text(
-                                                    text = preset.shortLabel,
-                                                    color = if (active) ComposeColor.White else ComposeColor(0xFF94A3B8),
-                                                    fontSize = 11.sp,
-                                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
+                                                    text = state.engineStatusLabel,
+                                                    color = theme.primary,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                                 )
                                             }
                                         }
                                     }
+
+                                    NeonSliderCard(
+                                        title = "Maia Primary ELO",
+                                        rangeLabel = "(600 - 2600)",
+                                        icon = Icons.Rounded.EmojiEvents,
+                                        accent = theme.primary,
+                                        value = state.prefs.maiaElo1,
+                                        minValue = 600,
+                                        maxValue = 2600,
+                                        step = 50,
+                                        theme = theme,
+                                        onValueChange = onElo1Change,
+                                        onFinished = onEloCommit
+                                    )
+
+                                    NeonSliderCard(
+                                        title = "Maia Secondary ELO",
+                                        rangeLabel = "(600 - 2600)",
+                                        icon = Icons.Rounded.Star,
+                                        accent = theme.secondary,
+                                        value = state.prefs.maiaElo2,
+                                        minValue = 600,
+                                        maxValue = 2600,
+                                        step = 50,
+                                        theme = theme,
+                                        onValueChange = onElo2Change,
+                                        onFinished = onEloCommit
+                                    )
+
+                                    NeonSliderCard(
+                                        title = "Stockfish Depth",
+                                        rangeLabel = "(6 - 22)",
+                                        icon = Icons.Rounded.Speed,
+                                        accent = ComposeColor(0xFF38BDF8),
+                                        value = state.prefs.stockfishDepth,
+                                        minValue = 6,
+                                        maxValue = 22,
+                                        step = 1,
+                                        theme = theme,
+                                        onValueChange = onDepthChange,
+                                        onFinished = onDepthCommit
+                                    )
+
+                                    NeonToggleCard(
+                                        title = "Show Stockfish Best Line",
+                                        subtitle = "Display the best move line",
+                                        icon = Icons.Rounded.Memory,
+                                        iconTint = ComposeColor(0xFF38BDF8),
+                                        checked = state.prefs.showStockfish,
+                                        theme = theme
+                                    ) {
+                                        onTogglePref { it.copy(showStockfish = !it.showStockfish) }
+                                    }
+
+                                    NeonToggleCard(
+                                        title = "Stockfish Only Mode",
+                                        subtitle = "Hide Maia arrows & use Stockfish",
+                                        icon = Icons.Rounded.GpsFixed,
+                                        iconTint = ComposeColor(0xFFA855F7),
+                                        checked = state.pureStockfishMode,
+                                        theme = theme,
+                                        onToggle = onTogglePureStockfish
+                                    )
+
+                                    // ONNX Model Status + Live Working Diagnostics Card
+                                    OnnxModelStatusCard(
+                                        diagnostics = state.maiaDiagnostics,
+                                        isImporting = state.isImportingMaia,
+                                        isTesting = state.isTestingMaia,
+                                        banner = state.onnxBanner,
+                                        theme = theme,
+                                        onImportOrReplace = onImportMaiaModel,
+                                        onRemove = onRemoveMaiaModel,
+                                        onRunSelfTest = onRunMaiaSelfTest,
+                                        onDismissBanner = onDismissOnnxBanner
+                                    )
                                 }
-                            }
 
-                            Text("QUICK ACTIONS", color = ComposeColor(0xFF64748B), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                StudioChip(
-                                    label = if (state.myTurnOnly) "My Turn: ON" else "My Turn",
-                                    active = state.myTurnOnly,
-                                    activeColor = ComposeColor(0xFF059669),
-                                    onClick = onToggleMyTurn
-                                )
-                                StudioChip(
-                                    label = if (state.isFlipped) "Flip: B" else "Flip: W",
-                                    active = state.isFlipped,
-                                    activeColor = ComposeColor(0xFF334155),
-                                    onClick = onToggleFlip
-                                )
-                                StudioChip("Sync", true, ComposeColor(0xFF1D4ED8), onForceSync)
-                            }
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                val turnText = when (state.manualTurnOverride) {
-                                    com.maiaoverlay.chess.Color.WHITE -> "Turn: W*"
-                                    com.maiaoverlay.chess.Color.BLACK -> "Turn: B*"
-                                    null -> "Turn: Auto"
+                                else -> {
+                                    // TAB 2: DISPLAY
+                                    NeonToggleCard(
+                                        title = "Built-in Ad Blocker",
+                                        subtitle = "Block ads inside Chess Studio",
+                                        icon = Icons.Rounded.Shield,
+                                        iconTint = ComposeColor(0xFFA855F7),
+                                        checked = state.adBlockEnabled,
+                                        theme = theme,
+                                        onToggle = onToggleAdBlock
+                                    )
+                                    NeonToggleCard(
+                                        title = "Zen Board Mode",
+                                        subtitle = "Clean distraction-free board UI",
+                                        icon = Icons.Rounded.Eco,
+                                        iconTint = ComposeColor(0xFF4ADE80),
+                                        checked = state.zenMode,
+                                        theme = theme,
+                                        onToggle = onToggleZenMode
+                                    )
+                                    NeonToggleCard(
+                                        title = "Top-3 Candidate Moves",
+                                        subtitle = "Show top 3 engine arrows",
+                                        icon = Icons.Rounded.Star,
+                                        iconTint = ComposeColor(0xFF818CF8),
+                                        checked = state.showMultiPv,
+                                        theme = theme,
+                                        onToggle = onToggleMultiPv
+                                    )
+                                    NeonToggleCard(
+                                        title = "Move Quality Badges",
+                                        subtitle = "Brilliant, Best, Miss & Blunder icons",
+                                        icon = Icons.Rounded.VerifiedUser,
+                                        iconTint = ComposeColor(0xFF38BDF8),
+                                        checked = state.showMoveBadges,
+                                        theme = theme,
+                                        onToggle = onToggleMoveBadges
+                                    )
+                                    NeonToggleCard(
+                                        title = "Tactics (Fork & Pin)",
+                                        subtitle = "Highlight live tactical motifs",
+                                        icon = Icons.Rounded.GpsFixed,
+                                        iconTint = ComposeColor(0xFFC084FC),
+                                        checked = state.showTactics,
+                                        theme = theme,
+                                        onToggle = onToggleTactics
+                                    )
+                                    NeonToggleCard(
+                                        title = "Opponent Threat Arrow",
+                                        subtitle = "Show opponent's strongest threat",
+                                        icon = Icons.Rounded.WarningAmber,
+                                        iconTint = ComposeColor(0xFFFBBF24),
+                                        checked = state.prefs.showThreatArrow,
+                                        theme = theme
+                                    ) {
+                                        onTogglePref { it.copy(showThreatArrow = !it.showThreatArrow) }
+                                    }
+                                    NeonToggleCard(
+                                        title = "Hanging Piece Rings",
+                                        subtitle = "Mark undefended & danger squares",
+                                        icon = Icons.Rounded.RadioButtonUnchecked,
+                                        iconTint = ComposeColor(0xFFA78BFA),
+                                        checked = state.prefs.showHangingPieces,
+                                        theme = theme
+                                    ) {
+                                        onTogglePref { it.copy(showHangingPieces = !it.showHangingPieces) }
+                                    }
+                                    NeonToggleCard(
+                                        title = "Eval Bar & Score",
+                                        subtitle = "Show animated evaluation bar",
+                                        icon = Icons.Rounded.Equalizer,
+                                        iconTint = ComposeColor(0xFF818CF8),
+                                        checked = state.prefs.showEvalBar,
+                                        theme = theme
+                                    ) {
+                                        onTogglePref { it.copy(showEvalBar = !it.showEvalBar) }
+                                    }
+                                    NeonToggleCard(
+                                        title = "Arrow Eval Labels",
+                                        subtitle = "Show probability & eval pills",
+                                        icon = Icons.Rounded.NorthEast,
+                                        iconTint = ComposeColor(0xFF22D3EE),
+                                        checked = state.prefs.showEvalTags,
+                                        theme = theme
+                                    ) {
+                                        onTogglePref { it.copy(showEvalTags = !it.showEvalTags) }
+                                    }
+                                    NeonToggleCard(
+                                        title = "Stealth Dot Mode",
+                                        subtitle = "Minimal corner dots instead of arrows",
+                                        icon = Icons.Rounded.NightsStay,
+                                        iconTint = ComposeColor(0xFFA855F7),
+                                        checked = state.prefs.stealthDotMode,
+                                        theme = theme
+                                    ) {
+                                        onTogglePref { it.copy(stealthDotMode = !it.stealthDotMode) }
+                                    }
+
+                                    NeonSliderCard(
+                                        title = "Arrow Opacity",
+                                        rangeLabel = "(30% - 100%)",
+                                        icon = Icons.Rounded.Visibility,
+                                        accent = theme.primary,
+                                        value = (state.prefs.arrowOpacity * 100f).roundToInt(),
+                                        valueSuffix = "%",
+                                        minValue = 30,
+                                        maxValue = 100,
+                                        step = 5,
+                                        theme = theme,
+                                        onValueChange = { pct -> onOpacityChange(pct / 100f) },
+                                        onFinished = onOpacityCommit
+                                    )
+
+                                    // Theme & Style Swatches (matches mockup)
+                                    NeonGlassCard(theme = theme) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Palette, contentDescription = null, tint = ComposeColor(0xFFF472B6), modifier = Modifier.size(16.dp))
+                                            Text("Theme & Style", color = ComposeColor.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 3.dp),
+                                            horizontalArrangement = Arrangement.SpaceEvenly,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            StudioNeonTheme.entries.forEach { t ->
+                                                val selected = state.neonTheme == t
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(if (selected) 32.dp else 26.dp)
+                                                        .clip(CircleShape)
+                                                        .background(
+                                                            Brush.linearGradient(listOf(t.primary, t.secondary))
+                                                        )
+                                                        .border(
+                                                            width = if (selected) 2.2.dp else 1.dp,
+                                                            color = if (selected) ComposeColor.White else ComposeColor.White.copy(alpha = 0.25f),
+                                                            shape = CircleShape
+                                                        )
+                                                        .clickable { onSelectNeonTheme(t) }
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    // Custom Arrow Colors Glass Card
+                                    NeonGlassCard(theme = theme) {
+                                        Text("CUSTOM ARROW COLORS", color = ComposeColor(0xFF7E8CA6), fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                                        ArrowColorPickerRow("Maia #1 (Human)", state.palette.maia1Hex) { hex ->
+                                            onUpdatePalette(state.palette.copy(maia1Hex = hex))
+                                        }
+                                        ArrowColorPickerRow("Maia #2 / Alt #2", state.palette.maia2Hex) { hex ->
+                                            onUpdatePalette(state.palette.copy(maia2Hex = hex))
+                                        }
+                                        ArrowColorPickerRow("Maia #3 / Alt #3", state.palette.maia3Hex) { hex ->
+                                            onUpdatePalette(state.palette.copy(maia3Hex = hex))
+                                        }
+                                        ArrowColorPickerRow("Stockfish Best", state.palette.stockfishHex) { hex ->
+                                            onUpdatePalette(state.palette.copy(stockfishHex = hex))
+                                        }
+                                        ArrowColorPickerRow("Threat Arrow", state.palette.threatHex) { hex ->
+                                            onUpdatePalette(state.palette.copy(threatHex = hex))
+                                        }
+                                    }
+
+                                    FilledTonalButton(
+                                        onClick = onCheckAppUpdate,
+                                        colors = ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = ComposeColor(0xFF161F3A),
+                                            contentColor = theme.primary
+                                        ),
+                                        modifier = Modifier.fillMaxWidth().height(36.dp)
+                                    ) {
+                                        Text("Check for App Update (GitHub)", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                    }
                                 }
-                                StudioChip(turnText, state.manualTurnOverride != null, ComposeColor(0xFF0284C7), onToggleTurnOverride)
-                                if (state.opponentRating != null) {
-                                    StudioChip("Opp ${state.opponentRating} (+100)", true, ComposeColor(0xFF0D9488), onApplyOppAutoElo)
-                                }
-                            }
-
-                            HorizontalDivider(color = ComposeColor(0xFF1E293B))
-
-                            // Compact Site Switch + Review / PGN
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilledTonalButton(
-                                    onClick = { onLoadSite(WebChessActivity.URL_CHESS_COM) },
-                                    colors = ButtonDefaults.filledTonalButtonColors(
-                                        containerColor = if (state.site == "Chess.com") ComposeColor(0xFF1E293B) else ComposeColor(0xFF111827),
-                                        contentColor = if (state.site == "Chess.com") ComposeColor(0xFF34D399) else ComposeColor(0xFF94A3B8)
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                    modifier = Modifier.weight(1f).height(34.dp)
-                                ) { Text("Chess.com", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold) }
-
-                                FilledTonalButton(
-                                    onClick = { onLoadSite(WebChessActivity.URL_LICHESS) },
-                                    colors = ButtonDefaults.filledTonalButtonColors(
-                                        containerColor = if (state.site == "Lichess") ComposeColor(0xFF1E293B) else ComposeColor(0xFF111827),
-                                        contentColor = if (state.site == "Lichess") ComposeColor(0xFF38BDF8) else ComposeColor(0xFF94A3B8)
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                    modifier = Modifier.weight(1f).height(34.dp)
-                                ) { Text("Lichess", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold) }
-                            }
-
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilledTonalButton(
-                                    onClick = onOpenReview,
-                                    colors = ButtonDefaults.filledTonalButtonColors(
-                                        containerColor = ComposeColor(0xFF0F766E),
-                                        contentColor = ComposeColor.White
-                                    ),
-                                    modifier = Modifier.weight(1f).height(36.dp),
-                                    contentPadding = PaddingValues(horizontal = 8.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Assessment, contentDescription = null, modifier = Modifier.size(15.dp))
-                                    Spacer(Modifier.width(5.dp))
-                                    Text("Review", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                }
-                                FilledTonalButton(
-                                    onClick = onCopyPgn,
-                                    colors = ButtonDefaults.filledTonalButtonColors(
-                                        containerColor = ComposeColor(0xFF1E293B),
-                                        contentColor = ComposeColor(0xFFE2E8F0)
-                                    ),
-                                    modifier = Modifier.weight(1f).height(36.dp),
-                                    contentPadding = PaddingValues(horizontal = 8.dp)
-                                ) {
-                                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
-                                    Spacer(Modifier.width(5.dp))
-                                    Text("Copy PGN", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                }
-                            }
-                        }
-
-                        1 -> {
-                            // TAB 1: ENGINE (Status + Smooth Continuous Sliders)
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = ComposeColor(0xFF111827),
-                                border = BorderStroke(1.dp, ComposeColor(0xFF059669).copy(alpha = 0.45f)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text("Active Engine", color = ComposeColor(0xFF94A3B8), fontSize = 11.sp)
-                                    Text(state.engineStatusLabel, color = ComposeColor(0xFF34D399), fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                                }
-                            }
-
-                            StudioSlider(
-                                label = "Maia Primary ELO: ${state.prefs.maiaElo1}",
-                                accent = ComposeColor(0xFF34D399),
-                                value = state.prefs.maiaElo1.toFloat(),
-                                range = 600f..2600f,
-                                steps = 0,
-                                onValueChange = { onElo1Change((it / 50f).roundToInt() * 50) },
-                                onFinished = onEloCommit
-                            )
-                            StudioSlider(
-                                label = "Maia Secondary ELO: ${state.prefs.maiaElo2}",
-                                accent = ComposeColor(0xFF38BDF8),
-                                value = state.prefs.maiaElo2.toFloat(),
-                                range = 600f..2600f,
-                                steps = 0,
-                                onValueChange = { onElo2Change((it / 50f).roundToInt() * 50) },
-                                onFinished = onEloCommit
-                            )
-                            StudioSlider(
-                                label = "Stockfish Depth: ${state.prefs.stockfishDepth}",
-                                accent = ComposeColor(0xFF818CF8),
-                                value = state.prefs.stockfishDepth.toFloat(),
-                                range = 6f..22f,
-                                steps = 0,
-                                onValueChange = { onDepthChange(it.roundToInt()) },
-                                onFinished = onDepthCommit
-                            )
-                            HorizontalDivider(color = ComposeColor(0xFF1E293B))
-                            StudioToggleRow("Show Stockfish Best Line", state.prefs.showStockfish) {
-                                onTogglePref { it.copy(showStockfish = !it.showStockfish) }
-                            }
-                            StudioToggleRow("Stockfish Only Mode (Hide Maia)", state.pureStockfishMode, onTogglePureStockfish)
-                            FilledTonalButton(
-                                onClick = onImportMaiaModel,
-                                colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = ComposeColor(0xFF0F766E),
-                                    contentColor = ComposeColor.White
-                                ),
-                                modifier = Modifier.fillMaxWidth().height(38.dp)
-                            ) {
-                                Text("Import Maia-3 (.onnx) Model", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-
-                        else -> {
-                            // TAB 2: DISPLAY (Clean M3 Switch Rows + Opacity)
-                            StudioToggleRow("Built-in Ad Blocker", state.adBlockEnabled, onToggleAdBlock)
-                            StudioToggleRow("Zen Board Mode (Hide Menu)", state.zenMode, onToggleZenMode)
-                            HorizontalDivider(color = ComposeColor(0xFF1E293B))
-                            StudioToggleRow("Top-3 Candidate Moves", state.showMultiPv, onToggleMultiPv)
-                            StudioToggleRow("Move Quality Badges", state.showMoveBadges, onToggleMoveBadges)
-                            StudioToggleRow("Tactics (Fork & Pin)", state.showTactics, onToggleTactics)
-                            StudioToggleRow("Opponent Threat Arrow", state.prefs.showThreatArrow) {
-                                onTogglePref { it.copy(showThreatArrow = !it.showThreatArrow) }
-                            }
-                            StudioToggleRow("Hanging Piece Rings", state.prefs.showHangingPieces) {
-                                onTogglePref { it.copy(showHangingPieces = !it.showHangingPieces) }
-                            }
-                            StudioToggleRow("Eval Bar & Score", state.prefs.showEvalBar) {
-                                onTogglePref { it.copy(showEvalBar = !it.showEvalBar) }
-                            }
-                            StudioToggleRow("Arrow Eval Labels", state.prefs.showEvalTags) {
-                                onTogglePref { it.copy(showEvalTags = !it.showEvalTags) }
-                            }
-                            StudioToggleRow("Stealth Dot Mode", state.prefs.stealthDotMode) {
-                                onTogglePref { it.copy(stealthDotMode = !it.stealthDotMode) }
-                            }
-                            HorizontalDivider(color = ComposeColor(0xFF1E293B))
-                            StudioSlider(
-                                label = "Arrow Opacity: ${(state.prefs.arrowOpacity * 100f).roundToInt()}%",
-                                accent = ComposeColor(0xFF38BDF8),
-                                value = state.prefs.arrowOpacity,
-                                range = 0.30f..1.0f,
-                                steps = 0,
-                                onValueChange = onOpacityChange,
-                                onFinished = onOpacityCommit
-                            )
-                            HorizontalDivider(color = ComposeColor(0xFF1E293B))
-                            Text("CUSTOM ARROW COLORS", color = ComposeColor(0xFF64748B), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                            ArrowColorPickerRow("Maia #1 (Human)", state.palette.maia1Hex) { hex ->
-                                onUpdatePalette(state.palette.copy(maia1Hex = hex))
-                            }
-                            ArrowColorPickerRow("Maia #2 / Alt #2", state.palette.maia2Hex) { hex ->
-                                onUpdatePalette(state.palette.copy(maia2Hex = hex))
-                            }
-                            ArrowColorPickerRow("Maia #3 / Alt #3", state.palette.maia3Hex) { hex ->
-                                onUpdatePalette(state.palette.copy(maia3Hex = hex))
-                            }
-                            ArrowColorPickerRow("Stockfish Best", state.palette.stockfishHex) { hex ->
-                                onUpdatePalette(state.palette.copy(stockfishHex = hex))
-                            }
-                            ArrowColorPickerRow("Threat Arrow", state.palette.threatHex) { hex ->
-                                onUpdatePalette(state.palette.copy(threatHex = hex))
-                            }
-                            HorizontalDivider(color = ComposeColor(0xFF1E293B))
-                            FilledTonalButton(
-                                onClick = onCheckAppUpdate,
-                                colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = ComposeColor(0xFF1E293B),
-                                    contentColor = ComposeColor(0xFF38BDF8)
-                                ),
-                                modifier = Modifier.fillMaxWidth().height(36.dp)
-                            ) {
-                                Text("Check for App Update (GitHub)", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -2441,7 +2865,7 @@ private fun WebStudioHudOverlay(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "MaiaOverlay v17.2 • Made by @Dormammuh",
+                            text = "MaiaOverlay v17.3 • Made by @Dormammuh",
                             color = ComposeColor(0xFF64748B),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Medium

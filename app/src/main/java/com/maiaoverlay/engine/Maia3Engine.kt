@@ -43,6 +43,26 @@ import kotlin.math.exp
  *        or explicit underpromotion slots matching CSSLab/maia3 `get_all_possible_moves`.
  *    - Illegal moves are masked to -Inf using MoveGenerator before numerically stable softmax.
  */
+data class MaiaDiagnosticsSnapshot(
+    val isLoaded: Boolean = false,
+    val fileName: String = "",
+    val filePath: String = "",
+    val fileSizeBytes: Long = 0L,
+    val tokenInputName: String = "tokens",
+    val tokenShape: String = "[1, 64, 12]",
+    val eloInputs: String = "None",
+    val policyOutputName: String = "logits_move",
+    val threadCount: Int = 2,
+    val totalInferences: Int = 0,
+    val lastInferenceMs: Long = 0L,
+    val avgInferenceMs: Long = 0L,
+    val lastTopMove: String = "",
+    val lastTopProbPct: Int = 0,
+    val lastEloUsed: Int = 0,
+    val lastError: String? = null,
+    val healthStatus: String = "Not Loaded"
+)
+
 data class MaiaDualResult(
     val maia1: EngineMoveRecommendation? = null,
     val maia2: EngineMoveRecommendation? = null,
@@ -63,9 +83,77 @@ class Maia3Engine : AutoCloseable {
     private var eloIsInt64: Boolean = false
     private var policyOutputName: String = "logits_move"
 
+    private var loadedFileName: String = ""
+    private var loadedFileSizeBytes: Long = 0L
+    private var activeThreadCount: Int = 2
+    private var totalInferences: Int = 0
+    private var cumulativeInferenceMs: Long = 0L
+    private var lastInferenceMs: Long = 0L
+    private var lastTopMove: String = ""
+    private var lastTopProbPct: Int = 0
+    private var lastEloUsed: Int = 0
+    private var lastError: String? = null
+
     val isLoaded: Boolean get() = session != null
     var modelSummary: String = "Unloaded"
         private set
+
+    fun getDiagnostics(): MaiaDiagnosticsSnapshot {
+        val eloDesc = buildList {
+            selfEloInputName?.let { add(it) }
+            oppoEloInputName?.let { add(it) }
+        }.let { list ->
+            if (list.isEmpty()) "None" else "${list.joinToString(", ")} (${if (eloIsInt64) "INT64" else "FLOAT32"})"
+        }
+        val avgMs = if (totalInferences > 0) cumulativeInferenceMs / totalInferences else 0L
+        val health = when {
+            !isLoaded && lastError != null -> "Error"
+            !isLoaded -> "Not Loaded"
+            lastError != null -> "Warning"
+            totalInferences > 0 -> "Healthy • Active"
+            else -> "Loaded • Standby"
+        }
+        return MaiaDiagnosticsSnapshot(
+            isLoaded = isLoaded,
+            fileName = loadedFileName,
+            filePath = loadedModelPath ?: "",
+            fileSizeBytes = loadedFileSizeBytes,
+            tokenInputName = tokenInputName,
+            tokenShape = "[1, 64, $tokenChannels]",
+            eloInputs = eloDesc,
+            policyOutputName = policyOutputName,
+            threadCount = activeThreadCount,
+            totalInferences = totalInferences,
+            lastInferenceMs = lastInferenceMs,
+            avgInferenceMs = avgMs,
+            lastTopMove = lastTopMove,
+            lastTopProbPct = lastTopProbPct,
+            lastEloUsed = lastEloUsed,
+            lastError = lastError,
+            healthStatus = health
+        )
+    }
+
+    suspend fun unloadModel() = mutex.withLock {
+        closeInternal()
+        lastError = null
+        modelSummary = "Unloaded"
+    }
+
+    suspend fun runSelfTest(elo: Int = 1500): MaiaDiagnosticsSnapshot {
+        val startBoard = ChessBoard.fromFen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
+            ?: return getDiagnostics()
+        val res = analyzeDualEloWithTopMoves(
+            board = startBoard,
+            history = listOf(startBoard),
+            elo1 = elo.coerceIn(600, 2600),
+            elo2 = (elo + 200).coerceIn(600, 2600)
+        )
+        if (res.maia1 == null && isLoaded && lastError == null) {
+            lastError = "Self-test returned no legal policy output"
+        }
+        return getDiagnostics()
+    }
 
     suspend fun loadModel(modelFile: File): Boolean = mutex.withLock {
         if (!modelFile.exists()) return@withLock false
@@ -74,9 +162,10 @@ class Maia3Engine : AutoCloseable {
         closeInternal()
         try {
             val env = OrtEnvironment.getEnvironment()
+            val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
             val opts = OrtSession.SessionOptions().apply {
                 setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(2, 4))
+                setIntraOpNumThreads(threads)
             }
             val newSession = env.createSession(modelFile.absolutePath, opts)
             inspectModelMetadata(newSession)
@@ -84,6 +173,16 @@ class Maia3Engine : AutoCloseable {
             ortEnv = env
             session = newSession
             loadedModelPath = modelFile.absolutePath
+            loadedFileName = modelFile.name
+            loadedFileSizeBytes = modelFile.length()
+            activeThreadCount = threads
+            totalInferences = 0
+            cumulativeInferenceMs = 0L
+            lastInferenceMs = 0L
+            lastTopMove = ""
+            lastTopProbPct = 0
+            lastEloUsed = 0
+            lastError = null
             modelSummary = "tokens[1,64,$tokenChannels] • out=$policyOutputName"
             Log.i(
                 TAG,
@@ -95,6 +194,7 @@ class Maia3Engine : AutoCloseable {
         } catch (e: Exception) {
             Log.e(TAG, "Failed to load Maia-3 ONNX model", e)
             closeInternal()
+            lastError = e.message ?: "Failed to initialize ONNX session"
             false
         }
     }
@@ -114,6 +214,7 @@ class Maia3Engine : AutoCloseable {
         val legalMoves = MoveGenerator.generateLegalMoves(board)
         if (legalMoves.isEmpty()) return@withLock MaiaDualResult()
 
+        val startNs = System.nanoTime()
         val mirrorForBlack = board.sideToMove == Color.BLACK
         val tokenData = encodeTokens(board, history, tokenChannels, mirrorForBlack)
         val tokenShape = longArrayOf(1L, 64L, tokenChannels.toLong())
@@ -139,8 +240,19 @@ class Maia3Engine : AutoCloseable {
                 source = EngineSource.MAIA_ELO_2,
                 k = 1
             ).firstOrNull()
+            val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+            val top1 = top3Elo1.firstOrNull()
+            if (top1 != null) {
+                totalInferences += 1
+                cumulativeInferenceMs += elapsedMs
+                lastInferenceMs = elapsedMs
+                lastTopMove = top1.move.toUci()
+                lastTopProbPct = (top1.probability * 100f).toInt().coerceIn(1, 99)
+                lastEloUsed = elo1.coerceIn(600, 2600)
+                lastError = null
+            }
             MaiaDualResult(
-                maia1 = top3Elo1.firstOrNull(),
+                maia1 = top1,
                 maia2 = rec2,
                 maia1Top3 = top3Elo1
             )
@@ -190,6 +302,7 @@ class Maia3Engine : AutoCloseable {
             }
         } catch (e: Exception) {
             Log.e(TAG, "Maia-3 inference failed for ELO $elo", e)
+            lastError = e.message ?: "Inference error"
             emptyList()
         } finally {
             createdTensors.forEach { it.close() }
@@ -516,6 +629,14 @@ class Maia3Engine : AutoCloseable {
         }
         session = null
         loadedModelPath = null
+        loadedFileName = ""
+        loadedFileSizeBytes = 0L
+        totalInferences = 0
+        cumulativeInferenceMs = 0L
+        lastInferenceMs = 0L
+        lastTopMove = ""
+        lastTopProbPct = 0
+        lastEloUsed = 0
     }
 
     override fun close() {

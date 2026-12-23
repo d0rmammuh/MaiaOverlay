@@ -66,6 +66,24 @@ class ModelManager(private val context: Context) {
         return null
     }
 
+    fun deleteModel(type: ModelType): Boolean {
+        var deleted = false
+        when (type) {
+            ModelType.MAIA3 -> {
+                val primary = File(modelsDir, "maia3_5m.onnx")
+                val alias = File(modelsDir, "maia3.onnx")
+                if (primary.exists() && primary.delete()) deleted = true
+                if (alias.exists() && alias.delete()) deleted = true
+            }
+            ModelType.PIECE_CLASSIFIER -> {
+                val file = File(modelsDir, ModelType.PIECE_CLASSIFIER.fileName)
+                if (file.exists() && file.delete()) deleted = true
+            }
+        }
+        refreshStatus()
+        return deleted
+    }
+
     fun getPieceClassifierFile(): File? {
         val file = File(modelsDir, ModelType.PIECE_CLASSIFIER.fileName)
         return if (file.exists() && file.length() > 1024L) file else null
