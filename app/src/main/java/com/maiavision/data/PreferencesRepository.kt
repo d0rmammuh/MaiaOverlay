@@ -59,7 +59,7 @@ data class OverlayPreferences(
     val engineMode: EngineMode = EngineMode.AUTO,
     val speedPreset: SpeedPreset = SpeedPreset.AUTO,
     val pollingIntervalMs: Int = 250,
-    val arrowOpacity: Float = 0.85f,
+    val arrowOpacity: Float = 0.96f,
     val showMaia1: Boolean = true,
     val showMaia2: Boolean = true,
     val showStockfish: Boolean = true,
@@ -73,7 +73,7 @@ data class OverlayPreferences(
     val maiaHumanLookahead: Boolean = true,
     val maiaProOpponentLock: Boolean = true,
     val maiaLookaheadCandidates: Int = 5,
-    val maiaLookaheadPolicyPct: Int = 65,
+    val maiaLookaheadPolicyPct: Int = 72,
     val stockfishFullStrength: Boolean = true,
     val stockfishCustomElo: Int = 3190,
     val maiaModelDownloadUrl: String = "",
@@ -136,7 +136,7 @@ class PreferencesRepository(private val context: Context) {
             engineMode = EngineMode.fromString(prefs[Keys.ENGINE_MODE]),
             speedPreset = SpeedPreset.fromString(prefs[Keys.SPEED_PRESET]),
             pollingIntervalMs = (prefs[Keys.POLLING_INTERVAL_MS] ?: 250).coerceIn(120, 2000),
-            arrowOpacity = (prefs[Keys.ARROW_OPACITY] ?: 0.85f).coerceIn(0.2f, 1.0f),
+            arrowOpacity = (prefs[Keys.ARROW_OPACITY] ?: 0.96f).coerceIn(0.45f, 1.0f),
             showMaia1 = prefs[Keys.SHOW_MAIA_1] ?: true,
             showMaia2 = prefs[Keys.SHOW_MAIA_2] ?: true,
             showStockfish = prefs[Keys.SHOW_STOCKFISH] ?: true,
@@ -150,7 +150,7 @@ class PreferencesRepository(private val context: Context) {
             maiaHumanLookahead = prefs[Keys.MAIA_HUMAN_LOOKAHEAD] ?: true,
             maiaProOpponentLock = prefs[Keys.MAIA_PRO_OPPONENT_LOCK] ?: true,
             maiaLookaheadCandidates = (prefs[Keys.MAIA_LOOKAHEAD_CANDIDATES] ?: 5).coerceIn(2, 5),
-            maiaLookaheadPolicyPct = (prefs[Keys.MAIA_LOOKAHEAD_POLICY_PCT] ?: 65).coerceIn(40, 85),
+            maiaLookaheadPolicyPct = (prefs[Keys.MAIA_LOOKAHEAD_POLICY_PCT] ?: 72).coerceIn(55, 85),
             stockfishFullStrength = prefs[Keys.SF_FULL_STRENGTH] ?: true,
             stockfishCustomElo = (prefs[Keys.SF_CUSTOM_ELO] ?: 3190).coerceIn(1320, 3190),
             maiaModelDownloadUrl = prefs[Keys.MAIA_DOWNLOAD_URL] ?: "",
@@ -243,7 +243,7 @@ class PreferencesRepository(private val context: Context) {
             maiaHumanLookahead?.let { prefs[Keys.MAIA_HUMAN_LOOKAHEAD] = it }
             maiaProOpponentLock?.let { prefs[Keys.MAIA_PRO_OPPONENT_LOCK] = it }
             maiaLookaheadCandidates?.let { prefs[Keys.MAIA_LOOKAHEAD_CANDIDATES] = it.coerceIn(2, 5) }
-            maiaLookaheadPolicyPct?.let { prefs[Keys.MAIA_LOOKAHEAD_POLICY_PCT] = it.coerceIn(40, 85) }
+            maiaLookaheadPolicyPct?.let { prefs[Keys.MAIA_LOOKAHEAD_POLICY_PCT] = it.coerceIn(55, 85) }
             stockfishFullStrength?.let { prefs[Keys.SF_FULL_STRENGTH] = it }
             stockfishCustomElo?.let { prefs[Keys.SF_CUSTOM_ELO] = it.coerceIn(1320, 3190) }
         }

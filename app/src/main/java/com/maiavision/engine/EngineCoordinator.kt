@@ -279,7 +279,7 @@ class EngineCoordinator(
                     selfElo = prefs.maiaElo1,
                     oppoElo = effectiveOppoElo,
                     maxCandidates = prefs.maiaLookaheadCandidates.coerceIn(2, 5),
-                    policyWeightPct = prefs.maiaLookaheadPolicyPct.coerceIn(40, 85)
+                    policyWeightPct = prefs.maiaLookaheadPolicyPct.coerceIn(55, 85)
                 )
                 if (isActive && lookaheadRes.isNotEmpty()) {
                     val metaByMove = (refinedTop + lookaheadPool).associateBy { it.move }
@@ -426,7 +426,11 @@ class EngineCoordinator(
         }
 
         if (blunderMap.isEmpty()) return res
+        // v21.0: Automatically promote safe Maia moves ahead of flagged blunders so #1 Safe is always slot 1
+        val reorderedMaia = res.maiaTopMoves.sortedBy { if (blunderMap.containsKey(it.move)) 1 else 0 }
         return res.copy(
+            maiaTopMoves = reorderedMaia,
+            maia1 = reorderedMaia.firstOrNull() ?: res.maia1,
             blunderShieldTriggered = primaryUnsafe != null,
             shieldedMaiaMove = primaryUnsafe,
             shieldReason = primaryReason,
@@ -454,7 +458,7 @@ class EngineCoordinator(
             val altCp = matchingAlt.centipawns?.times(moverSign)
             if (sfBestCp != null && altCp != null) {
                 val drop = sfBestCp - altCp
-                if (drop >= 175) return "-${String.format("%.1f", drop / 100.0)}"
+                if (drop >= 135) return "-${String.format("%.1f", drop / 100.0)}"
             }
             return null
         }

@@ -855,14 +855,17 @@ class Maia3Engine : AutoCloseable {
             }
         }
 
-        // v20.4 Tunable Policy vs Value balance (defaults to Policy 65% / Value 35%; Endgame auto-shifts toward 50/50)
-        val userPolicy = (policyWeightPct.coerceIn(40, 85) / 100f)
-        val policyWeight = if (isEndgame) minOf(userPolicy, 0.50f) else userPolicy
+        // v21.0 Relative Value-Drop Penalty: keeps Maia Policy intuition as the anchor so noisy 0-search
+        // win% cannot promote weird low-policy moves, while penalizing candidates that drop sharply in 1-2 plies.
+        val userPolicy = (policyWeightPct.coerceIn(55, 85) / 100f)
+        val policyWeight = if (isEndgame) minOf(userPolicy, 0.60f) else userPolicy
         val valueWeight = 1.0f - policyWeight
+        val bestValue = ourFinalValue.maxOrNull() ?: 0.5f
 
         val scored = toEval.mapIndexed { idx, rec ->
             val policyP = (rec.probability ?: 0.1f).coerceIn(0.01f, 0.99f)
-            val combined = policyWeight * policyP + valueWeight * ourFinalValue[idx]
+            val valueDrop = (bestValue - ourFinalValue[idx]).coerceAtLeast(0f)
+            val combined = (policyWeight * policyP) - (valueWeight * valueDrop * 1.15f)
             rec to combined
         }.sortedByDescending { it.second }
 

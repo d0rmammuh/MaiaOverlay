@@ -303,7 +303,7 @@ private data class WebHudUiState(
     val mateBanner: String? = null,
     val safetyGuardNote: String? = null,
     val arrowsEnabled: Boolean = true,
-    val myTurnOnly: Boolean = false,
+    val myTurnOnly: Boolean = true,
     val showMultiPv: Boolean = true,
     val showMoveBadges: Boolean = true,
     val showTactics: Boolean = true,
@@ -2510,14 +2510,28 @@ class WebChessActivity : ComponentActivity() {
                 if (!pieces || pieces.length < 2) return null;
 
                 var grid = Array.from({length:8}, function(){ return Array(8).fill(null); });
+                var gridScore = Array.from({length:8}, function(){ return Array(8).fill(-1); });
                 pieces.forEach(function(el) {
-                  var cls = el.className || '';
+                  var cls = String(el.className || '');
+                  if (cls.indexOf('dragging') >= 0) return;
+                  var st = null;
+                  try { st = window.getComputedStyle ? window.getComputedStyle(el) : el.style; } catch (e) {}
+                  if (st && (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') < 0.15)) return;
                   var pm = cls.match(/\b([wb])([pnbrqk])\b/);
                   var sm = cls.match(/\bsquare-(\d)(\d)\b/);
                   if (pm && sm) {
                     var f = parseInt(sm[1], 10) - 1;
                     var r = parseInt(sm[2], 10) - 1;
-                    if (f >= 0 && f < 8 && r >= 0 && r < 8) grid[r][f] = pieceChar(pm[1], pm[2]);
+                    if (f >= 0 && f < 8 && r >= 0 && r < 8) {
+                      var inlineStyle = String((el.getAttribute && el.getAttribute('style')) || '');
+                      var score = 10;
+                      if (cls.indexOf('promotion') >= 0) score += 2;
+                      if (inlineStyle.indexOf('transform:') >= 0) score -= 2;
+                      if (score >= gridScore[r][f]) {
+                        gridScore[r][f] = score;
+                        grid[r][f] = pieceChar(pm[1], pm[2]);
+                      }
+                    }
                   }
                 });
 
@@ -3328,6 +3342,80 @@ private fun WebStudioHudOverlay(
                                         onFinished = onEloCommit
                                     )
 
+                                    // v21.0: 3 One-Tap Smart Presets so conflicting sliders never weaken Maia
+                                    NeonGlassCard(theme = theme) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = ComposeColor(0xFF10B981), modifier = Modifier.size(15.dp))
+                                            Text("Quick Engine Presets", color = ComposeColor.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            val isBulletSafe = state.prefs.blunderShieldEnabled && state.prefs.maiaLookaheadCandidates <= 3 && state.prefs.maiaLookaheadPolicyPct >= 72
+                                            val isBalanced = state.prefs.blunderShieldEnabled && state.prefs.maiaLookaheadCandidates >= 4 && state.prefs.maiaLookaheadPolicyPct in 65..74
+                                            val isPureMaia = !state.prefs.showStockfish && state.prefs.maiaLookaheadPolicyPct >= 75
+                                            StudioChip(
+                                                label = "Bullet Safe",
+                                                active = isBulletSafe,
+                                                activeColor = ComposeColor(0xFF10B981).copy(alpha = 0.45f),
+                                                onClick = {
+                                                    onTogglePref {
+                                                        it.copy(
+                                                            blunderShieldEnabled = true,
+                                                            maiaProOpponentLock = true,
+                                                            maiaHumanLookahead = true,
+                                                            maiaLookaheadCandidates = 3,
+                                                            maiaLookaheadPolicyPct = 75,
+                                                            showStockfish = true,
+                                                            stockfishDepth = 12
+                                                        )
+                                                    }
+                                                }
+                                            )
+                                            StudioChip(
+                                                label = "Balanced",
+                                                active = isBalanced,
+                                                activeColor = ComposeColor(0xFF38BDF8).copy(alpha = 0.45f),
+                                                onClick = {
+                                                    onTogglePref {
+                                                        it.copy(
+                                                            blunderShieldEnabled = true,
+                                                            maiaProOpponentLock = true,
+                                                            maiaHumanLookahead = true,
+                                                            maiaLookaheadCandidates = 4,
+                                                            maiaLookaheadPolicyPct = 70,
+                                                            showStockfish = true,
+                                                            stockfishDepth = 15
+                                                        )
+                                                    }
+                                                }
+                                            )
+                                            StudioChip(
+                                                label = "Pure Maia",
+                                                active = isPureMaia,
+                                                activeColor = theme.secondary.copy(alpha = 0.45f),
+                                                onClick = {
+                                                    onTogglePref {
+                                                        it.copy(
+                                                            blunderShieldEnabled = true,
+                                                            maiaProOpponentLock = true,
+                                                            maiaHumanLookahead = true,
+                                                            maiaLookaheadCandidates = 3,
+                                                            maiaLookaheadPolicyPct = 80,
+                                                            showStockfish = false
+                                                        )
+                                                    }
+                                                }
+                                            )
+                                        }
+                                        Text(
+                                            text = "Bullet Safe = fast 3-move check + 75% Policy + Blunder Shield. Balanced = 4-move + 70% Policy. Pure Maia = hides SF arrow.",
+                                            color = ComposeColor(0xFF94A3B8),
+                                            fontSize = 9.5.sp
+                                        )
+                                    }
+
                                     NeonSliderCard(
                                         title = "Maia Secondary ELO",
                                         rangeLabel = "(600 - 2600)",
@@ -3472,11 +3560,11 @@ private fun WebStudioHudOverlay(
                                             )
                                             NeonSliderCard(
                                                 title = "Policy Intuition % (Value ${100 - state.prefs.maiaLookaheadPolicyPct}%)",
-                                                rangeLabel = "(40% - 85%)",
+                                                rangeLabel = "(55% - 85%)",
                                                 icon = Icons.Rounded.Tune,
                                                 accent = ComposeColor(0xFF10B981),
                                                 value = state.prefs.maiaLookaheadPolicyPct,
-                                                minValue = 40,
+                                                minValue = 55,
                                                 maxValue = 85,
                                                 step = 5,
                                                 theme = theme,
@@ -4548,21 +4636,24 @@ private class WebBoardArrowView(context: Context) : View(context) {
                 val isUnsafeMaia = isRecUnsafe(rec)
                 val isPromotedSafe = !isUnsafeMaia && rec.move == bestSafeMove
                 val alphaScale = when {
-                    isUnsafeMaia -> 0.42f
+                    isUnsafeMaia -> 0.78f
                     isPromotedSafe -> 1.0f
-                    rank == 1 -> 0.85f
-                    else -> 0.72f
+                    rank == 1 -> 0.94f
+                    else -> 0.88f
                 }
                 val widthScale = when {
-                    isUnsafeMaia -> 0.58f
-                    isPromotedSafe && hasAnyBlunder -> 1.06f
+                    isUnsafeMaia -> 0.68f
+                    isPromotedSafe && hasAnyBlunder -> 1.08f
                     rank == 0 -> 1.0f
-                    else -> 0.78f
+                    else -> 0.84f
                 }
                 val arrowCol = when {
                     isUnsafeMaia -> Color.parseColor("#EF4444")
                     isPromotedSafe && hasAnyBlunder -> Color.parseColor("#10B981")
                     else -> humanPalette[rank.coerceAtMost(2)]
+                }
+                if (isPromotedSafe) {
+                    drawSafeMoveGlowingSquares(canvas, rec.move, sqW, sqH, Color.parseColor("#10B981"), strong = true)
                 }
                 drawCustomArrow(canvas, rec.move, arrowCol, 0f, sqSize, alphaScale, widthScale, dashed = isUnsafeMaia)
                 if (prefs.showStockfish && sfBest != null && rec.move == sfBest && !isUnsafeMaia) {
@@ -5533,7 +5624,7 @@ private class WebBoardArrowView(context: Context) : View(context) {
         val perpX = -dy / dist * lateralOffset
         val perpY = dx / dist * lateralOffset
 
-        val alpha = (prefs.arrowOpacity.coerceIn(0.30f, 1f) * 212 * alphaScale).toInt().coerceIn(55, 228)
+        val alpha = (prefs.arrowOpacity.coerceIn(0.45f, 1f) * 244 * alphaScale).toInt().coerceIn(110, 255)
         val r = Color.red(baseColor)
         val g = Color.green(baseColor)
         val b = Color.blue(baseColor)
@@ -5628,11 +5719,11 @@ private class WebBoardArrowView(context: Context) : View(context) {
         }
 
         if (dashed) {
-            // v20.3: Dimmed translucent fill + crisp dashed red outline for "Don't Play" blunder arrows
+            // v21.0: Clearer translucent fill + vivid dashed red outline for "Don't Play" blunder arrows
             unifiedArrowFillPaint.shader = null
-            unifiedArrowFillPaint.color = Color.argb((alpha * 0.36f).toInt().coerceIn(28, 110), r, g, b)
+            unifiedArrowFillPaint.color = Color.argb((alpha * 0.48f).toInt().coerceIn(60, 145), r, g, b)
             canvas.drawPath(arrowPath, unifiedArrowFillPaint)
-            dashedArrowStrokePaint.color = Color.argb((alpha * 0.92f).toInt().coerceIn(90, 220), r, g, b)
+            dashedArrowStrokePaint.color = Color.argb((alpha * 0.98f).toInt().coerceIn(160, 255), r, g, b)
             dashedArrowStrokePaint.strokeWidth = (sqSize * 0.042f).coerceIn(2.2f, 4.0f)
             val dashOn = (sqSize * 0.14f).coerceIn(8f, 16f)
             val dashOff = (sqSize * 0.10f).coerceIn(6f, 12f)
@@ -5654,11 +5745,16 @@ private class WebBoardArrowView(context: Context) : View(context) {
         unifiedArrowGlowPaint.strokeWidth = (sqSize * 0.06f).coerceIn(3f, 6.5f)
         canvas.drawPath(arrowPath, unifiedArrowGlowPaint)
 
-        // 3. Smooth LinearGradient fill (rich translucent tail -> luminous glowing head)
-        val tailColor = Color.argb((alpha * 0.78f).toInt(), (r * 0.88f).toInt(), (g * 0.88f).toInt(), (b * 0.88f).toInt())
-        val tipR = (r + (255 - r) * 0.20f).toInt().coerceAtMost(255)
-        val tipG = (g + (255 - g) * 0.20f).toInt().coerceAtMost(255)
-        val tipB = (b + (255 - b) * 0.20f).toInt().coerceAtMost(255)
+        // 2b. Subtle dark outer outline so overlapping diagonals stay crisp and never look washed out
+        unifiedArrowRimPaint.color = Color.argb((alpha * 0.46f).toInt(), 8, 12, 20)
+        unifiedArrowRimPaint.strokeWidth = (sqSize * 0.036f).coerceIn(2.0f, 3.8f)
+        canvas.drawPath(arrowPath, unifiedArrowRimPaint)
+
+        // 3. Vivid solid LinearGradient fill (rich saturated tail -> luminous glowing head)
+        val tailColor = Color.argb((alpha * 0.94f).toInt(), (r * 0.94f).toInt(), (g * 0.94f).toInt(), (b * 0.94f).toInt())
+        val tipR = (r + (255 - r) * 0.16f).toInt().coerceAtMost(255)
+        val tipG = (g + (255 - g) * 0.16f).toInt().coerceAtMost(255)
+        val tipB = (b + (255 - b) * 0.16f).toInt().coerceAtMost(255)
         val tipColor = Color.argb(alpha, tipR, tipG, tipB)
         unifiedArrowFillPaint.shader = LinearGradient(
             gradStartX, gradStartY, gradEndX, gradEndY,
@@ -5668,9 +5764,88 @@ private class WebBoardArrowView(context: Context) : View(context) {
         unifiedArrowFillPaint.shader = null
 
         // 4. Crisp subtle specular rim highlight
-        unifiedArrowRimPaint.color = Color.argb((alpha * 0.34f).toInt(), 255, 255, 255)
-        unifiedArrowRimPaint.strokeWidth = 1.4f
+        unifiedArrowRimPaint.color = Color.argb((alpha * 0.44f).toInt(), 255, 255, 255)
+        unifiedArrowRimPaint.strokeWidth = 1.5f
         canvas.drawPath(arrowPath, unifiedArrowRimPaint)
+    }
+
+    /**
+     * v21.0: Draws a glowing rounded square highlight on BOTH the origin and destination squares
+     * of the #1 Safe move so the user spots it immediately at a glance alongside the arrow.
+     */
+    private fun drawSafeMoveGlowingSquares(
+        canvas: Canvas,
+        move: Move,
+        sqW: Float,
+        sqH: Float,
+        color: Int,
+        strong: Boolean
+    ) {
+        val r = Color.red(color)
+        val g = Color.green(color)
+        val b = Color.blue(color)
+        val corner = (minOf(sqW, sqH) * 0.16f).coerceIn(6f, 16f)
+        val targets = listOf(move.from to false, move.to to true)
+
+        for ((sq, isDest) in targets) {
+            val (cx, cy) = squareCenter(sq)
+            val left = cx - sqW / 2f
+            val top = cy - sqH / 2f
+            val inset = if (isDest) (minOf(sqW, sqH) * 0.045f) else (minOf(sqW, sqH) * 0.065f)
+            val rect = RectF(left + inset, top + inset, left + sqW - inset, top + sqH - inset)
+
+            // Soft tint fill (subtle on origin, slightly clearer on destination)
+            val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                val baseA = if (isDest) (if (strong) 56 else 40) else (if (strong) 34 else 24)
+                this.color = Color.argb(baseA, r, g, b)
+            }
+            canvas.drawRoundRect(rect, corner, corner, fillPaint)
+
+            // Outer ambient glow halo
+            val glowStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = (minOf(sqW, sqH) * (if (isDest) 0.11f else 0.075f)).coerceIn(5f, 12f)
+                val haloA = if (isDest) (if (strong) 105 else 82) else (if (strong) 72 else 54)
+                this.color = Color.argb(haloA, r, g, b)
+            }
+            canvas.drawRoundRect(rect, corner, corner, glowStroke)
+
+            // Crisp bright inner glowing border
+            val coreStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = (minOf(sqW, sqH) * (if (isDest) 0.052f else 0.038f)).coerceIn(2.6f, 5.2f)
+                val coreA = if (isDest) 245 else 210
+                val brightR = (r + (255 - r) * 0.25f).toInt().coerceAtMost(255)
+                val brightG = (g + (255 - g) * 0.25f).toInt().coerceAtMost(255)
+                val brightB = (b + (255 - b) * 0.25f).toInt().coerceAtMost(255)
+                this.color = Color.argb(coreA, brightR, brightG, brightB)
+            }
+            canvas.drawRoundRect(rect, corner, corner, coreStroke)
+
+            // Crisp luminous corner brackets on destination square so the target pops instantly in Bullet
+            if (isDest) {
+                val bLen = (minOf(sqW, sqH) * 0.24f).coerceIn(10f, 24f)
+                val bracketPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeCap = Paint.Cap.ROUND
+                    strokeWidth = (minOf(sqW, sqH) * 0.062f).coerceIn(3.2f, 6.2f)
+                    this.color = Color.argb(255, 220, 255, 242)
+                }
+                // Top-left
+                canvas.drawLine(rect.left, rect.top + bLen, rect.left, rect.top, bracketPaint)
+                canvas.drawLine(rect.left, rect.top, rect.left + bLen, rect.top, bracketPaint)
+                // Top-right
+                canvas.drawLine(rect.right - bLen, rect.top, rect.right, rect.top, bracketPaint)
+                canvas.drawLine(rect.right, rect.top, rect.right, rect.top + bLen, bracketPaint)
+                // Bottom-left
+                canvas.drawLine(rect.left, rect.bottom - bLen, rect.left, rect.bottom, bracketPaint)
+                canvas.drawLine(rect.left, rect.bottom, rect.left + bLen, rect.bottom, bracketPaint)
+                // Bottom-right
+                canvas.drawLine(rect.right - bLen, rect.bottom, rect.right, rect.bottom, bracketPaint)
+                canvas.drawLine(rect.right, rect.bottom, rect.right, rect.bottom - bLen, bracketPaint)
+            }
+        }
     }
 
     private fun drawStyledPath(canvas: Canvas, path: Path, shaftW: Float, mainColor: Int, glowColor: Int) {

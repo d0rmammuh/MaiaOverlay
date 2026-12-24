@@ -15,8 +15,8 @@ android {
         minSdk = 26
         targetSdk = 35
         // Auto-increments on every GitHub Actions build for smooth in-place APK updates
-        versionCode = 2050 + ciRunNumber
-        versionName = "20.5.0 • Made by @Dormammuh"
+        versionCode = 2100 + ciRunNumber
+        versionName = "21.0.0 • Made by @Dormammuh"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
