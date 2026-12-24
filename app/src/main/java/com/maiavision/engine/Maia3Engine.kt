@@ -6,20 +6,26 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
 import android.util.Log
+import com.maiavision.chess.BoardInsightsAnalyzer
 import com.maiavision.chess.ChessBoard
+import com.maiavision.chess.WdlProbs
 import com.maiavision.chess.Color
 import com.maiavision.chess.Move
 import com.maiavision.chess.MoveGenerator
 import com.maiavision.chess.Piece
 import com.maiavision.chess.PieceType
 import com.maiavision.chess.Square
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.nio.FloatBuffer
 import java.nio.IntBuffer
 import java.nio.LongBuffer
 import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.math.roundToInt
 
 /**
  * Offline Maia-3 Chessformer inference engine via ONNX Runtime Mobile.
@@ -68,7 +74,9 @@ data class MaiaDualResult(
     val maia1: EngineMoveRecommendation? = null,
     val maia2: EngineMoveRecommendation? = null,
     val maia1Top3: List<EngineMoveRecommendation> = emptyList(),
-    val maia2Top3: List<EngineMoveRecommendation> = emptyList()
+    val maia2Top3: List<EngineMoveRecommendation> = emptyList(),
+    val maiaWdl: WdlProbs? = null,
+    val maiaEvalWhiteCp: Int? = null
 )
 
 class Maia3Engine : AutoCloseable {
@@ -164,50 +172,100 @@ class Maia3Engine : AutoCloseable {
         modelFile: File,
         preferredThreads: Int = 4,
         forceReload: Boolean = false
-    ): Boolean = mutex.withLock {
-        if (!modelFile.exists()) return@withLock false
-        if (!forceReload && loadedModelPath == modelFile.absolutePath && session != null) return@withLock true
+    ): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            if (!modelFile.exists() || modelFile.length() < 1024L) {
+                lastError = "Model file missing or empty: ${modelFile.name}"
+                return@withLock false
+            }
+            if (!forceReload && loadedModelPath == modelFile.absolutePath && session != null) return@withLock true
 
-        closeInternal()
-        try {
-            val env = OrtEnvironment.getEnvironment()
+            closeInternal()
+            val isLargeModel = modelFile.length() > 100L * 1024L * 1024L
             val maxThreads = preferredThreads.coerceIn(2, 6)
             val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, maxThreads)
-            val opts = OrtSession.SessionOptions().apply {
-                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                setIntraOpNumThreads(threads)
-                setInterOpNumThreads(1)
-                setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
-            }
-            val newSession = env.createSession(modelFile.absolutePath, opts)
-            inspectModelMetadata(newSession)
 
-            ortEnv = env
-            session = newSession
-            loadedModelPath = modelFile.absolutePath
-            loadedFileName = modelFile.name
-            loadedFileSizeBytes = modelFile.length()
-            activeThreadCount = threads
-            totalInferences = 0
-            cumulativeInferenceMs = 0L
-            lastInferenceMs = 0L
-            lastTopMove = ""
-            lastTopProbPct = 0
-            lastEloUsed = 0
-            lastError = null
-            modelSummary = "tokens[1,64,$tokenChannels] • out=$policyOutputName"
-            Log.i(
-                TAG,
-                "Loaded Maia-3 ONNX: tokens=$tokenInputName(C=$tokenChannels), " +
-                    "selfElo=$selfEloInputName, oppoElo=$oppoEloInputName, " +
-                    "eloInt64=$eloIsInt64, policyOut=$policyOutputName"
-            )
-            true
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to load Maia-3 ONNX model", e)
-            closeInternal()
-            lastError = e.message ?: "Failed to initialize ONNX session"
-            false
+            fun createWith(optLevel: OrtSession.SessionOptions.OptLevel, nThreads: Int, memPattern: Boolean, tryXnnpack: Boolean = true): OrtSession {
+                val env = OrtEnvironment.getEnvironment()
+                val opts = OrtSession.SessionOptions().apply {
+                    setOptimizationLevel(optLevel)
+                    setIntraOpNumThreads(nThreads)
+                    setInterOpNumThreads(1)
+                    setMemoryPatternOptimization(memPattern)
+                    setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
+                    if (tryXnnpack) {
+                        // ARM64 NEON / FP16 XNNPACK acceleration (safe fallback to CPU if unsupported)
+                        runCatching {
+                            addXnnpack(mapOf("intra_op_num_threads" to "$nThreads"))
+                        }
+                    }
+                }
+                return env.createSession(modelFile.absolutePath, opts)
+            }
+
+            try {
+                val env = OrtEnvironment.getEnvironment()
+                var usedThreads = threads
+                val newSession = try {
+                    // For large 79M models (>100MB), BASIC_OPT avoids RAM spikes during graph optimization
+                    val firstOpt = if (isLargeModel) {
+                        OrtSession.SessionOptions.OptLevel.BASIC_OPT
+                    } else {
+                        OrtSession.SessionOptions.OptLevel.ALL_OPT
+                    }
+                    createWith(firstOpt, threads, memPattern = !isLargeModel)
+                } catch (firstErr: Throwable) {
+                    Log.w(TAG, "Primary ONNX load failed for ${modelFile.name}, retrying low-RAM mode", firstErr)
+                    usedThreads = 2
+                    createWith(OrtSession.SessionOptions.OptLevel.NO_OPT, 2, memPattern = false, tryXnnpack = false)
+                }
+                inspectModelMetadata(newSession)
+
+                ortEnv = env
+                session = newSession
+                loadedModelPath = modelFile.absolutePath
+                loadedFileName = modelFile.name
+                loadedFileSizeBytes = modelFile.length()
+                activeThreadCount = usedThreads
+                totalInferences = 0
+                cumulativeInferenceMs = 0L
+                lastInferenceMs = 0L
+                lastTopMove = ""
+                lastTopProbPct = 0
+                lastEloUsed = 0
+                lastError = null
+                modelSummary = "tokens[1,64,$tokenChannels] • out=$policyOutputName"
+                Log.i(
+                    TAG,
+                    "Loaded Maia-3 ONNX (${modelFile.name}): tokens=$tokenInputName(C=$tokenChannels), " +
+                        "selfElo=$selfEloInputName, oppoElo=$oppoEloInputName, " +
+                        "eloInt64=$eloIsInt64, policyOut=$policyOutputName, threads=$usedThreads"
+                )
+                // v20.2 Silent ONNX Pre-Warmup (eliminates cold-start lag on move #1)
+                runCatching {
+                    val startPos = ChessBoard.startingPosition()
+                    val warmTok = encodeTokens(startPos, listOf(startPos), tokenChannels, false)
+                    val warmShape = longArrayOf(1L, 64L, tokenChannels.toLong())
+                    OnnxTensor.createTensor(env, FloatBuffer.wrap(warmTok), warmShape).use { tokT ->
+                        val warmInputs = LinkedHashMap<String, OnnxTensor>(3)
+                        val warmCreated = ArrayList<OnnxTensor>(2)
+                        warmInputs[tokenInputName] = tokT
+                        selfEloInputName?.let { n -> createEloTensor(env, 2000, eloIsInt64).also { warmCreated.add(it); warmInputs[n] = it } }
+                        oppoEloInputName?.let { n -> createEloTensor(env, 2000, eloIsInt64).also { warmCreated.add(it); warmInputs[n] = it } }
+                        try {
+                            newSession.run(warmInputs).use { }
+                        } finally {
+                            warmCreated.forEach { runCatching { it.close() } }
+                        }
+                    }
+                }
+                true
+            } catch (e: Throwable) {
+                Log.e(TAG, "Failed to load Maia-3 ONNX model: ${modelFile.name}", e)
+                closeInternal()
+                lastError = "${modelFile.name}: ${e.message ?: e.javaClass.simpleName}"
+                false
+            }
         }
     }
 
@@ -237,6 +295,7 @@ class Maia3Engine : AutoCloseable {
         var top3Elo1: List<EngineMoveRecommendation> = emptyList()
         var top3Elo2: List<EngineMoveRecommendation> = emptyList()
         var rec2: EngineMoveRecommendation? = null
+        var valueLogits0: FloatArray? = null
 
         // Fast-path: Single batched ONNX forward pass [2, 64, C] for both ELO-1 & ELO-2 at once
         if (supportsDynamicBatch && (selfEloInputName != null || oppoEloInputName != null)) {
@@ -253,6 +312,7 @@ class Maia3Engine : AutoCloseable {
             if (batched != null) {
                 top3Elo1 = batched.first
                 top3Elo2 = batched.second
+                valueLogits0 = batched.third
                 rec2 = top3Elo2.firstOrNull()
             }
         }
@@ -261,7 +321,7 @@ class Maia3Engine : AutoCloseable {
         if (top3Elo1.isEmpty()) {
             val tokenShape = longArrayOf(1L, 64L, tokenChannels.toLong())
             OnnxTensor.createTensor(env, FloatBuffer.wrap(tokenData), tokenShape).use { tokenTensor ->
-                top3Elo1 = runSingleEloTopK(
+                val res1 = runSingleEloTopKWithValue(
                     env = env,
                     session = activeSession,
                     tokenTensor = tokenTensor,
@@ -272,6 +332,8 @@ class Maia3Engine : AutoCloseable {
                     source = EngineSource.MAIA_ELO_1,
                     k = 4
                 )
+                top3Elo1 = res1.first
+                valueLogits0 = res1.second
                 top3Elo2 = if (cElo2 == cElo1) {
                     top3Elo1.map { it.copy(source = EngineSource.MAIA_ELO_2, elo = cElo2) }
                 } else {
@@ -291,6 +353,7 @@ class Maia3Engine : AutoCloseable {
             }
         }
 
+        val wdlAndCp = valueLogits0?.let { decodeWhiteWdlAndCp(it, sideToMoveIsWhite = !mirrorForBlack) }
         val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
         val top1 = top3Elo1.firstOrNull()
         if (top1 != null) {
@@ -306,7 +369,9 @@ class Maia3Engine : AutoCloseable {
             maia1 = top1,
             maia2 = rec2,
             maia1Top3 = top3Elo1,
-            maia2Top3 = top3Elo2
+            maia2Top3 = top3Elo2,
+            maiaWdl = wdlAndCp?.first,
+            maiaEvalWhiteCp = wdlAndCp?.second
         )
     }
 
@@ -318,6 +383,56 @@ class Maia3Engine : AutoCloseable {
     ): Pair<EngineMoveRecommendation?, EngineMoveRecommendation?> {
         val r = analyzeDualEloWithTopMoves(board, history, elo1, elo2)
         return r.maia1 to r.maia2
+    }
+
+    private fun runSingleEloTopKWithValue(
+        env: OrtEnvironment,
+        session: OrtSession,
+        tokenTensor: OnnxTensor,
+        legalMoves: List<Move>,
+        mirrorForBlack: Boolean,
+        elo: Int,
+        oppoElo: Int = elo,
+        source: EngineSource,
+        k: Int
+    ): Pair<List<EngineMoveRecommendation>, FloatArray?> {
+        val inputs = LinkedHashMap<String, OnnxTensor>(3)
+        val createdTensors = ArrayList<OnnxTensor>(2)
+        inputs[tokenInputName] = tokenTensor
+
+        return try {
+            selfEloInputName?.let { name ->
+                val t = createEloTensor(env, elo, eloIsInt64)
+                createdTensors.add(t)
+                inputs[name] = t
+            }
+            oppoEloInputName?.let { name ->
+                val t = createEloTensor(env, oppoElo, eloIsInt64)
+                createdTensors.add(t)
+                inputs[name] = t
+            }
+
+            session.run(inputs).use { result ->
+                val rawOut = result.get(policyOutputName).orElse(result[0])
+                val logits = extractLogits1D(rawOut.value) ?: return emptyList<EngineMoveRecommendation>() to null
+                val moves = selectTopKLegalMoves(logits, legalMoves, mirrorForBlack, elo, source, k)
+                val vLogits = valueOutputName?.let { vn ->
+                    val rawV = result.get(vn).orElse(null)?.value
+                    when (rawV) {
+                        is FloatArray -> rawV
+                        is Array<*> -> rawV.firstOrNull() as? FloatArray
+                        else -> null
+                    }
+                }
+                moves to vLogits
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Maia-3 inference failed for ELO $elo", e)
+            lastError = e.message ?: "Inference error"
+            emptyList<EngineMoveRecommendation>() to null
+        } finally {
+            createdTensors.forEach { it.close() }
+        }
     }
 
     private fun runSingleEloTopK(
@@ -921,6 +1036,73 @@ class Maia3Engine : AutoCloseable {
         }
     }
 
+    private fun decodeWhiteWdlAndCp(v: FloatArray, sideToMoveIsWhite: Boolean): Pair<WdlProbs, Int>? {
+        if (v.size < 3) return null
+        val maxV = maxOf(v[0], v[1], v[2]).toDouble()
+        val eLoss = exp(v[0] - maxV)
+        val eDraw = exp(v[1] - maxV)
+        val eWin = exp(v[2] - maxV)
+        val sum = (eLoss + eDraw + eWin).coerceAtLeast(1e-9)
+        val stmWin = eWin / sum
+        val stmDraw = eDraw / sum
+        val stmLoss = eLoss / sum
+        val wProb = if (sideToMoveIsWhite) stmWin else stmLoss
+        val bProb = if (sideToMoveIsWhite) stmLoss else stmWin
+        val wPct = (wProb * 100.0).roundToInt().coerceIn(0, 100)
+        val dPct = (stmDraw * 100.0).roundToInt().coerceIn(0, 100 - wPct)
+        val bPct = (100 - wPct - dPct).coerceAtLeast(0)
+        val whiteExpected = (wProb + 0.5 * stmDraw).coerceIn(0.015, 0.985)
+        // Inverse of Lichess logistic curve (k = 0.00368208) for smooth White-perspective eval cp
+        val whiteCp = (-ln((1.0 - whiteExpected) / whiteExpected) / 0.00368208).roundToInt().coerceIn(-1000, 1000)
+        return WdlProbs(whitePct = wPct, drawPct = dPct, blackPct = bPct) to whiteCp
+    }
+
+    /**
+     * Maia Vision v20.2 — Maia-Only Human 3-Ply Continuation Line:
+     * Predicts Opponent's most likely human reply (at opponent's ELO) + our natural human follow-up,
+     * formatted in clean SAN (e.g. "e4 → c5 (48%) → Nf3") with zero Stockfish dependency.
+     */
+    suspend fun predictMaiaContinuationLine(
+        board: ChessBoard,
+        history: List<ChessBoard>,
+        topMove: Move,
+        selfElo: Int,
+        oppoElo: Int? = null
+    ): String? = mutex.withLock {
+        val activeSession = session ?: return@withLock null
+        val env = ortEnv ?: return@withLock null
+        val cSelf = selfElo.coerceIn(600, 2600)
+        val cOpp = (oppoElo ?: cSelf).coerceIn(600, 2600)
+
+        val san1 = BoardInsightsAnalyzer.moveToSan(board, topMove)
+        val board1 = try { board.applyMove(topMove) } catch (_: Exception) { return@withLock null }
+        val legal1 = MoveGenerator.generateLegalMoves(board1)
+        if (legal1.isEmpty()) return@withLock san1
+
+        val hist1 = (history + board1).takeLast(16)
+        val mirror1 = board1.sideToMove == Color.BLACK
+        val tok1 = encodeTokens(board1, hist1, tokenChannels, mirror1)
+        val reply = OnnxTensor.createTensor(env, FloatBuffer.wrap(tok1), longArrayOf(1L, 64L, tokenChannels.toLong())).use { t ->
+            runSingleEloTopK(env, activeSession, t, legal1, mirror1, elo = cOpp, oppoElo = cSelf, source = EngineSource.MAIA_ELO_1, k = 1).firstOrNull()
+        } ?: return@withLock san1
+
+        val san2 = BoardInsightsAnalyzer.moveToSan(board1, reply.move)
+        val replyPct = ((reply.probability ?: 0f) * 100f).roundToInt().coerceIn(1, 99)
+        val board2 = try { board1.applyMove(reply.move) } catch (_: Exception) { return@withLock "$san1 → $san2 ($replyPct%)" }
+        val legal2 = MoveGenerator.generateLegalMoves(board2)
+        if (legal2.isEmpty()) return@withLock "$san1 → $san2 ($replyPct%)"
+
+        val hist2 = (hist1 + board2).takeLast(16)
+        val mirror2 = board2.sideToMove == Color.BLACK
+        val tok2 = encodeTokens(board2, hist2, tokenChannels, mirror2)
+        val follow = OnnxTensor.createTensor(env, FloatBuffer.wrap(tok2), longArrayOf(1L, 64L, tokenChannels.toLong())).use { t ->
+            runSingleEloTopK(env, activeSession, t, legal2, mirror2, elo = cSelf, oppoElo = cOpp, source = EngineSource.MAIA_ELO_1, k = 1).firstOrNull()
+        } ?: return@withLock "$san1 → $san2 ($replyPct%)"
+
+        val san3 = BoardInsightsAnalyzer.moveToSan(board2, follow.move)
+        "$san1 → $san2 ($replyPct%) → $san3"
+    }
+
     private fun runBatchedDualEloTopK(
         env: OrtEnvironment,
         session: OrtSession,
@@ -930,7 +1112,7 @@ class Maia3Engine : AutoCloseable {
         elo1: Int,
         elo2: Int,
         oppoElo: Int = elo1
-    ): Pair<List<EngineMoveRecommendation>, List<EngineMoveRecommendation>>? {
+    ): Triple<List<EngineMoveRecommendation>, List<EngineMoveRecommendation>, FloatArray?>? {
         val batchTokens = FloatArray(tokenData.size * 2)
         System.arraycopy(tokenData, 0, batchTokens, 0, tokenData.size)
         System.arraycopy(tokenData, 0, batchTokens, tokenData.size, tokenData.size)
@@ -961,7 +1143,15 @@ class Maia3Engine : AutoCloseable {
                 val logits1 = batchArr[1] as? FloatArray ?: return null
                 val top1List = selectTopKLegalMoves(logits0, legalMoves, mirrorForBlack, elo1, EngineSource.MAIA_ELO_1, 4)
                 val top2List = selectTopKLegalMoves(logits1, legalMoves, mirrorForBlack, elo2, EngineSource.MAIA_ELO_2, 4)
-                top1List to top2List
+                val valLogits0 = valueOutputName?.let { vn ->
+                    val rawV = result.get(vn).orElse(null)?.value
+                    when (rawV) {
+                        is Array<*> -> rawV.firstOrNull() as? FloatArray
+                        is FloatArray -> rawV
+                        else -> null
+                    }
+                }
+                Triple(top1List, top2List, valLogits0)
             }
         } catch (e: Exception) {
             supportsDynamicBatch = false

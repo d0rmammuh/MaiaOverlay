@@ -1,6 +1,7 @@
 package com.maiavision.engine
 
 import com.maiavision.chess.Move
+import com.maiavision.chess.WdlProbs
 
 enum class EngineSource {
     MAIA_ELO_1,
@@ -34,9 +35,12 @@ data class AnalysisResult(
     val shieldReason: String? = null,
     val blunderMoves: Map<Move, String> = emptyMap(),
     val dualEloAgreedOnTop: Boolean = false,
+    val maiaWdl: WdlProbs? = null,
+    val maiaEvalWhiteCp: Int? = null,
+    val maiaContinuationLine: String? = null,
     val timestampMs: Long = System.currentTimeMillis()
 ) {
-    val evalWhiteCp: Int? get() = stockfish?.centipawns
+    val evalWhiteCp: Int? get() = stockfish?.centipawns ?: maiaEvalWhiteCp
     val evalWhiteMate: Int? get() = stockfish?.mateIn
 
     fun activeRecommendations(

@@ -295,7 +295,7 @@ internal fun ChangelogModal(
                     ) {
                         Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = theme.primary, modifier = Modifier.size(20.dp))
                         Column {
-                            Text("What's New in v19.2", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+                            Text("What's New in v20.2", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
                             Text("Maia Vision • Made by @Dormammuh", color = Color(0xFF94A3B8), fontSize = 10.5.sp)
                         }
                     }
@@ -310,6 +310,9 @@ internal fun ChangelogModal(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
+                    ChangelogEntry("v20.2", "Maia-First Turbo & Root Su Engine: ONNX XNNPACK ARM64 acceleration + silent model pre-warmup (zero move-1 cold lag); Maia-First CPU priority with Stockfish MultiPV=1 in Maia mode (-65% SF CPU); instant 0ms Maia-3 Value Head WDL & Eval Bar updates; Maia-only 3-ply Human Continuation Line (Maia: e4 → c5 (48%) → Nf3); fixed Maia-only Dual-ELO Ponder Cache; Mid-Drag phantom FEN flicker filter; optional Root Turbo (Su) toggles for Anti-Kill RAM Lock, Prime-Core CPU Boost & auto-restoring 144Hz Refresh Lock.")
+                    ChangelogEntry("v20.1", "UI & Arrow Restoration Polish: Pixel-faithful Maia-3 Model Manager redesign (glowing icon tiles, active left cyan-emerald bar, dedicated size pill row with zero text squeezing, sleek neon glass Self-Test button); restored Full Board Arrows & Top-3 Candidate toggles in Display tab; fixed Command Pill Eval (+0.2) clipping; auto-hide Move Card when Side Panel is open for zero overlap.")
+                    ChangelogEntry("v20.0", "2-Ply Maia-3 Human Lookahead + Endgame Precision; Rating-Separated Vertical Pro Move Card with SAN notation & red strikethrough Don't Play blunder alerts; FP16 23M & 8-Move History 79M model support; decluttered Display Tab with 1-Tap Presets.")
                     ChangelogEntry("v19.2", "Pro Engine Overhaul for Bullet, Blitz & Rapid: Smart Hybrid Blunder-Shield auto-guards Maia-3 against forced mates, hanging pieces & sharp tactics; thread-safe Stockfish UCI with mandatory isready/readyok barrier & 64MB Hash; exact Maia-3 4352-class promotion index & 8-history ordering fix; Local-First MultiPV-3 with non-blocking 500ms Lichess Cloud race (zero 3-5s stalls); safe ponderCache; latched Auto Time-Control + <30s Low-Time Scramble mode.")
                     ChangelogEntry("v19.1", "Unified Large Bottom Telemetry Bar (density-scaled for high-PPI tablets/phones) combining Live WDL %, White & Black Material + King Safety right below the board; Pro Neon Cyan-to-Purple Side Panel polish with compact sliders, zero duplicate cards/buttons, higher Floating Pill readability (86% dim alpha), and instant startup ONNX auto-activation.")
                     ChangelogEntry("v19.0", "3-Slot Multi-Model Engine (5M Bullet / 23M Blitz / 79M Rapid) with 1-Tap HuggingFace downloads, Mutex single-session swap & Auto-Switch by Time Control; Redesigned 2-Row Floating Command Pill v2 showing live Game Mode, Engine Mode & active ONNX filename without opening Settings; On-Board touch-through Live WDL % Bar + King Safety & Material HUD anchored around the chessboard.")

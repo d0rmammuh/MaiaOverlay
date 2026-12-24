@@ -53,6 +53,10 @@ class EngineCoordinator(
     var activeModelSlot: MaiaModelSlot? = null
         private set
 
+    @Volatile
+    var lastSlotSwitchError: String? = null
+        private set
+
     val isMaiaLoaded: Boolean get() = maiaEngine.isLoaded
     val isLocalStockfishRunning: Boolean get() = localStockfish.isRunning
 
@@ -95,6 +99,7 @@ class EngineCoordinator(
         activeJob?.cancel()
         ponderJob?.cancel()
         ponderCache.evictAll()
+        lastSlotSwitchError = null
         for ((slot, file) in candidates) {
             val ok = maiaEngine.loadModel(
                 modelFile = file,
@@ -103,7 +108,9 @@ class EngineCoordinator(
             )
             if (ok) {
                 activeModelSlot = slot
-                return@withLock slot to true
+                return@withLock slot to (slot == target)
+            } else if (slot == target) {
+                lastSlotSwitchError = maiaEngine.getDiagnostics().lastError ?: "Failed to load ${file.name}"
             }
         }
         activeModelSlot = null
@@ -163,7 +170,7 @@ class EngineCoordinator(
                 isAnalyzing = false,
                 timestampMs = System.currentTimeMillis()
             )
-            schedulePonderPreAnalysis(board, history, prefs, cached)
+            schedulePonderPreAnalysis(board, history, prefs, cached, opponentRating)
             return
         }
 
@@ -187,26 +194,62 @@ class EngineCoordinator(
         }
 
         activeJob = scope.launch(Dispatchers.Default) {
-            val maiaDeferred = async(Dispatchers.Default) {
-                if (cached != null && cached.maiaTopMoves.isNotEmpty()) {
-                    MaiaDualResult(
-                        maia1 = cached.maia1,
-                        maia2 = cached.maia2,
-                        maia1Top3 = cached.maiaTopMoves
-                    )
-                } else if ((prefs.showMaia1 || prefs.showMaia2) && maiaEngine.isLoaded) {
-                    maiaEngine.analyzeDualEloWithTopMoves(
-                        board = board,
-                        history = history,
-                        elo1 = prefs.maiaElo1,
-                        elo2 = prefs.maiaElo2,
-                        oppoElo = opponentRating
-                    )
-                } else {
-                    MaiaDualResult()
-                }
+            val maiaActive = (prefs.showMaia1 || prefs.showMaia2) && maiaEngine.isLoaded
+
+            // Stage 1 (Maia-First CPU Priority v20.2):
+            // Give Maia-3 100% CPU cores FIRST (zero Stockfish contention!) so arrows + Value Head WDL/Eval emit in ~15-40ms!
+            val hasCachedMaia = cached != null && cached.maiaTopMoves.isNotEmpty()
+            val maiaRes = if (hasCachedMaia) {
+                MaiaDualResult(
+                    maia1 = cached!!.maia1,
+                    maia2 = cached.maia2,
+                    maia1Top3 = cached.maiaTopMoves,
+                    maiaWdl = cached.maiaWdl,
+                    maiaEvalWhiteCp = cached.maiaEvalWhiteCp
+                )
+            } else if (maiaActive) {
+                maiaEngine.analyzeDualEloWithTopMoves(
+                    board = board,
+                    history = history,
+                    elo1 = prefs.maiaElo1,
+                    elo2 = prefs.maiaElo2,
+                    oppoElo = opponentRating
+                )
+            } else {
+                MaiaDualResult()
+            }
+            if (!isActive) return@launch
+
+            val (mergedTop, dualAgreed) = if (hasCachedMaia) {
+                cached!!.maiaTopMoves to cached.dualEloAgreedOnTop
+            } else {
+                mergeDualEloTop3(
+                    elo1Moves = maiaRes.maia1Top3,
+                    elo2Moves = maiaRes.maia2Top3,
+                    elo1 = prefs.maiaElo1,
+                    elo2 = prefs.maiaElo2
+                )
+            }
+            var refinedTop = mergedTop
+            var refinedMaia1 = refinedTop.firstOrNull() ?: maiaRes.maia1
+            val maiaWdl = maiaRes.maiaWdl
+            val maiaEvalCp = maiaRes.maiaEvalWhiteCp
+
+            if (!hasCachedMaia) {
+                _analysisResult.value = _analysisResult.value.copy(
+                    fen = fen,
+                    maia1 = refinedMaia1,
+                    maia2 = maiaRes.maia2,
+                    maiaTopMoves = refinedTop,
+                    dualEloAgreedOnTop = dualAgreed,
+                    maiaWdl = maiaWdl,
+                    maiaEvalWhiteCp = maiaEvalCp,
+                    isAnalyzing = needStockfish || prefs.maiaHumanLookahead,
+                    timestampMs = System.currentTimeMillis()
+                )
             }
 
+            // Now that Maia Stage 1 is already on-screen, launch lightweight optional 4th-line Stockfish in background!
             val sfDeferred = async(Dispatchers.IO) {
                 runStockfishForPosition(
                     board = board,
@@ -214,34 +257,12 @@ class EngineCoordinator(
                     prefs = prefs,
                     bulletFast = bulletFast,
                     allowCloudRace = !bulletFast,
-                    legalSet = legalSet
+                    legalSet = legalSet,
+                    multiPvOverride = if (maiaActive) 1 else 3
                 )
             }
 
-            // Stage 1: Emit Maia-3 Dual-ELO clean separated Top-3 human moves (~15-35ms)
-            val maiaRes = maiaDeferred.await()
-            if (!isActive) return@launch
-            val (mergedTop, dualAgreed) = mergeDualEloTop3(
-                elo1Moves = maiaRes.maia1Top3,
-                elo2Moves = maiaRes.maia2Top3,
-                elo1 = prefs.maiaElo1,
-                elo2 = prefs.maiaElo2
-            )
-            var refinedTop = mergedTop
-            var refinedMaia1 = refinedTop.firstOrNull() ?: maiaRes.maia1
-            if (cached == null || cached.maiaTopMoves.isEmpty()) {
-                _analysisResult.value = _analysisResult.value.copy(
-                    fen = fen,
-                    maia1 = refinedMaia1,
-                    maia2 = maiaRes.maia2,
-                    maiaTopMoves = refinedTop,
-                    dualEloAgreedOnTop = dualAgreed,
-                    isAnalyzing = needStockfish || prefs.maiaHumanLookahead,
-                    timestampMs = System.currentTimeMillis()
-                )
-            }
-
-            // Stage 1.5 (Maia-3 v20.0): 2-Ply Opponent-Reply Batched Human Lookahead + Endgame Precision
+            // Stage 1.5 (Maia-3 v20.2): 2-Ply Opponent-Reply Batched Human Lookahead + Endgame Precision
             if (prefs.maiaHumanLookahead && maiaEngine.isLoaded && refinedTop.size >= 2) {
                 val lookaheadRes = maiaEngine.refineWithHumanLookahead(
                     board = board,
@@ -258,18 +279,36 @@ class EngineCoordinator(
                         if (orig != null) rec.copy(tagText = orig.tagText, elo = orig.elo, source = orig.source) else rec
                     }
                     refinedMaia1 = refinedTop.first()
-                    _analysisResult.value = _analysisResult.value.copy(
-                        fen = fen,
-                        maia1 = refinedMaia1,
-                        maiaTopMoves = refinedTop,
-                        dualEloAgreedOnTop = dualAgreed,
-                        isAnalyzing = needStockfish,
-                        timestampMs = System.currentTimeMillis()
-                    )
                 }
             }
 
-            // Stage 2: Emit Local-First MultiPV-3 Stockfish + Soft Maia-First Blunder-Shield
+            // Stage 1.75 (Maia-Only Human Continuation Line: e4 → c5 (48%) → Nf3)
+            val maiaContLine = if (maiaActive && refinedMaia1 != null) {
+                maiaEngine.predictMaiaContinuationLine(
+                    board = board,
+                    history = history,
+                    topMove = refinedMaia1.move,
+                    selfElo = prefs.maiaElo1,
+                    oppoElo = opponentRating
+                )
+            } else {
+                null
+            }
+            if (isActive && maiaActive) {
+                _analysisResult.value = _analysisResult.value.copy(
+                    fen = fen,
+                    maia1 = refinedMaia1,
+                    maiaTopMoves = refinedTop,
+                    dualEloAgreedOnTop = dualAgreed,
+                    maiaWdl = maiaWdl,
+                    maiaEvalWhiteCp = maiaEvalCp,
+                    maiaContinuationLine = maiaContLine,
+                    isAnalyzing = needStockfish,
+                    timestampMs = System.currentTimeMillis()
+                )
+            }
+
+            // Stage 2: Emit optional 4th-line Stockfish + Soft Maia-First Blunder-Shield
             val sfBundle = sfDeferred.await()
             if (!isActive) return@launch
 
@@ -279,6 +318,9 @@ class EngineCoordinator(
                 maia2 = maiaRes.maia2,
                 maiaTopMoves = refinedTop,
                 dualEloAgreedOnTop = dualAgreed,
+                maiaWdl = maiaWdl,
+                maiaEvalWhiteCp = maiaEvalCp,
+                maiaContinuationLine = maiaContLine,
                 stockfish = sfBundle.primary,
                 altStockfishMoves = sfBundle.alts,
                 threatMove = sfBundle.threat,
@@ -295,8 +337,8 @@ class EngineCoordinator(
             ponderCache.put(key, finalRes)
             _analysisResult.value = finalRes
 
-            // Stage 3: Pre-analyze top 3 likely next moves in background while opponent thinks
-            schedulePonderPreAnalysis(board, history, prefs, finalRes)
+            // Stage 3: Maia-Only Merged Dual-ELO Ponder Cache (zero background Stockfish CPU/battery burn!)
+            schedulePonderPreAnalysis(board, history, prefs, finalRes, opponentRating)
         }
     }
 
@@ -471,7 +513,8 @@ class EngineCoordinator(
         prefs: OverlayPreferences,
         bulletFast: Boolean,
         allowCloudRace: Boolean,
-        legalSet: Set<Move>
+        legalSet: Set<Move>,
+        multiPvOverride: Int = 3
     ): SfBundle {
         if (!prefs.showStockfish && !prefs.showEvalBar && !prefs.showThreatArrow) {
             return SfBundle()
@@ -501,7 +544,7 @@ class EngineCoordinator(
                 depth = prefs.stockfishDepth,
                 moveTimeMs = sfMoveTime,
                 useMoveTime = prefs.useStockfishMoveTime,
-                multiPv = 3,
+                multiPv = multiPvOverride.coerceIn(1, 3),
                 legalMoves = legalSet
             )
 
@@ -559,18 +602,17 @@ class EngineCoordinator(
         board: ChessBoard,
         history: List<ChessBoard>,
         prefs: OverlayPreferences,
-        currentResult: AnalysisResult
+        currentResult: AnalysisResult,
+        opponentRating: Int? = null
     ) {
-        if (!maiaEngine.isLoaded && !localStockfish.isRunning) return
+        if (!maiaEngine.isLoaded || (!prefs.showMaia1 && !prefs.showMaia2)) return
 
         val candidateMoves = LinkedHashSet<Move>(4)
         currentResult.maiaTopMoves.take(3).forEach { candidateMoves.add(it.move) }
         currentResult.stockfish?.move?.let { candidateMoves.add(it) }
-        currentResult.altStockfishMoves.take(2).forEach { candidateMoves.add(it.move) }
         val toPrecompute = candidateMoves.take(3)
         if (toPrecompute.isEmpty()) return
 
-        val bulletFast = isBulletFastPath(prefs)
         ponderJob?.cancel()
         ponderJob = scope.launch(Dispatchers.Default) {
             for (mv in toPrecompute) {
@@ -583,59 +625,37 @@ class EngineCoordinator(
                 val nextFen = nextBoard.toFen()
                 val nextKey = buildCacheKey(nextFen, prefs)
                 val existing = ponderCache.get(nextKey)
-                if (existing != null && existing.stockfish != null) continue
+                if (existing != null && existing.maiaTopMoves.isNotEmpty()) continue
 
-                val nextLegal = MoveGenerator.generateLegalMoves(nextBoard).toSet()
+                val nextLegal = MoveGenerator.generateLegalMoves(nextBoard)
                 if (nextLegal.isEmpty()) continue
                 val nextHistory = (history + nextBoard).takeLast(16)
-                val maiaRes = if ((prefs.showMaia1 || prefs.showMaia2) && maiaEngine.isLoaded) {
-                    maiaEngine.analyzeDualEloWithTopMoves(
-                        board = nextBoard,
-                        history = nextHistory,
-                        elo1 = prefs.maiaElo1,
-                        elo2 = prefs.maiaElo2
-                    )
-                } else {
-                    MaiaDualResult()
-                }
+                val maiaRes = maiaEngine.analyzeDualEloWithTopMoves(
+                    board = nextBoard,
+                    history = nextHistory,
+                    elo1 = prefs.maiaElo1,
+                    elo2 = prefs.maiaElo2,
+                    oppoElo = opponentRating
+                )
                 if (!isActive) return@launch
-
+                val (mergedTop, dualAgreed) = mergeDualEloTop3(
+                    elo1Moves = maiaRes.maia1Top3,
+                    elo2Moves = maiaRes.maia2Top3,
+                    elo1 = prefs.maiaElo1,
+                    elo2 = prefs.maiaElo2
+                )
                 val maiaOnlyRes = AnalysisResult(
                     fen = nextFen,
-                    maia1 = maiaRes.maia1,
+                    maia1 = mergedTop.firstOrNull() ?: maiaRes.maia1,
                     maia2 = maiaRes.maia2,
-                    maiaTopMoves = maiaRes.maia1Top3,
+                    maiaTopMoves = mergedTop,
+                    dualEloAgreedOnTop = dualAgreed,
+                    maiaWdl = maiaRes.maiaWdl,
+                    maiaEvalWhiteCp = maiaRes.maiaEvalWhiteCp,
                     isAnalyzing = true,
                     timestampMs = System.currentTimeMillis()
                 )
                 ponderCache.put(nextKey, maiaOnlyRes)
-
-                if (localStockfish.isRunning && (prefs.showStockfish || prefs.showEvalBar || prefs.showThreatArrow)) {
-                    val sfBundle = runStockfishForPosition(
-                        board = nextBoard,
-                        fen = nextFen,
-                        prefs = prefs,
-                        bulletFast = bulletFast,
-                        allowCloudRace = false,
-                        legalSet = nextLegal
-                    )
-                    if (!isActive) return@launch
-                    val fullRaw = maiaOnlyRes.copy(
-                        stockfish = sfBundle.primary,
-                        altStockfishMoves = sfBundle.alts,
-                        threatMove = sfBundle.threat,
-                        pvLine = sfBundle.pvLine,
-                        usedCloud = false,
-                        isAnalyzing = false,
-                        timestampMs = System.currentTimeMillis()
-                    )
-                    val fullRes = if (prefs.blunderShieldEnabled) {
-                        applyHybridBlunderShield(nextBoard, fullRaw)
-                    } else {
-                        fullRaw
-                    }
-                    ponderCache.put(nextKey, fullRes)
-                }
             }
         }
     }

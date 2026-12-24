@@ -14,17 +14,22 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Balance
 import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
@@ -34,7 +39,10 @@ import androidx.compose.material.icons.rounded.DragIndicator
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Tune
@@ -222,7 +230,7 @@ internal fun MaiaCommandPillV2(
             ) {
                 Column(
                     modifier = Modifier
-                        .width(342.dp)
+                        .width(356.dp)
                         .background(
                             Brush.horizontalGradient(
                                 listOf(
@@ -232,14 +240,14 @@ internal fun MaiaCommandPillV2(
                                 )
                             )
                         )
-                        .padding(horizontal = 11.dp, vertical = 9.dp),
+                        .padding(horizontal = 10.dp, vertical = 9.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     // ROW 1: [● Live] | [Knight + Maia 2400 / ⚡ Engine Active] | [Chip + 23M / Model] | [Bars + 0.0 / Eval]
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(9.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         // 1. Live / Game Mode Pill
                         Box(
@@ -247,23 +255,25 @@ internal fun MaiaCommandPillV2(
                                 .clip(RoundedCornerShape(99.dp))
                                 .background(Color(0x88101C36))
                                 .border(0.8.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(99.dp))
-                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                                .padding(horizontal = 7.dp, vertical = 5.dp)
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(8.dp)
+                                        .size(7.dp)
                                         .clip(CircleShape)
                                         .background(liveDotColor)
                                 )
                                 Text(
                                     text = gameModeLabel,
                                     color = Color(0xFFF1F5F9),
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
@@ -347,31 +357,34 @@ internal fun MaiaCommandPillV2(
 
                         PillVerticalDivider(heightDp = 24)
 
-                        // 4. Bar Chart Icon + Live Eval
+                        // 4. Bar Chart Icon + Live Eval (never clips +0.2 / -1.5 / M3)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.widthIn(min = 56.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.BarChart,
                                 contentDescription = "Eval",
                                 tint = Color(0xFF60A5FA),
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(17.dp)
                             )
                             Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                 Text(
                                     text = evalScore,
                                     color = Color.White,
-                                    fontSize = 12.5.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                                 Text(
                                     text = "Eval",
                                     color = Color(0xFF8FA3C7),
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.Medium,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
@@ -633,82 +646,147 @@ internal fun MultiModelHubCard(
     onDeleteSlot: (MaiaModelSlot) -> Unit,
     onRunSelfTest: () -> Unit
 ) {
-    NeonGlassCard(theme = theme, accentBorder = theme.primary.copy(alpha = 0.55f)) {
-        // Header (23997.png inspired: Maia-3 Model Manager + 3 slots badge)
+    NeonGlassCard(theme = theme, accentBorder = Color(0xFF1E3A5F)) {
+        // 1) Header: Glowing CPU Squircle | Maia-3 Model Manager + Active: file + [4T] | [3/3 slots]
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f)
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF0E1D36))
+                    .border(1.dp, Color(0xFF22D3EE).copy(alpha = 0.45f), RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(theme.primary.copy(alpha = 0.16f))
-                        .border(1.dp, theme.primary.copy(alpha = 0.42f), RoundedCornerShape(9.dp)),
-                    contentAlignment = Alignment.Center
+                Icon(
+                    imageVector = Icons.Rounded.Memory,
+                    contentDescription = null,
+                    tint = Color(0xFF22D3EE),
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+
+            PillVerticalDivider(heightDp = 26)
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "Maia-3 Model Manager",
+                    color = Color.White,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    Icon(Icons.Rounded.Memory, contentDescription = null, tint = theme.primary, modifier = Modifier.size(16.dp))
-                }
-                Column {
-                    Text("Maia-3 Model Manager", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
-                    val activeText = when {
-                        isSwitchingModel -> "Loading Maia-3 ONNX..."
-                        diagnostics.isLoaded -> "ON: ${diagnostics.fileName} • ${diagnostics.threadCount}T • ${diagnostics.avgInferenceMs}ms"
-                        else -> "No ONNX active • Tap Use or Get"
-                    }
-                    val statusColor = when {
+                    val dotColor = when {
                         isSwitchingModel -> Color(0xFFFBBF24)
-                        diagnostics.isLoaded -> Color(0xFF34D399)
-                        else -> Color(0xFFFCA5A5)
+                        diagnostics.isLoaded -> Color(0xFF10F58A)
+                        else -> Color(0xFFF87171)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(dotColor)
+                    )
+                    val activeLabel = when {
+                        isSwitchingModel -> "Loading ONNX..."
+                        diagnostics.isLoaded -> "Active: ${diagnostics.fileName}"
+                        else -> "No ONNX active"
                     }
                     Text(
-                        text = activeText,
-                        color = statusColor,
-                        fontSize = 9.5.sp,
-                        fontFamily = FontFamily.Monospace,
+                        text = activeLabel,
+                        color = Color(0xFF94A3B8),
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
+                    if (diagnostics.isLoaded && !isSwitchingModel) {
+                        Surface(
+                            shape = RoundedCornerShape(99.dp),
+                            color = Color(0x2210B981),
+                            border = BorderStroke(0.8.dp, Color(0xFF10B981).copy(alpha = 0.7f))
+                        ) {
+                            Text(
+                                text = "${diagnostics.threadCount}T",
+                                color = Color(0xFF34D399),
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
                 }
             }
+
             val installedCount = slotStatuses.count { it.isInstalled }
             Surface(
                 shape = RoundedCornerShape(99.dp),
-                color = Color(0xFF141E38),
-                border = BorderStroke(0.9.dp, Color.White.copy(alpha = 0.16f))
+                color = Color(0xFF111C33),
+                border = BorderStroke(0.9.dp, Color(0xFF334155))
             ) {
                 Text(
                     text = "$installedCount/3 slots",
-                    color = Color(0xFFCBD5E1),
-                    fontSize = 9.5.sp,
+                    color = Color(0xFFE2E8F0),
+                    fontSize = 9.sp,
                     fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                 )
             }
         }
 
-        // Auto-Switch by Time Control Row (with NeonSpringSwitch)
+        // 2) Auto-Switch by Time Control Row (Clock | Title & Sub | Divider | Emerald Switch)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(11.dp))
-                .background(Color.White.copy(alpha = 0.04f))
-                .border(0.8.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(11.dp))
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color(0xFF0E172A))
+                .border(0.9.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(12.dp))
                 .clickable { onToggleAutoSwitch() }
-                .padding(horizontal = 10.dp, vertical = 7.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            Icon(
+                imageVector = Icons.Rounded.Schedule,
+                contentDescription = null,
+                tint = Color(0xFF94A3B8),
+                modifier = Modifier.size(17.dp)
+            )
+            PillVerticalDivider(heightDp = 24)
             Column(modifier = Modifier.weight(1f)) {
-                Text("Auto-Switch by Time Control", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                Text("Bullet • 5M / Blitz • 23M / Rapid • 79M", color = Color(0xFF94A3B8), fontSize = 9.5.sp)
+                Text(
+                    text = "Auto-Switch by Time Control",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "Bullet • 5M / Blitz • 23M / Rapid • 79M",
+                    color = Color(0xFF94A3B8),
+                    fontSize = 8.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
+            PillVerticalDivider(heightDp = 24)
             NeonSpringSwitch(
                 checked = autoSwitchByTc,
                 theme = theme,
@@ -716,179 +794,258 @@ internal fun MultiModelHubCard(
             )
         }
 
-        // 3 Interactive Slot Cards
+        // 3) 3 Interactive Slot Cards (Zero-squeeze stacked layout matching reference mockup)
         slotStatuses.forEach { st ->
             val slot = st.slot
             val isActive = activeSlot == slot && diagnostics.isLoaded
             val isDownloading = downloadingSlot == slot
             val borderCol = when {
-                isActive -> Color(0xFF10B981)
+                isActive -> Color(0xFF14B8A6)
                 isDownloading -> Color(0xFFFBBF24)
-                st.isInstalled -> Color.White.copy(alpha = 0.16f)
+                st.isInstalled -> Color.White.copy(alpha = 0.14f)
                 else -> Color.White.copy(alpha = 0.08f)
+            }
+            val (tileIcon, tileTint, tileBg) = when (slot) {
+                MaiaModelSlot.FAST -> Triple(Icons.Rounded.Bolt, Color(0xFFFBBF24), Color(0x26F59E0B))
+                MaiaModelSlot.BALANCED -> Triple(Icons.Rounded.Balance, Color(0xFF22D3EE), Color(0x2406B6D4))
+                MaiaModelSlot.PRO -> Triple(Icons.Rounded.Psychology, Color(0xFFF472B6), Color(0x24EC4899))
             }
 
             Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = if (isActive) Color(0x1E10B981) else Color.White.copy(alpha = 0.035f),
-                border = BorderStroke(if (isActive) 1.2.dp else 0.8.dp, borderCol),
+                shape = RoundedCornerShape(13.dp),
+                color = if (isActive) Color(0xFF0A2429) else Color(0xFF0E172A),
+                border = BorderStroke(if (isActive) 1.3.dp else 0.9.dp, borderCol),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(13.dp))
                     .clickable(enabled = st.isInstalled && !isActive && !isSwitchingModel) {
                         onActivateSlot(slot)
                     }
             ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Text(
-                                    text = "${slot.badgeEmoji} ${slot.title}",
-                                    color = Color.White,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.ExtraBold
+                    // Glowing cyan-to-emerald left accent bar on Active slot
+                    if (isActive) {
+                        Box(
+                            modifier = Modifier
+                                .width(3.5.dp)
+                                .fillMaxHeight()
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(Color(0xFF2DD4BF), Color(0xFF10B981))
+                                    )
                                 )
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 9.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            // Left Icon Squircle Tile
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(tileBg)
+                                    .border(0.8.dp, tileTint.copy(alpha = 0.35f), RoundedCornerShape(10.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = tileIcon,
+                                    contentDescription = null,
+                                    tint = tileTint,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+
+                            // Center Stacked Metadata (Title+ACTIVE / Size Pill / Monospace Filename)
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Text(
+                                        text = slot.title,
+                                        color = Color.White,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (isActive) {
+                                        Surface(
+                                            shape = RoundedCornerShape(99.dp),
+                                            color = Color(0x2B10B981),
+                                            border = BorderStroke(0.8.dp, Color(0xFF14B8A6))
+                                        ) {
+                                            Text(
+                                                text = "ACTIVE",
+                                                color = Color(0xFF34D399),
+                                                fontSize = 7.5.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // Dedicated Size Pill Row (never wraps vertically!)
                                 Surface(
                                     shape = RoundedCornerShape(6.dp),
-                                    color = Color.White.copy(alpha = 0.08f)
+                                    color = Color.White.copy(alpha = 0.07f),
+                                    border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.10f))
                                 ) {
                                     Text(
                                         text = "${slot.recommendedTc} • ${st.sizeLabel}",
-                                        color = Color(0xFF94A3B8),
-                                        fontSize = 9.sp,
-                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                        color = Color(0xFFCBD5E1),
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
                                     )
                                 }
-                            }
-                            Text(
-                                text = st.fileName,
-                                color = Color(0xFF64748B),
-                                fontSize = 9.sp,
-                                fontFamily = FontFamily.Monospace,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
 
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            when {
-                                isDownloading -> {
-                                    IconButton(onClick = onCancelDownload, modifier = Modifier.size(28.dp)) {
-                                        Icon(Icons.Rounded.Close, contentDescription = "Cancel", tint = Color(0xFFF87171), modifier = Modifier.size(16.dp))
+                                Text(
+                                    text = st.fileName,
+                                    color = Color(0xFF7E8CA6),
+                                    fontSize = 8.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            // Right Action Cluster: [▶ Use / ↓ Get] | [📁] [🗑]
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                when {
+                                    isDownloading -> {
+                                        IconButton(onClick = onCancelDownload, modifier = Modifier.size(26.dp)) {
+                                            Icon(Icons.Rounded.Close, contentDescription = "Cancel", tint = Color(0xFFF87171), modifier = Modifier.size(15.dp))
+                                        }
                                     }
-                                }
-                                isActive -> {
-                                    Surface(
-                                        shape = RoundedCornerShape(99.dp),
-                                        color = Color(0x2E10B981),
-                                        border = BorderStroke(0.8.dp, Color(0xFF10B981))
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    isActive -> {
+                                        // ACTIVE badge is already displayed cleanly beside title
+                                    }
+                                    st.isInstalled -> {
+                                        Surface(
+                                            shape = RoundedCornerShape(99.dp),
+                                            color = Color(0xFF131D36),
+                                            border = BorderStroke(0.9.dp, Color.White.copy(alpha = 0.22f)),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(99.dp))
+                                                .clickable(enabled = !isSwitchingModel) { onActivateSlot(slot) }
                                         ) {
-                                            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = Color(0xFF34D399), modifier = Modifier.size(12.dp))
-                                            Text("ON", color = Color(0xFF6EE7B7), fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold)
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(12.dp))
+                                                Text(
+                                                    text = "Use",
+                                                    color = Color.White,
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
+                                        }
+                                    }
+                                    else -> {
+                                        Surface(
+                                            shape = RoundedCornerShape(99.dp),
+                                            color = theme.primary.copy(alpha = 0.22f),
+                                            border = BorderStroke(0.9.dp, theme.primary.copy(alpha = 0.65f)),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(99.dp))
+                                                .clickable(enabled = downloadingSlot == null) { onDownloadSlot(slot) }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.Download, contentDescription = null, tint = Color.White, modifier = Modifier.size(12.dp))
+                                                Text(
+                                                    text = "Get",
+                                                    color = Color.White,
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
                                         }
                                     }
                                 }
-                                st.isInstalled -> {
-                                    Surface(
-                                        shape = RoundedCornerShape(99.dp),
-                                        color = theme.primary.copy(alpha = 0.22f),
-                                        border = BorderStroke(0.8.dp, theme.primary.copy(alpha = 0.6f)),
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(99.dp))
-                                            .clickable(enabled = !isSwitchingModel) { onActivateSlot(slot) }
-                                    ) {
-                                        Text(
-                                            text = "Use",
-                                            color = Color.White,
-                                            fontSize = 9.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                        )
-                                    }
-                                }
-                                else -> {
-                                    Surface(
-                                        shape = RoundedCornerShape(99.dp),
-                                        color = theme.primary.copy(alpha = 0.22f),
-                                        border = BorderStroke(0.8.dp, theme.primary.copy(alpha = 0.6f)),
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(99.dp))
-                                            .clickable(enabled = downloadingSlot == null) { onDownloadSlot(slot) }
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                        ) {
-                                            Icon(Icons.Rounded.Download, contentDescription = null, tint = Color.White, modifier = Modifier.size(12.dp))
-                                            Text("Get", color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                    }
-                                }
-                            }
 
-                            if (!isDownloading) {
-                                IconButton(
-                                    onClick = { onImportSlot(slot) },
-                                    modifier = Modifier.size(26.dp)
-                                ) {
-                                    Icon(Icons.Rounded.FolderOpen, contentDescription = "Import", tint = Color(0xFF94A3B8), modifier = Modifier.size(15.dp))
-                                }
-                                if (st.isInstalled) {
+                                if (!isDownloading) {
+                                    PillVerticalDivider(heightDp = 20)
                                     IconButton(
-                                        onClick = { onDeleteSlot(slot) },
-                                        modifier = Modifier.size(26.dp)
+                                        onClick = { onImportSlot(slot) },
+                                        modifier = Modifier.size(24.dp)
                                     ) {
-                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = Color(0xFFF87171), modifier = Modifier.size(15.dp))
+                                        Icon(Icons.Rounded.FolderOpen, contentDescription = "Import", tint = Color(0xFF94A3B8), modifier = Modifier.size(15.dp))
+                                    }
+                                    if (st.isInstalled) {
+                                        IconButton(
+                                            onClick = { onDeleteSlot(slot) },
+                                            modifier = Modifier.size(24.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = Color(0xFFF87171), modifier = Modifier.size(15.dp))
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    if (isDownloading) {
-                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            LinearProgressIndicator(
-                                progress = { (downloadProgressPct / 100f).coerceIn(0f, 1f) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(5.dp)
-                                    .clip(RoundedCornerShape(99.dp)),
-                                color = Color(0xFFFBBF24),
-                                trackColor = Color.White.copy(alpha = 0.10f)
-                            )
-                            Text(
-                                text = downloadProgressLabel,
-                                color = Color(0xFFFDE68A),
-                                fontSize = 9.5.sp,
-                                fontFamily = FontFamily.Monospace
-                            )
+                        if (isDownloading) {
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                LinearProgressIndicator(
+                                    progress = { (downloadProgressPct / 100f).coerceIn(0f, 1f) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(99.dp)),
+                                    color = Color(0xFFFBBF24),
+                                    trackColor = Color.White.copy(alpha = 0.10f)
+                                )
+                                Text(
+                                    text = downloadProgressLabel,
+                                    color = Color(0xFFFDE68A),
+                                    fontSize = 9.sp,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Sleek Cyan-to-Purple Neon Gradient Self-Test Button (23997.png inspired)
+        // 4) Sleek Dark Cyan-to-Purple Neon Glass Self-Test Button (reference mockup style)
         val btnShape = RoundedCornerShape(99.dp)
         Box(
             modifier = Modifier
@@ -897,7 +1054,7 @@ internal fun MultiModelHubCard(
                 .background(
                     if (diagnostics.isLoaded) {
                         Brush.horizontalGradient(
-                            listOf(Color(0xFF06B6D4), Color(0xFF3B82F6), Color(0xFF8B5CF6))
+                            listOf(Color(0xFF0A2A42), Color(0xFF1A1E44), Color(0xFF2B1648))
                         )
                     } else {
                         Brush.horizontalGradient(
@@ -906,28 +1063,41 @@ internal fun MultiModelHubCard(
                     }
                 )
                 .border(
-                    width = 1.dp,
+                    width = 1.25.dp,
                     brush = Brush.horizontalGradient(
-                        listOf(Color(0xFF67E8F9), Color(0xFFA855F7))
+                        listOf(Color(0xFF22D3EE), Color(0xFF6366F1), Color(0xFFA855F7))
                     ),
                     shape = btnShape
                 )
                 .clickable(enabled = diagnostics.isLoaded && !isTestingMaia) { onRunSelfTest() }
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 9.dp),
             contentAlignment = Alignment.Center
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center
             ) {
-                Icon(Icons.Rounded.Speed, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
-                Spacer(Modifier.width(6.dp))
+                Icon(Icons.Rounded.Speed, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(7.dp))
                 Text(
-                    text = if (isTestingMaia) "Running Benchmark..." else "Run Live Self-Test (${diagnostics.tokenShape})",
+                    text = if (isTestingMaia) "Running Benchmark..." else "Run Live Self-Test",
                     color = Color.White,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.ExtraBold
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    softWrap = false
                 )
+                if (!isTestingMaia) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "(${diagnostics.tokenShape})",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
         }
     }

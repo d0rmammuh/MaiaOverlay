@@ -201,10 +201,16 @@ class ModelManager(private val context: Context) {
     }
 
     fun deleteSlot(slot: MaiaModelSlot): Boolean {
-        val f = File(modelsDir, slot.fileName)
-        val part = File(modelsDir, "${slot.fileName}.part")
-        if (part.exists()) part.delete()
-        val deleted = f.exists() && f.delete()
+        var deleted = false
+        val allNames = listOf(slot.fileName) + slot.legacyFileNames
+        for (name in allNames) {
+            val f = File(modelsDir, name)
+            if (f.exists() && f.delete()) deleted = true
+            val part = File(modelsDir, "$name.part")
+            if (part.exists()) part.delete()
+            val tmp = File(modelsDir, "$name.tmp")
+            if (tmp.exists()) tmp.delete()
+        }
         refreshStatus()
         return deleted
     }
@@ -214,8 +220,10 @@ class ModelManager(private val context: Context) {
         when (type) {
             ModelType.MAIA3 -> {
                 MaiaModelSlot.entries.forEach { slot ->
-                    val f = File(modelsDir, slot.fileName)
-                    if (f.exists() && f.delete()) deleted = true
+                    (listOf(slot.fileName) + slot.legacyFileNames).forEach { name ->
+                        val f = File(modelsDir, name)
+                        if (f.exists() && f.delete()) deleted = true
+                    }
                 }
                 val primary = File(modelsDir, "maia3_5m.onnx")
                 val alias = File(modelsDir, "maia3.onnx")

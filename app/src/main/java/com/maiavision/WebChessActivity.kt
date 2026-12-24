@@ -14,7 +14,6 @@ import android.graphics.LinearGradient
 import android.graphics.Shader
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.Region
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
@@ -23,16 +22,10 @@ import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
-import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
-import android.view.InputDevice
-import android.view.MotionEvent
-import android.view.ViewConfiguration
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.webkit.CookieManager
@@ -198,6 +191,7 @@ import com.maiavision.engine.EngineCoordinator
 import com.maiavision.engine.EngineMoveRecommendation
 import com.maiavision.engine.EngineSource
 import com.maiavision.engine.MaiaDiagnosticsSnapshot
+import com.maiavision.engine.RootTurboManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -352,7 +346,11 @@ private data class WebHudUiState(
     val downloadProgressPct: Int = 0,
     val downloadProgressLabel: String = "",
     val showOnBoardTelemetryHud: Boolean = true,
-    val isSwitchingModel: Boolean = false
+    val isSwitchingModel: Boolean = false,
+    val rootAvailable: Boolean? = null,
+    val rootAntiKillRam: Boolean = false,
+    val rootCpuBoost: Boolean = false,
+    val rootRefresh144: Boolean = false
 )
 
 /**
@@ -410,16 +408,16 @@ class WebChessActivity : ComponentActivity() {
     @Volatile private var showPassedPawns: Boolean = true
     @Volatile private var dockedPanelMode: Boolean = false
     @Volatile private var autoSwitchModelByTc: Boolean = true
+    @Volatile private var manualSlotPinnedThisGame: Boolean = false
     @Volatile private var showOnBoardTelemetryHud: Boolean = true
+    @Volatile private var rootAntiKillRam: Boolean = false
+    @Volatile private var rootCpuBoost: Boolean = false
+    @Volatile private var rootRefresh144: Boolean = false
     private var preferredMaiaSlot: MaiaModelSlot = MaiaModelSlot.BALANCED
     private var pendingImportSlot: MaiaModelSlot = MaiaModelSlot.BALANCED
     private var modelDownloadJob: Job? = null
     private var lastPlayedUci: String? = null
     private var lastBestBeforeMove: String? = null
-    private val arrowMoveHandler = Handler(Looper.getMainLooper())
-    private val arrowMoveCallbackToken = Any()
-    private var lastArrowMoveAtMs: Long = 0L
-    @Volatile private var lastSiteBoardFlipped: Boolean = false
 
     private val maiaModelPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -522,6 +520,9 @@ class WebChessActivity : ComponentActivity() {
         dockedPanelMode = studioSp.getBoolean("docked_panel_mode", false)
         autoSwitchModelByTc = studioSp.getBoolean("auto_switch_model_tc", true)
         showOnBoardTelemetryHud = studioSp.getBoolean("show_onboard_telemetry_hud", true)
+        rootAntiKillRam = studioSp.getBoolean("root_anti_kill_ram", false)
+        rootCpuBoost = studioSp.getBoolean("root_cpu_boost", false)
+        rootRefresh144 = studioSp.getBoolean("root_refresh_144", false)
         preferredMaiaSlot = MaiaModelSlot.fromKey(studioSp.getString("preferred_maia_slot", null))
         arrowPalette = loadArrowPalette()
         hudState = hudState.copy(
@@ -539,8 +540,20 @@ class WebChessActivity : ComponentActivity() {
             showPassedPawns = showPassedPawns,
             dockedPanelMode = dockedPanelMode,
             autoSwitchModelByTc = autoSwitchModelByTc,
-            showOnBoardTelemetryHud = showOnBoardTelemetryHud
+            showOnBoardTelemetryHud = showOnBoardTelemetryHud,
+            rootAntiKillRam = rootAntiKillRam,
+            rootCpuBoost = rootCpuBoost,
+            rootRefresh144 = rootRefresh144
         )
+        lifecycleScope.launch(Dispatchers.IO) {
+            val hasRoot = RootTurboManager.checkRootAvailable()
+            runOnUiThread { hudState = hudState.copy(rootAvailable = hasRoot) }
+            if (hasRoot) {
+                if (rootAntiKillRam) RootTurboManager.applyAntiKillRamLock(true)
+                if (rootCpuBoost) RootTurboManager.applyCpuPerformanceBoost(true)
+                if (rootRefresh144) RootTurboManager.applyRefreshRate144Lock(true)
+            }
+        }
         modelManager = ModelManager(applicationContext)
         engineCoordinator = EngineCoordinator(applicationContext, modelManager, lifecycleScope)
         val savedUrl = studioSp.getString("last_url", URL_CHESS_COM) ?: URL_CHESS_COM
@@ -605,7 +618,6 @@ class WebChessActivity : ComponentActivity() {
             )
             isClickable = false
             isFocusable = false
-            onArrowTap = { move -> performMoveFromArrow(move) }
         }
 
         val composeHud = ComposeView(this).apply {
@@ -754,7 +766,10 @@ class WebChessActivity : ComponentActivity() {
                         },
                         onDeleteSlot = { slot -> deleteSlotModel(slot) },
                         onToggleAutoSwitchModel = { toggleAutoSwitchModelByTc() },
-                        onToggleOnBoardTelemetryHud = { toggleOnBoardTelemetryHud() }
+                        onToggleOnBoardTelemetryHud = { toggleOnBoardTelemetryHud() },
+                        onToggleRootAntiKillRam = { toggleRootAntiKillRam() },
+                        onToggleRootCpuBoost = { toggleRootCpuBoost() },
+                        onToggleRootRefresh144 = { toggleRootRefresh144() }
                     )
                 }
             }
@@ -1087,9 +1102,15 @@ class WebChessActivity : ComponentActivity() {
             triggerDoubleTapHaptic()
             playMicroAlert(1)
         }
-        val pvText = if (res.pvLine.size >= 2) res.pvLine.take(3).joinToString(" → ") else null
+        val pvText = when {
+            !hudState.pureStockfishMode && !res.maiaContinuationLine.isNullOrBlank() ->
+                "Maia: ${res.maiaContinuationLine}"
+            res.pvLine.size >= 2 ->
+                "Line: ${res.pvLine.take(3).joinToString(" → ")}"
+            else -> null
+        }
         val engLabel = when {
-            engineCoordinator.isMaiaLoaded && engineCoordinator.isLocalStockfishRunning -> "Maia-3 + SF MultiPV-3"
+            engineCoordinator.isMaiaLoaded && engineCoordinator.isLocalStockfishRunning -> "Maia-3 + SF Line-4"
             engineCoordinator.isMaiaLoaded -> "Maia-3 + Cloud SF"
             engineCoordinator.isLocalStockfishRunning -> "SF MultiPV-3 (Local)"
             else -> "Cloud SF"
@@ -1097,12 +1118,12 @@ class WebChessActivity : ComponentActivity() {
         val hasFreshEval = res.evalWhiteCp != null || res.evalWhiteMate != null
         val nextEvalScore = if (hasFreshEval || lastFen.isEmpty()) formatEvalText(res) else hudState.evalScore
         val nextWhiteWinPct = if (hasFreshEval || lastFen.isEmpty()) computeWhiteWinPct(res.evalWhiteCp, res.evalWhiteMate) else hudState.whiteWinPct
-        val nextWdl = if (hasFreshEval) {
-            BoardInsightsAnalyzer.computeWdl(res.evalWhiteCp, res.evalWhiteMate)
-        } else if (lastFen.isEmpty()) {
-            WdlProbs()
-        } else {
-            hudState.wdlProbs
+        val nextWdl = when {
+            res.stockfish != null && hasFreshEval -> BoardInsightsAnalyzer.computeWdl(res.evalWhiteCp, res.evalWhiteMate)
+            res.maiaWdl != null -> res.maiaWdl
+            hasFreshEval -> BoardInsightsAnalyzer.computeWdl(res.evalWhiteCp, res.evalWhiteMate)
+            lastFen.isEmpty() -> WdlProbs()
+            else -> hudState.wdlProbs
         }
         val maia1 = res.maiaTopMoves.firstOrNull()
         val sfBest = res.stockfish
@@ -1199,6 +1220,7 @@ class WebChessActivity : ComponentActivity() {
         gameReview.reset()
         lastDangerAlertFen = ""
         gameInitialClockSec = 0
+        manualSlotPinnedThisGame = false
         arrowCanvas.resetEvalBar()
         hudState = hudState.copy(
             manualFlipOverride = null,
@@ -1322,7 +1344,7 @@ class WebChessActivity : ComponentActivity() {
             runOnUiThread {
                 hudState = hudState.copy(detectedTimeControl = displayTc, prefs = currentPrefs)
             }
-            if (autoSwitchModelByTc && gameReview.getUciMoves().size <= 2) {
+            if (autoSwitchModelByTc && !manualSlotPinnedThisGame && gameReview.getUciMoves().size <= 2) {
                 val targetSlot = when (tcName) {
                     "Bullet" -> MaiaModelSlot.FAST
                     "Rapid" -> MaiaModelSlot.PRO
@@ -1390,150 +1412,6 @@ class WebChessActivity : ComponentActivity() {
                 Toast.makeText(this, "Move list not clickable during live play (use Mini Board preview)", Toast.LENGTH_SHORT).show()
             }
         }
-    }
-
-    private fun performMoveFromArrow(move: Move) {
-        val board = lastBoard ?: return
-        val now = SystemClock.uptimeMillis()
-        if (now - lastArrowMoveAtMs < 450L) return
-
-        val matchingLegalMoves = MoveGenerator.generateLegalMoves(board).filter {
-            it.from == move.from && it.to == move.to
-        }
-        if (matchingLegalMoves.isEmpty()) {
-            Toast.makeText(
-                this,
-                "Move ${move.toUci()} is not available for the current turn",
-                Toast.LENGTH_SHORT
-            ).show()
-            return
-        }
-
-        val promotionChar = when {
-            move.promotion != null -> move.promotion.promoChar.toString()
-            matchingLegalMoves.first().promotion != null -> "q"
-            else -> ""
-        }
-        lastArrowMoveAtMs = now
-        triggerSubtleAlertHaptic()
-
-        val fromAlg = move.from.toAlgebraic()
-        val toAlg = move.to.toAlgebraic()
-        val js = """
-            (function(){
-              try {
-                var boards = document.querySelectorAll('wc-chess-board, chess-board, [data-cy="board"]');
-                var from = '$fromAlg', to = '$toAlg', promo = '$promotionChar';
-                for (var i = 0; i < boards.length; i++) {
-                  var g = boards[i] && boards[i].game;
-                  if (!g || typeof g.move !== 'function' || typeof g.getLegalMoves !== 'function') continue;
-                  var legal = g.getLegalMoves() || [];
-                  var found = null;
-                  for (var j = 0; j < legal.length; j++) {
-                    var m = legal[j];
-                    if (m.from !== from || m.to !== to) continue;
-                    var mp = String(m.promotion || '').toLowerCase();
-                    mp = ({queen:'q', rook:'r', bishop:'b', knight:'n'})[mp] || mp;
-                    if (!promo || !mp || mp === promo) { found = m; break; }
-                  }
-                  if (!found) return 'fallback';
-                  var payload = Object.assign({}, found, { animate: true, userGenerated: true });
-                  if (found.promotion || promo) payload.promotion = promo || 'q';
-                  g.move(payload);
-                  return 'api-ok';
-                }
-                return 'fallback';
-              } catch (e) { return 'fallback'; }
-            })();
-        """.trimIndent()
-
-        webView.evaluateJavascript(js) { result ->
-            if (result?.trim('"') == "api-ok") {
-                arrowMoveHandler.postAtTime(
-                    Runnable { afterWebMoveDispatched(promotionChar) },
-                    arrowMoveCallbackToken,
-                    SystemClock.uptimeMillis() + 180L
-                )
-            } else {
-                performNativeBoardDrag(move, promotionChar)
-            }
-        }
-    }
-
-    private fun performNativeBoardDrag(move: Move, promotionChar: String) {
-        val fromPt = arrowCanvas.viewSquareCenter(move.from, lastSiteBoardFlipped)
-        val toPt = arrowCanvas.viewSquareCenter(move.to, lastSiteBoardFlipped)
-        if (fromPt == null || toPt == null) return
-
-        val sx = fromPt.first
-        val sy = fromPt.second
-        val ex = toPt.first
-        val ey = toPt.second
-        val downTime = SystemClock.uptimeMillis()
-
-        dispatchWebTouch(MotionEvent.ACTION_DOWN, sx, sy, downTime)
-        for (step in 1..5) {
-            val fraction = step / 6f
-            arrowMoveHandler.postAtTime(
-                Runnable {
-                    dispatchWebTouch(
-                        MotionEvent.ACTION_MOVE,
-                        sx + (ex - sx) * fraction,
-                        sy + (ey - sy) * fraction,
-                        downTime
-                    )
-                },
-                arrowMoveCallbackToken,
-                downTime + step * 20L
-            )
-        }
-        arrowMoveHandler.postAtTime(
-            Runnable {
-                dispatchWebTouch(MotionEvent.ACTION_UP, ex, ey, downTime)
-                arrowMoveHandler.postAtTime(
-                    Runnable { afterWebMoveDispatched(promotionChar) },
-                    arrowMoveCallbackToken,
-                    SystemClock.uptimeMillis() + 180L
-                )
-            },
-            arrowMoveCallbackToken,
-            downTime + 130L
-        )
-    }
-
-    private fun dispatchWebTouch(action: Int, x: Float, y: Float, downTime: Long) {
-        val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0)
-        event.source = InputDevice.SOURCE_TOUCHSCREEN
-        try {
-            webView.dispatchTouchEvent(event)
-        } finally {
-            event.recycle()
-        }
-    }
-
-    private fun afterWebMoveDispatched(promotionChar: String) {
-        if (promotionChar.isNotEmpty()) {
-            val role = when (promotionChar) {
-                "r" -> "rook"
-                "b" -> "bishop"
-                "n" -> "knight"
-                else -> "queen"
-            }
-            val promoJs = """
-                (function(){
-                  var piece = document.querySelector('#promotion-choice piece.$role, .promotion-choice piece.$role');
-                  if (!piece) return false;
-                  var target = piece.closest('square') || piece.parentElement || piece;
-                  target.click();
-                  return true;
-                })();
-            """.trimIndent()
-            webView.evaluateJavascript(promoJs, null)
-        }
-        webView.evaluateJavascript(
-            "window.__maiaPrevGrid = null; if (window.__maiaForceTick) window.__maiaForceTick();",
-            null
-        )
     }
 
     private fun updateArrowCanvasVisibility() {
@@ -1942,13 +1820,99 @@ class WebChessActivity : ComponentActivity() {
         pushCanvasState()
     }
 
+    private fun toggleRootAntiKillRam() {
+        val next = !rootAntiKillRam
+        lifecycleScope.launch(Dispatchers.IO) {
+            val hasRoot = RootTurboManager.checkRootAvailable(forceRecheck = hudState.rootAvailable != true)
+            if (!hasRoot) {
+                runOnUiThread {
+                    hudState = hudState.copy(rootAvailable = false, rootAntiKillRam = false)
+                    Toast.makeText(this@WebChessActivity, "Root (su) permission not granted", Toast.LENGTH_SHORT).show()
+                }
+                return@launch
+            }
+            val ok = RootTurboManager.applyAntiKillRamLock(next)
+            if (ok || !next) {
+                rootAntiKillRam = next
+                getSharedPreferences("maia_studio_lite", Context.MODE_PRIVATE).edit()
+                    .putBoolean("root_anti_kill_ram", next).apply()
+                runOnUiThread {
+                    hudState = hudState.copy(rootAvailable = true, rootAntiKillRam = next)
+                    Toast.makeText(
+                        this@WebChessActivity,
+                        if (next) "Anti-Kill RAM Lock ON (oom_score_adj -500)" else "Anti-Kill RAM Lock OFF",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
+
+    private fun toggleRootCpuBoost() {
+        val next = !rootCpuBoost
+        lifecycleScope.launch(Dispatchers.IO) {
+            val hasRoot = RootTurboManager.checkRootAvailable(forceRecheck = hudState.rootAvailable != true)
+            if (!hasRoot) {
+                runOnUiThread {
+                    hudState = hudState.copy(rootAvailable = false, rootCpuBoost = false)
+                    Toast.makeText(this@WebChessActivity, "Root (su) permission not granted", Toast.LENGTH_SHORT).show()
+                }
+                return@launch
+            }
+            val ok = RootTurboManager.applyCpuPerformanceBoost(next)
+            if (ok || !next) {
+                rootCpuBoost = next
+                getSharedPreferences("maia_studio_lite", Context.MODE_PRIVATE).edit()
+                    .putBoolean("root_cpu_boost", next).apply()
+                runOnUiThread {
+                    hudState = hudState.copy(rootAvailable = true, rootCpuBoost = next)
+                    Toast.makeText(
+                        this@WebChessActivity,
+                        if (next) "Prime-Core CPU Boost ON" else "Prime-Core CPU Boost OFF",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
+
+    private fun toggleRootRefresh144() {
+        val next = !rootRefresh144
+        lifecycleScope.launch(Dispatchers.IO) {
+            val hasRoot = RootTurboManager.checkRootAvailable(forceRecheck = hudState.rootAvailable != true)
+            if (!hasRoot) {
+                runOnUiThread {
+                    hudState = hudState.copy(rootAvailable = false, rootRefresh144 = false)
+                    Toast.makeText(this@WebChessActivity, "Root (su) permission not granted", Toast.LENGTH_SHORT).show()
+                }
+                return@launch
+            }
+            val ok = RootTurboManager.applyRefreshRate144Lock(next)
+            if (ok || !next) {
+                rootRefresh144 = next
+                getSharedPreferences("maia_studio_lite", Context.MODE_PRIVATE).edit()
+                    .putBoolean("root_refresh_144", next).apply()
+                runOnUiThread {
+                    hudState = hudState.copy(rootAvailable = true, rootRefresh144 = next)
+                    Toast.makeText(
+                        this@WebChessActivity,
+                        if (next) "144Hz Refresh Rate Locked (auto-restores on exit)" else "Refresh Rate restored",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
+
     private fun switchToSlot(slot: MaiaModelSlot, silent: Boolean = false) {
         if (hudState.isSwitchingModel) return
+        if (!silent) manualSlotPinnedThisGame = true
         hudState = hudState.copy(isSwitchingModel = true)
-        lifecycleScope.launch {
-            val (loadedSlot, ok) = engineCoordinator.switchMaiaSlot(slot)
+        lifecycleScope.launch(Dispatchers.IO) {
+            val (loadedSlot, targetLoaded) = engineCoordinator.switchMaiaSlot(slot, forceReload = !silent)
             val diag = engineCoordinator.getMaiaDiagnostics()
             val slots = modelManager.getAllSlotStatuses()
+            val switchErr = engineCoordinator.lastSlotSwitchError
             runOnUiThread {
                 if (loadedSlot != null) {
                     preferredMaiaSlot = loadedSlot
@@ -1962,9 +1926,9 @@ class WebChessActivity : ComponentActivity() {
                     maiaDiagnostics = diag
                 )
                 updateHudFromAnalysis(lastAnalysis)
-                if (ok) {
+                if (targetLoaded && loadedSlot != null) {
                     reanalyzeCurrentPosition()
-                    if (!silent && loadedSlot != null) {
+                    if (!silent) {
                         Toast.makeText(
                             this@WebChessActivity,
                             "Active ONNX: ${loadedSlot.badgeEmoji} ${loadedSlot.title} (${diag.fileName})",
@@ -1972,7 +1936,12 @@ class WebChessActivity : ComponentActivity() {
                         ).show()
                     }
                 } else if (!silent) {
-                    Toast.makeText(this@WebChessActivity, "Slot ${slot.title} is not installed yet", Toast.LENGTH_SHORT).show()
+                    val reason = switchErr ?: if (modelManager.getSlotFile(slot) == null) {
+                        "Slot ${slot.title} is not installed yet"
+                    } else {
+                        "Could not load ${slot.title}"
+                    }
+                    Toast.makeText(this@WebChessActivity, reason, Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -2084,7 +2053,6 @@ class WebChessActivity : ComponentActivity() {
                 val obj = JSONObject(jsonStr)
                 val fen = obj.optString("fen", "")
                 val flipped = obj.optBoolean("flipped", false)
-                lastSiteBoardFlipped = flipped
                 val site = obj.optString("site", "Web")
                 val turnSrc = obj.optString("turnSrc", "")
                 val playerIsWhite = obj.optBoolean("playerWhite", !flipped)
@@ -2260,9 +2228,30 @@ class WebChessActivity : ComponentActivity() {
         return win.roundToInt().coerceIn(1, 99)
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (rootRefresh144 && hudState.rootAvailable == true) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                RootTurboManager.applyRefreshRate144Lock(true)
+            }
+        }
+    }
+
+    override fun onPause() {
+        if (rootRefresh144) {
+            kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+                RootTurboManager.restoreRefreshRateIfLocked()
+            }
+        }
+        super.onPause()
+    }
+
     override fun onDestroy() {
-        arrowMoveHandler.removeCallbacksAndMessages(arrowMoveCallbackToken)
-        arrowCanvas.onArrowTap = null
+        if (rootRefresh144) {
+            kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+                RootTurboManager.restoreRefreshRateIfLocked()
+            }
+        }
         engineCoordinator.close()
         webView.destroy()
         super.onDestroy()
@@ -2589,6 +2578,10 @@ class WebChessActivity : ComponentActivity() {
               window.__maiaLastPayloadKey = '';
               function tick(force) {
                 try {
+                  // v20.2 Mid-Drag Phantom FEN Flicker Filter: skip transient frames while a piece is mid-drag
+                  if (force !== true && document.querySelector('.dragging, piece.dragging, .piece.dragging')) {
+                    return;
+                  }
                   var data = extractChessCom() || extractLichess();
                   if (data && window.MaiaBridge) {
                     var pKey = data.fen + '|' + data.flipped + '|' + Math.round(data.left) + ',' + Math.round(data.top) + ',' + Math.round(data.right) + '|' + data.clockSec + '|' + data.oppRating;
@@ -2665,7 +2658,10 @@ private fun WebStudioHudOverlay(
     onImportSlot: (MaiaModelSlot) -> Unit,
     onDeleteSlot: (MaiaModelSlot) -> Unit,
     onToggleAutoSwitchModel: () -> Unit,
-    onToggleOnBoardTelemetryHud: () -> Unit
+    onToggleOnBoardTelemetryHud: () -> Unit,
+    onToggleRootAntiKillRam: () -> Unit,
+    onToggleRootCpuBoost: () -> Unit,
+    onToggleRootRefresh144: () -> Unit
 ) {
     var dockOffsetX by remember { mutableFloatStateOf(state.savedDockX) }
     var dockOffsetY by remember { mutableFloatStateOf(state.savedDockY) }
@@ -2745,14 +2741,14 @@ private fun WebStudioHudOverlay(
             // Critical alerts (Mate, Opp Blunder, Human Trap) now render directly on-board for instant visibility
 
             // 3-Move Continuation Line Pill
-            if (state.continuationLine != null && state.arrowsEnabled) {
+            if (state.continuationLine != null && state.arrowsEnabled && !state.isPanelOpen && !state.isReviewOpen) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = ComposeColor(0xDC0B1120),
                     border = BorderStroke(1.dp, ComposeColor(0xFF1E293B))
                 ) {
                     Text(
-                        text = "Line: ${state.continuationLine}",
+                        text = state.continuationLine,
                         color = ComposeColor(0xFF94A3B8),
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Medium,
@@ -2762,7 +2758,7 @@ private fun WebStudioHudOverlay(
             }
 
             // v20.0 Compact Vertical Pro Move Card (Rating Badge + SAN Move + ⛔ Don't Play Blunder Stop + Optional 4th SF)
-            if (state.preMovePreviews.isNotEmpty() && state.arrowsEnabled) {
+            if (state.preMovePreviews.isNotEmpty() && state.arrowsEnabled && !state.isPanelOpen && !state.isReviewOpen) {
                 VerticalProMoveCard(
                     rows = state.preMovePreviews.map { item ->
                         ProMoveRowUi(
@@ -2898,7 +2894,7 @@ private fun WebStudioHudOverlay(
                             val tc = if (state.detectedTimeControl.isNotEmpty()) " • ${state.detectedTimeControl}" else ""
                             val modeTag = if (state.isPuzzleMode) " • Deep" else ""
                             Text(
-                                text = "v20.0 • ${state.site} • ${state.turnLabel}$tc$modeTag",
+                                text = "v20.2 • ${state.site} • ${state.turnLabel}$tc$modeTag",
                                 color = theme.primary,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Medium,
@@ -3385,6 +3381,88 @@ private fun WebStudioHudOverlay(
                                         onRunSelfTest = onRunMaiaSelfTest
                                     )
 
+                                    // v20.2 Optional Root Turbo (Su) Engine Card
+                                    NeonGlassCard(theme = theme) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.Bolt,
+                                                    contentDescription = null,
+                                                    tint = ComposeColor(0xFFF59E0B),
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Text(
+                                                    "Root Turbo (Su)",
+                                                    color = ComposeColor.White,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                            val rootColor = when (state.rootAvailable) {
+                                                true -> ComposeColor(0xFF10B981)
+                                                false -> ComposeColor(0xFF64748B)
+                                                null -> ComposeColor(0xFF38BDF8)
+                                            }
+                                            val rootText = when (state.rootAvailable) {
+                                                true -> "Root Active"
+                                                false -> "No Root"
+                                                null -> "Checking..."
+                                            }
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = rootColor.copy(alpha = 0.16f),
+                                                border = BorderStroke(1.dp, rootColor.copy(alpha = 0.45f))
+                                            ) {
+                                                Text(
+                                                    text = rootText,
+                                                    color = rootColor,
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = "OS-level speedups for rooted devices (safe no-op without su).",
+                                            color = ComposeColor(0xFF94A3B8),
+                                            fontSize = 10.sp
+                                        )
+                                        NeonToggleCard(
+                                            title = "Anti-Kill RAM Lock",
+                                            subtitle = "Keep 79M ONNX alive in RAM (oom_score_adj -500)",
+                                            icon = Icons.Rounded.Shield,
+                                            iconTint = ComposeColor(0xFF10B981),
+                                            checked = state.rootAntiKillRam,
+                                            theme = theme,
+                                            onToggle = onToggleRootAntiKillRam
+                                        )
+                                        NeonToggleCard(
+                                            title = "Prime-Core CPU Boost",
+                                            subtitle = "Pin ONNX threads to upper performance cores + renice -10",
+                                            icon = Icons.Rounded.Memory,
+                                            iconTint = ComposeColor(0xFF38BDF8),
+                                            checked = state.rootCpuBoost,
+                                            theme = theme,
+                                            onToggle = onToggleRootCpuBoost
+                                        )
+                                        NeonToggleCard(
+                                            title = "144Hz Refresh Rate Lock",
+                                            subtitle = "Lock max FPS while playing (auto-restores on exit)",
+                                            icon = Icons.Rounded.Speed,
+                                            iconTint = ComposeColor(0xFFF59E0B),
+                                            checked = state.rootRefresh144,
+                                            theme = theme,
+                                            onToggle = onToggleRootRefresh144
+                                        )
+                                    }
+
                                 }
 
                                 else -> {
@@ -3407,19 +3485,24 @@ private fun WebStudioHudOverlay(
                                         ) {
                                             listOf(
                                                 Triple<String, Boolean, () -> Unit>("Minimal", isMinimalPreset, {
-                                                    onTogglePref { it.copy(stealthDotMode = false, showThreatArrow = false, showHangingPieces = false, showEvalBar = true, showEvalTags = true) }
+                                                    if (!state.arrowsEnabled) onToggleArrows()
+                                                    if (!state.showMultiPv) onToggleMultiPv()
+                                                    onTogglePref { it.copy(stealthDotMode = false, showMaia1 = true, showMaia2 = true, showThreatArrow = false, showHangingPieces = false, showEvalBar = true, showEvalTags = true) }
                                                     if (state.showTactics) onToggleTactics()
                                                     if (state.showPassedPawns) onTogglePassedPawns()
                                                     if (state.showOnBoardTelemetryHud) onToggleOnBoardTelemetryHud()
                                                 }),
                                                 Triple<String, Boolean, () -> Unit>("Pro", isProPreset, {
-                                                    onTogglePref { it.copy(stealthDotMode = false, showThreatArrow = true, showHangingPieces = true, showEvalBar = true, showEvalTags = true) }
+                                                    if (!state.arrowsEnabled) onToggleArrows()
+                                                    if (!state.showMultiPv) onToggleMultiPv()
+                                                    onTogglePref { it.copy(stealthDotMode = false, showMaia1 = true, showMaia2 = true, showThreatArrow = true, showHangingPieces = true, showEvalBar = true, showEvalTags = true) }
                                                     if (!state.showTactics) onToggleTactics()
                                                     if (!state.showPassedPawns) onTogglePassedPawns()
                                                     if (!state.showMoveBadges) onToggleMoveBadges()
                                                     if (!state.showOnBoardTelemetryHud) onToggleOnBoardTelemetryHud()
                                                 }),
                                                 Triple<String, Boolean, () -> Unit>("Stealth", isStealthPreset, {
+                                                    if (!state.arrowsEnabled) onToggleArrows()
                                                     onTogglePref { it.copy(stealthDotMode = true, showThreatArrow = false, showEvalTags = false) }
                                                     if (state.showTactics) onToggleTactics()
                                                 })
@@ -3455,6 +3538,29 @@ private fun WebStudioHudOverlay(
                                             }
                                         }
                                     }
+
+                                    // 0) Direct Arrow Visibility Controls (Full Arrows vs Stealth Dots + Top-3 Candidates)
+                                    NeonToggleCard(
+                                        title = "Full Board Arrows",
+                                        subtitle = if (state.prefs.stealthDotMode) "Currently Stealth Dots • Turn ON for full arrows" else "Full Maia + Stockfish arrows (Off = Stealth Dots)",
+                                        icon = Icons.Rounded.Visibility,
+                                        iconTint = ComposeColor(0xFF00D4FF),
+                                        checked = !state.prefs.stealthDotMode,
+                                        theme = theme
+                                    ) {
+                                        if (!state.arrowsEnabled) onToggleArrows()
+                                        onTogglePref { it.copy(stealthDotMode = !it.stealthDotMode, showMaia1 = true, showMaia2 = true) }
+                                    }
+
+                                    NeonToggleCard(
+                                        title = "Top-3 Candidate Arrows",
+                                        subtitle = "Show all 3 Maia candidate arrows (Off = #1 only)",
+                                        icon = Icons.Rounded.Star,
+                                        iconTint = ComposeColor(0xFF818CF8),
+                                        checked = state.showMultiPv,
+                                        theme = theme,
+                                        onToggle = onToggleMultiPv
+                                    )
 
                                     // 1) Grouped: Board Tactics & Threats (Fork/Pin + Threat Arrow + Hanging Rings + Passed Pawns)
                                     val tacticsGroupOn = state.showTactics || state.prefs.showThreatArrow || state.prefs.showHangingPieces || state.showPassedPawns
@@ -3638,7 +3744,7 @@ private fun WebStudioHudOverlay(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "Maia Vision v20.0 • Made by @Dormammuh • What's New",
+                            text = "Maia Vision v20.2 • Made by @Dormammuh • What's New",
                             color = ComposeColor(0xFF64748B),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Medium
@@ -3832,18 +3938,6 @@ private class WebBoardArrowView(context: Context) : View(context) {
     private var palette: ArrowColorPalette = ArrowColorPalette()
     private var boardAlertText: String? = null
     private var boardAlertKind: Int = 0
-
-    var onArrowTap: ((Move) -> Unit)? = null
-    private data class RenderedArrow(val move: Move, val path: Path)
-    private val renderedArrows = ArrayList<RenderedArrow>()
-    private val savedArrowPaths = ArrayList<Path>()
-    private val hitTestPath = Path()
-    private val hitRegion = Region()
-    private val hitClipRegion = Region()
-    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-    private var activeArrowMove: Move? = null
-    private var arrowDownX = 0f
-    private var arrowDownY = 0f
 
     private var animatedEvalRatio: Float = 0.5f
     private var evalAnimator: ValueAnimator? = null
@@ -4059,75 +4153,6 @@ private class WebBoardArrowView(context: Context) : View(context) {
         invalidate()
     }
 
-    fun viewSquareCenter(sq: Square, flipped: Boolean): Pair<Float, Float>? {
-        if (boardRect.width() < 80 || boardRect.height() < 80) return null
-        val (row, col) = ChessBoard.squareToVisualRowCol(sq, flipped)
-        return (boardRect.left + (col + 0.5f) * (boardRect.width() / 8f)) to
-            (boardRect.top + (row + 0.5f) * (boardRect.height() / 8f))
-    }
-
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (onArrowTap == null || boardRect.width() < 80 || boardRect.height() < 80) return false
-        return when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                val hit = findArrowAt(event.x, event.y)
-                if (hit != null) {
-                    activeArrowMove = hit
-                    arrowDownX = event.x
-                    arrowDownY = event.y
-                    parent?.requestDisallowInterceptTouchEvent(true)
-                    true
-                } else {
-                    false
-                }
-            }
-            MotionEvent.ACTION_MOVE -> activeArrowMove != null
-            MotionEvent.ACTION_UP -> {
-                val downMove = activeArrowMove
-                val movedDistance = hypot(
-                    (event.x - arrowDownX).toDouble(),
-                    (event.y - arrowDownY).toDouble()
-                )
-                val isTap = downMove != null && movedDistance <= touchSlop &&
-                    findArrowAt(event.x, event.y) == downMove
-                activeArrowMove = null
-                parent?.requestDisallowInterceptTouchEvent(false)
-                if (isTap) onArrowTap?.invoke(downMove!!)
-                downMove != null
-            }
-            MotionEvent.ACTION_CANCEL -> {
-                val wasTracking = activeArrowMove != null
-                activeArrowMove = null
-                parent?.requestDisallowInterceptTouchEvent(false)
-                wasTracking
-            }
-            else -> activeArrowMove != null
-        }
-    }
-
-    private fun findArrowAt(x: Float, y: Float): Move? {
-        if (!boardRect.contains(x.toInt(), y.toInt())) return null
-        hitClipRegion.set(
-            boardRect.left - 24, boardRect.top - 24,
-            boardRect.right + 24, boardRect.bottom + 24
-        )
-        val pad = (resources.displayMetrics.density * 6f).coerceIn(5f, 12f)
-        val probes = arrayOf(
-            0f to 0f, pad to 0f, -pad to 0f, 0f to pad, 0f to -pad,
-            pad to pad, -pad to pad, pad to -pad, -pad to -pad
-        )
-        for (i in renderedArrows.indices.reversed()) {
-            val candidate = renderedArrows[i]
-            for ((dx, dy) in probes) {
-                hitTestPath.set(candidate.path)
-                hitTestPath.offset(dx, dy)
-                hitRegion.setPath(hitTestPath, hitClipRegion)
-                if (hitRegion.contains(x.toInt(), y.toInt())) return candidate.move
-            }
-        }
-        return null
-    }
-
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         evalAnimator?.cancel()
@@ -4281,7 +4306,6 @@ private class WebBoardArrowView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        renderedArrows.clear()
         if (boardRect.width() < 80 || boardRect.height() < 80) return
         placedTagRects.clear()
 
@@ -5338,16 +5362,6 @@ private class WebBoardArrowView(context: Context) : View(context) {
         unifiedArrowRimPaint.color = Color.argb((alpha * 0.34f).toInt(), 255, 255, 255)
         unifiedArrowRimPaint.strokeWidth = 1.4f
         canvas.drawPath(arrowPath, unifiedArrowRimPaint)
-
-        // Keep the exact drawn polygon (in draw order) for precise arrow hit-testing.
-        val poolIndex = renderedArrows.size
-        val savedPath = if (poolIndex < savedArrowPaths.size) {
-            savedArrowPaths[poolIndex]
-        } else {
-            Path().also { savedArrowPaths.add(it) }
-        }
-        savedPath.set(arrowPath)
-        renderedArrows.add(RenderedArrow(move, savedPath))
     }
 
     private fun drawStyledPath(canvas: Canvas, path: Path, shaftW: Float, mainColor: Int, glowColor: Int) {
