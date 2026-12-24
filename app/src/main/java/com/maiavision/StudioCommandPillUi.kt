@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -522,7 +523,7 @@ internal fun BotQuickBar(
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    // v22.2 Compact collapsible Bot pill: tiny one-row tab by default (like the
+    // v22.3 Compact collapsible Bot pill: tiny one-row tab by default (like the
     // adjacent move cards) so ON/OFF is one tap. Tap the chevron to expand details.
     var expanded by rememberSaveable { mutableStateOf(false) }
     val accent = when {
@@ -531,24 +532,23 @@ internal fun BotQuickBar(
         status == "ERROR" -> Color(0xFFEF4444)
         else -> Color(0xFF10B981)
     }
-    val shape = RoundedCornerShape(15.dp)
+    val shape = if (expanded) RoundedCornerShape(15.dp) else RoundedCornerShape(50)
     Column(
         modifier = modifier
-            .fillMaxWidth()
             .clip(shape)
             .background(Color(0xF2141D2E))
             .border(1.dp, accent.copy(alpha = if (enabled) 0.65f else 0.35f), shape)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .padding(horizontal = if (expanded) 10.dp else 8.dp, vertical = if (expanded) 6.dp else 4.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.wrapContentWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             Row(
                 modifier = Modifier
-                    .weight(1f)
+                    .widthIn(max = if (expanded) 260.dp else 200.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .clickable { onToggleBot() }
                     .padding(vertical = 3.dp),
