@@ -26,6 +26,29 @@ enum class EngineMode(val label: String) {
     }
 }
 
+enum class BotPlayMode(val label: String) {
+    MY_SIDE("My Side"),
+    WHITE("White Only"),
+    BLACK("Black Only"),
+    BOTH("Bot vs Bot");
+
+    companion object {
+        fun fromString(value: String?): BotPlayMode =
+            entries.firstOrNull { it.name == value } ?: MY_SIDE
+    }
+}
+
+enum class BotEngineStyle(val label: String) {
+    HYBRID("Maia + Guard"),
+    MAIA_HUMAN("Maia Human"),
+    STOCKFISH("Stockfish Max");
+
+    companion object {
+        fun fromString(value: String?): BotEngineStyle =
+            entries.firstOrNull { it.name == value } ?: HYBRID
+    }
+}
+
 enum class SpeedPreset(
     val shortLabel: String,
     val pollingMs: Int,
@@ -77,7 +100,13 @@ data class OverlayPreferences(
     val stockfishFullStrength: Boolean = true,
     val stockfishCustomElo: Int = 3190,
     val maiaModelDownloadUrl: String = "",
-    val classifierModelDownloadUrl: String = ""
+    val classifierModelDownloadUrl: String = "",
+    val botPlayMode: BotPlayMode = BotPlayMode.MY_SIDE,
+    val botEngineStyle: BotEngineStyle = BotEngineStyle.HYBRID,
+    val botMoveDelayMs: Int = 1200,
+    val botBlunderGuard: Boolean = true,
+    val botHumanVariation: Boolean = true,
+    val botAutoStartNewGame: Boolean = false
 ) {
     fun boardRect(): Rect = Rect(boardLeft, boardTop, boardRight, boardBottom)
 }
@@ -118,6 +147,12 @@ class PreferencesRepository(private val context: Context) {
         val SF_CUSTOM_ELO = intPreferencesKey("sf_custom_elo")
         val MAIA_DOWNLOAD_URL = stringPreferencesKey("maia_download_url")
         val CLASSIFIER_DOWNLOAD_URL = stringPreferencesKey("classifier_download_url")
+        val BOT_PLAY_MODE = stringPreferencesKey("bot_play_mode")
+        val BOT_ENGINE_STYLE = stringPreferencesKey("bot_engine_style")
+        val BOT_MOVE_DELAY_MS = intPreferencesKey("bot_move_delay_ms")
+        val BOT_BLUNDER_GUARD = booleanPreferencesKey("bot_blunder_guard")
+        val BOT_HUMAN_VARIATION = booleanPreferencesKey("bot_human_variation")
+        val BOT_AUTO_START_NEW_GAME = booleanPreferencesKey("bot_auto_start_new_game")
     }
 
     val preferencesFlow: Flow<OverlayPreferences> = context.dataStore.data.map { prefs ->
@@ -154,7 +189,13 @@ class PreferencesRepository(private val context: Context) {
             stockfishFullStrength = prefs[Keys.SF_FULL_STRENGTH] ?: true,
             stockfishCustomElo = (prefs[Keys.SF_CUSTOM_ELO] ?: 3190).coerceIn(1320, 3190),
             maiaModelDownloadUrl = prefs[Keys.MAIA_DOWNLOAD_URL] ?: "",
-            classifierModelDownloadUrl = prefs[Keys.CLASSIFIER_DOWNLOAD_URL] ?: ""
+            classifierModelDownloadUrl = prefs[Keys.CLASSIFIER_DOWNLOAD_URL] ?: "",
+            botPlayMode = BotPlayMode.fromString(prefs[Keys.BOT_PLAY_MODE]),
+            botEngineStyle = BotEngineStyle.fromString(prefs[Keys.BOT_ENGINE_STYLE]),
+            botMoveDelayMs = (prefs[Keys.BOT_MOVE_DELAY_MS] ?: 1200).coerceIn(300, 5000),
+            botBlunderGuard = prefs[Keys.BOT_BLUNDER_GUARD] ?: true,
+            botHumanVariation = prefs[Keys.BOT_HUMAN_VARIATION] ?: true,
+            botAutoStartNewGame = prefs[Keys.BOT_AUTO_START_NEW_GAME] ?: false
         )
     }
 
@@ -249,6 +290,24 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setBotConfig(
+        botPlayMode: BotPlayMode? = null,
+        botEngineStyle: BotEngineStyle? = null,
+        botMoveDelayMs: Int? = null,
+        botBlunderGuard: Boolean? = null,
+        botHumanVariation: Boolean? = null,
+        botAutoStartNewGame: Boolean? = null
+    ) {
+        context.dataStore.edit { prefs ->
+            botPlayMode?.let { prefs[Keys.BOT_PLAY_MODE] = it.name }
+            botEngineStyle?.let { prefs[Keys.BOT_ENGINE_STYLE] = it.name }
+            botMoveDelayMs?.let { prefs[Keys.BOT_MOVE_DELAY_MS] = it.coerceIn(300, 5000) }
+            botBlunderGuard?.let { prefs[Keys.BOT_BLUNDER_GUARD] = it }
+            botHumanVariation?.let { prefs[Keys.BOT_HUMAN_VARIATION] = it }
+            botAutoStartNewGame?.let { prefs[Keys.BOT_AUTO_START_NEW_GAME] = it }
+        }
+    }
+
     suspend fun setDownloadUrls(maiaUrl: String, classifierUrl: String) {
         context.dataStore.edit { prefs ->
             prefs[Keys.MAIA_DOWNLOAD_URL] = maiaUrl.trim()
@@ -256,3 +315,4 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 }
+

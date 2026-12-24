@@ -41,6 +41,8 @@ import androidx.compose.material.icons.rounded.DragIndicator
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
@@ -500,6 +502,145 @@ internal fun MaiaCommandPillV2(
                     }
                 }
             }
+        }
+    }
+}
+
+
+@Composable
+internal fun BotQuickBar(
+    enabled: Boolean,
+    paused: Boolean,
+    status: String,
+    detail: String,
+    configLabel: String,
+    progress: Float,
+    onToggleBot: () -> Unit,
+    onTogglePause: () -> Unit,
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val accent = when {
+        !enabled -> Color(0xFF64748B)
+        paused -> Color(0xFFF59E0B)
+        status == "ERROR" -> Color(0xFFEF4444)
+        else -> Color(0xFF10B981)
+    }
+    val shape = RoundedCornerShape(15.dp)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Color(0xF2141D2E))
+            .border(1.dp, accent.copy(alpha = if (enabled) 0.65f else 0.35f), shape)
+            .padding(horizontal = 11.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { onToggleBot() }
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(9.dp)
+                        .clip(CircleShape)
+                        .background(accent)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = when {
+                            !enabled -> "BOT OFF"
+                            paused -> "BOT PAUSED"
+                            else -> "BOT ON  •  $status"
+                        },
+                        color = if (enabled) Color(0xFFF8FAFC) else Color(0xFFCBD5E1),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = detail,
+                        color = Color(0xFF94A3B8),
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (enabled) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFFF59E0B).copy(alpha = 0.14f))
+                        .clickable { onTogglePause() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                        contentDescription = if (paused) "Resume bot" else "Pause bot",
+                        tint = Color(0xFFFBBF24),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF1A2438))
+                    .clickable { onOpenSettings() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Settings,
+                    contentDescription = "Bot settings",
+                    tint = Color(0xFF24C5DE),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = configLabel,
+                color = Color(0xFF94A3B8),
+                fontSize = 9.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = if (enabled) "Tap BOT ON to stop" else "Tap BOT OFF to start",
+                color = if (enabled) accent else Color(0xFF64748B),
+                fontSize = 9.5.sp,
+                maxLines = 1
+            )
+        }
+
+        if (enabled && progress in 0.001f..0.999f) {
+            LinearProgressIndicator(
+                progress = { progress.coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
+                color = Color(0xFF24C5DE),
+                trackColor = Color(0xFF1E293B)
+            )
         }
     }
 }

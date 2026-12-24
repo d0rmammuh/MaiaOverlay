@@ -92,6 +92,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -110,6 +111,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.maiavision.assets.MaiaModelSlot
 import com.maiavision.assets.MaiaSlotStatus
+import com.maiavision.data.BotEngineStyle
+import com.maiavision.data.BotPlayMode
 import com.maiavision.data.OverlayPreferences
 import com.maiavision.data.SpeedPreset
 import com.maiavision.engine.MaiaDiagnosticsSnapshot
@@ -196,10 +199,26 @@ internal fun ProSettingsDrawer(
     onToggleRootRefresh144: () -> Unit,
     onSelectNeonTheme: (StudioNeonTheme) -> Unit,
     onUpdatePalette: (ArrowColorPalette) -> Unit,
-    onCheckAppUpdate: () -> Unit
+    onCheckAppUpdate: () -> Unit,
+    selectedTab: Int,
+    onSelectTab: (Int) -> Unit,
+    onToggleBot: () -> Unit,
+    onToggleBotPause: () -> Unit,
+    onSelectBotPlayMode: (BotPlayMode) -> Unit,
+    onSelectBotEngineStyle: (BotEngineStyle) -> Unit,
+    onBotDelayChange: (Int) -> Unit,
+    onBotDelayCommit: () -> Unit,
+    onToggleBotBlunderGuard: () -> Unit,
+    onToggleBotHumanVariation: () -> Unit,
+    onToggleBotAutoStartNewGame: () -> Unit,
+    onPlayBestMoveNow: () -> Unit
 ) {
-    var selectedTab by remember { mutableStateOf(0) }
     var activeSubScreen by remember { mutableStateOf(ProSubScreen.MAIN) }
+    LaunchedEffect(selectedTab) {
+        if (selectedTab == 2 && activeSubScreen != ProSubScreen.MAIN) {
+            activeSubScreen = ProSubScreen.MAIN
+        }
+    }
     var activeColorPicker by remember { mutableStateOf<ColorPickerTarget?>(null) }
     var pendingDeleteSlot by remember { mutableStateOf<MaiaModelSlot?>(null) }
 
@@ -278,7 +297,7 @@ internal fun ProSettingsDrawer(
                                         )
                                         val tc = if (state.detectedTimeControl.isNotEmpty()) " · ${state.detectedTimeControl}" else ""
                                         Text(
-                                            text = "v22.0 · ${state.site} · ${state.turnLabel}$tc",
+                                            text = "v22.1 · ${state.site} · ${state.turnLabel}$tc",
                                             color = ProColors.TextSecondary,
                                             fontSize = 11.sp,
                                             maxLines = 1,
@@ -298,7 +317,7 @@ internal fun ProSettingsDrawer(
                                 // Sticky 3-Tab Bar (44dp height, Cyan active state)
                                 ProTabBar(
                                     selectedTab = selectedTab,
-                                    onSelect = { selectedTab = it }
+                                    onSelect = { onSelectTab(it) }
                                 )
                             }
                         }
@@ -400,6 +419,22 @@ internal fun ProSettingsDrawer(
                                                 onOpenRootTurbo = { activeSubScreen = ProSubScreen.ROOT_TURBO }
                                             )
 
+                                            2 -> ProBotTab(
+                                                state = state,
+                                                onToggleBot = onToggleBot,
+                                                onToggleBotPause = onToggleBotPause,
+                                                onSelectBotPlayMode = onSelectBotPlayMode,
+                                                onSelectBotEngineStyle = onSelectBotEngineStyle,
+                                                onBotDelayChange = onBotDelayChange,
+                                                onBotDelayCommit = onBotDelayCommit,
+                                                onToggleBotBlunderGuard = onToggleBotBlunderGuard,
+                                                onToggleBotHumanVariation = onToggleBotHumanVariation,
+                                                onToggleBotAutoStartNewGame = onToggleBotAutoStartNewGame,
+                                                onPlayBestMoveNow = onPlayBestMoveNow,
+                                                onElo1Change = onElo1Change,
+                                                onEloCommit = onEloCommit
+                                            )
+
                                             else -> ProDisplayTab(
                                                 state = state,
                                                 useTwoColumns = isWideTabletSheet,
@@ -469,7 +504,7 @@ internal fun ProSettingsDrawer(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "Maia Vision v22.0 · Made by @Dormammuh · What's New",
+                                text = "Maia Vision v22.1 · Made by @Dormammuh · What's New",
                                 color = ProColors.TextMuted,
                                 fontSize = 10.5.sp
                             )
@@ -1656,6 +1691,255 @@ private fun ProDisplayTab(
     }
 }
 
+@Composable
+private fun ProBotTab(
+    state: WebHudUiState,
+    onToggleBot: () -> Unit,
+    onToggleBotPause: () -> Unit,
+    onSelectBotPlayMode: (BotPlayMode) -> Unit,
+    onSelectBotEngineStyle: (BotEngineStyle) -> Unit,
+    onBotDelayChange: (Int) -> Unit,
+    onBotDelayCommit: () -> Unit,
+    onToggleBotBlunderGuard: () -> Unit,
+    onToggleBotHumanVariation: () -> Unit,
+    onToggleBotAutoStartNewGame: () -> Unit,
+    onPlayBestMoveNow: () -> Unit,
+    onElo1Change: (Int) -> Unit,
+    onEloCommit: () -> Unit
+) {
+    val statusColor = when {
+        !state.botEnabled -> ProColors.TextMuted
+        state.botPaused || state.botStatus == "PAUSED" -> ProColors.WarningYellow
+        state.botStatus == "ERROR" -> ProColors.DangerRed
+        state.botStatus == "MOVING" -> ProColors.PrimaryCyan
+        else -> ProColors.SuccessGreen
+    }
+
+    // 1. Live status + master controls
+    ProSectionCard(heading = "Auto-Play Bot Control") {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = when {
+                        !state.botEnabled -> "Bot is OFF"
+                        state.botPaused -> "Bot is Paused"
+                        else -> "Bot is Running"
+                    },
+                    color = ProColors.TextPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = state.botStatusDetail,
+                    color = ProColors.TextSecondary,
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.sp,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(statusColor.copy(alpha = 0.15f))
+                    .padding(horizontal = 9.dp, vertical = 5.dp)
+            ) {
+                Text(
+                    text = if (state.botPaused) "PAUSED" else state.botStatus,
+                    color = statusColor,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        if (state.botEnabled && state.botDelayProgress > 0f) {
+            LinearProgressIndicator(
+                progress = { state.botDelayProgress.coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(3.dp)),
+                color = ProColors.PrimaryCyan,
+                trackColor = ProColors.ElevatedSurface
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (state.botEnabled) ProColors.DangerRed else ProColors.SuccessGreen)
+                .clickable { onToggleBot() },
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = if (state.botEnabled) "■  STOP BOT" else "▶  START BOT",
+                color = ComposeColor.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ProTogglePill(
+                label = when {
+                    !state.botEnabled -> "▶ Start & Play"
+                    state.botPaused -> "▶ Resume"
+                    else -> "⏸ Pause"
+                },
+                active = state.botEnabled && !state.botPaused,
+                modifier = Modifier.weight(1f),
+                onClick = onToggleBotPause
+            )
+            ProTogglePill(
+                label = "⚡ Best Move Now",
+                active = false,
+                modifier = Modifier.weight(1f),
+                onClick = onPlayBestMoveNow
+            )
+        }
+
+        Text(
+            text = "One-shot works even while BOT is OFF. Bot never auto-starts after app restart.",
+            color = ProColors.TextMuted,
+            fontSize = 10.5.sp,
+            lineHeight = 14.sp
+        )
+    }
+
+    // 2. Which side the bot controls
+    ProSectionCard(heading = "Bot Play Mode") {
+        Text(
+            text = state.prefs.botPlayMode.label,
+            color = ProColors.PrimaryCyan,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        ProSegmentedControl(
+            options = listOf("My Side", "White", "Black", "Both"),
+            selectedIndex = BotPlayMode.entries.indexOf(state.prefs.botPlayMode).coerceAtLeast(0),
+            onSelect = { idx -> BotPlayMode.entries.getOrNull(idx)?.let(onSelectBotPlayMode) }
+        )
+        Text(
+            text = when (state.prefs.botPlayMode) {
+                BotPlayMode.MY_SIDE -> "Bot plays only your side; opponent moves normally."
+                BotPlayMode.WHITE -> "Bot always controls White pieces."
+                BotPlayMode.BLACK -> "Bot always controls Black pieces."
+                BotPlayMode.BOTH -> "Self-play mode: bot moves on both sides until stopped."
+            },
+            color = ProColors.TextSecondary,
+            fontSize = 11.sp,
+            lineHeight = 15.sp
+        )
+    }
+
+    // 3. Engine choice + Maia strength + safety filters
+    ProSectionCard(heading = "Move Engine & Safety") {
+        ProSegmentedControl(
+            options = listOf("Hybrid", "Maia", "Stockfish"),
+            selectedIndex = BotEngineStyle.entries.indexOf(state.prefs.botEngineStyle).coerceAtLeast(0),
+            onSelect = { idx -> BotEngineStyle.entries.getOrNull(idx)?.let(onSelectBotEngineStyle) }
+        )
+        Text(
+            text = when (state.prefs.botEngineStyle) {
+                BotEngineStyle.HYBRID -> "Maia human candidates protected by Stockfish/Blunder guard."
+                BotEngineStyle.MAIA_HUMAN -> "Human-style Maia moves chosen from the model's top policy."
+                BotEngineStyle.STOCKFISH -> "Strongest Stockfish move. Arrows stay hidden if you disabled them."
+            },
+            color = ProColors.TextSecondary,
+            fontSize = 11.sp,
+            lineHeight = 15.sp
+        )
+        HorizontalDivider(color = ProColors.Divider, thickness = 1.dp)
+        if (state.prefs.botEngineStyle != BotEngineStyle.STOCKFISH) {
+            ProCompactSlider(
+                label = "Maia Strength (ELO)",
+                value = state.prefs.maiaElo1,
+                minValue = 600,
+                maxValue = 2600,
+                step = 50,
+                accent = ProColors.SecondaryPurple,
+                onValueChange = onElo1Change,
+                onFinished = onEloCommit
+            )
+            HorizontalDivider(color = ProColors.Divider, thickness = 1.dp)
+        }
+        ProSettingRow(
+            title = "Blunder Guard",
+            description = "Reject moves flagged in analysis.blunderMoves when a safe alternative exists",
+            icon = Icons.Rounded.Shield,
+            iconTint = ProColors.SuccessGreen,
+            checked = state.prefs.botBlunderGuard,
+            onToggle = onToggleBotBlunderGuard
+        )
+        ProSettingRow(
+            title = "Human Variation",
+            description = "Pick from top Maia candidates and vary move delay slightly",
+            icon = Icons.Rounded.Psychology,
+            iconTint = ProColors.SecondaryPurple,
+            checked = state.prefs.botHumanVariation,
+            onToggle = onToggleBotHumanVariation
+        )
+    }
+
+    // 4. Move pacing + lifecycle preference
+    ProSectionCard(heading = "Pace & Session Safety") {
+        ProCompactSlider(
+            label = "Base Move Delay",
+            value = state.prefs.botMoveDelayMs,
+            minValue = 300,
+            maxValue = 5000,
+            step = 100,
+            valueSuffix = " ms",
+            infoNote = "Base pause after analysis finishes. Human Variation adds ±random timing around this value.",
+            onValueChange = onBotDelayChange,
+            onFinished = onBotDelayCommit
+        )
+        HorizontalDivider(color = ProColors.Divider, thickness = 1.dp)
+        ProSettingRow(
+            title = "Auto-Play Next Game",
+            description = "Off by default: bot pauses on a new game until you press Resume. Review/history/background always pause.",
+            icon = Icons.Rounded.Refresh,
+            iconTint = ProColors.WarningYellow,
+            checked = state.prefs.botAutoStartNewGame,
+            onToggle = onToggleBotAutoStartNewGame
+        )
+    }
+
+    // 5. Activity feed
+    ProSectionCard(heading = "Recent Bot Activity") {
+        if (state.botRecentMoves.isEmpty()) {
+            Text(
+                text = "No bot moves executed yet in this session.",
+                color = ProColors.TextMuted,
+                fontSize = 11.5.sp
+            )
+        } else {
+            state.botRecentMoves.asReversed().forEach { entry ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(ProColors.PrimaryCyan))
+                    Text(
+                        text = entry,
+                        color = ProColors.TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        }
+    }
+}
+
 // ═══════════════════════════════════════════════════════════════════════════════
 // GLOBAL REUSABLE COMPONENT SYSTEM (Section 8 Rules)
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -1668,7 +1952,8 @@ private fun ProTabBar(
     val tabs = listOf(
         Triple("Play", Icons.Rounded.PlayArrow, 0),
         Triple("Engine", Icons.Rounded.Settings, 1),
-        Triple("Display", Icons.Rounded.Tv, 2)
+        Triple("Bot", Icons.Rounded.Psychology, 2),
+        Triple("Display", Icons.Rounded.Tv, 3)
     )
     Row(
         modifier = Modifier
@@ -1708,12 +1993,12 @@ private fun ProTabBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center
             ) {
-                Icon(icon, contentDescription = null, tint = contentCol, modifier = Modifier.size(15.dp))
-                Spacer(Modifier.width(5.dp))
+                Icon(icon, contentDescription = null, tint = contentCol, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(4.dp))
                 Text(
                     text = label,
                     color = if (selected) ProColors.TextPrimary else contentCol,
-                    fontSize = 12.5.sp,
+                    fontSize = 11.5.sp,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                 )
             }
