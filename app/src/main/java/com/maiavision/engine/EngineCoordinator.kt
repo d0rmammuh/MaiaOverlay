@@ -151,7 +151,8 @@ class EngineCoordinator(
         board: ChessBoard,
         history: List<ChessBoard>,
         prefs: OverlayPreferences,
-        opponentRating: Int? = null
+        opponentRating: Int? = null,
+        isTimeScramble: Boolean = false
     ) {
         val fen = board.toFen()
         val key = buildCacheKey(fen, prefs)
@@ -271,7 +272,8 @@ class EngineCoordinator(
             } else {
                 refinedTop
             }
-            if (prefs.maiaHumanLookahead && maiaEngine.isLoaded && lookaheadPool.size >= 2) {
+            // v21.1 Bullet Time-Scramble (<20s): skip 2-ply lookahead for instant 0-ply Maia speed
+            if (!isTimeScramble && prefs.maiaHumanLookahead && maiaEngine.isLoaded && lookaheadPool.size >= 2) {
                 val lookaheadRes = maiaEngine.refineWithHumanLookahead(
                     board = board,
                     history = history,
@@ -291,11 +293,11 @@ class EngineCoordinator(
                 }
             }
 
-            // Stage 1.75 (v20.3 Blunder-Free Maia-Only Human Continuation Line: e4 → c5 (48%) → Nf3)
+            // Stage 1.75 (v21.1 Net-SEE Blunder-Free Maia-Only Human Continuation Line: e4 → c5 (48%) → Nf3)
             val initialContRoot = if (maiaActive && refinedTop.isNotEmpty()) {
                 refinedTop.firstOrNull { cand ->
                     val after = try { board.applyMove(cand.move) } catch (_: Exception) { null }
-                    after == null || TacticalScanner.computeStaticExchangeGain(after, cand.move.to, after.sideToMove) < 3
+                    after == null || computeNetHangingLoss(board, after, cand.move) < 3
                 } ?: refinedTop.first()
             } else {
                 refinedMaia1
@@ -400,6 +402,9 @@ class EngineCoordinator(
         val sf2Cp = res.altStockfishMoves.getOrNull(0)?.centipawns?.times(moverSign)
         val sf3Cp = res.altStockfishMoves.getOrNull(1)?.centipawns?.times(moverSign)
 
+        val totalPieces = (0..63).count { board.pieceAtIndex(it) != null }
+        val isEndgame = totalPieces <= 10
+
         val blunderMap = LinkedHashMap<Move, String>(3)
         var primaryUnsafe: Move? = null
         var primaryReason: String? = null
@@ -414,7 +419,8 @@ class EngineCoordinator(
                 sfBestCp = sfBestCp,
                 sf2Cp = sf2Cp,
                 sf3Cp = sf3Cp,
-                altStockfishMoves = res.altStockfishMoves
+                altStockfishMoves = res.altStockfishMoves,
+                isEndgame = isEndgame
             )
             if (reason != null) {
                 blunderMap[rec.move] = reason
@@ -426,8 +432,29 @@ class EngineCoordinator(
         }
 
         if (blunderMap.isEmpty()) return res
-        // v21.0: Automatically promote safe Maia moves ahead of flagged blunders so #1 Safe is always slot 1
-        val reorderedMaia = res.maiaTopMoves.sortedBy { if (blunderMap.containsKey(it.move)) 1 else 0 }
+
+        // v21.1: Promote safe Maia moves ahead of flagged blunders so #1 Safe is always slot 1
+        var reorderedMaia = res.maiaTopMoves.sortedBy { if (blunderMap.containsKey(it.move)) 1 else 0 }
+
+        // v21.1 "Always 1 Safe Move" Guarantee: never leave the player with 3 red "Don't Play" moves and zero safe option!
+        val hasSafeMaia = reorderedMaia.any { !blunderMap.containsKey(it.move) }
+        if (!hasSafeMaia) {
+            if (sfBest != null) {
+                val safeFallback = sfBest.copy(
+                    tagText = if (isEndgame) "Endgame Safe" else "Safe ${sfBest.tagText}"
+                )
+                reorderedMaia = (listOf(safeFallback) + reorderedMaia.filter { it.move != sfBest.move }).take(3)
+            } else {
+                // Stage 1 before Stockfish arrives: unflag the top Maia move if it doesn't allow Mate-in-1
+                val fallbackMove = reorderedMaia.firstOrNull { blunderMap[it.move] != "Mate in 1!" } ?: reorderedMaia.first()
+                blunderMap.remove(fallbackMove.move)
+                if (primaryUnsafe == fallbackMove.move) {
+                    primaryUnsafe = null
+                    primaryReason = null
+                }
+            }
+        }
+
         return res.copy(
             maiaTopMoves = reorderedMaia,
             maia1 = reorderedMaia.firstOrNull() ?: res.maia1,
@@ -438,6 +465,32 @@ class EngineCoordinator(
         )
     }
 
+    /**
+     * v21.1 Net-SEE Helper: subtracts the value of the piece we just captured (including en passant)
+     * and never flags checking moves via raw 1-ply SEE alone (since checks/mates are forcing tactics).
+     */
+    private fun computeNetHangingLoss(board: ChessBoard, afterMove: ChessBoard, move: Move): Int {
+        // Checking moves (e.g. Nxd1+, Nxe2+, Ne4+) are forcing tactics — let Stockfish verify them, not raw SEE
+        if (afterMove.isInCheck(afterMove.sideToMove)) return 0
+        val rawSeeLoss = TacticalScanner.computeStaticExchangeGain(afterMove, move.to, afterMove.sideToMove)
+        if (rawSeeLoss <= 0) return 0
+        val capturedPiece = board.pieceAt(move.to)
+        val capturedVal = when {
+            capturedPiece != null -> pieceValQuick(capturedPiece.type)
+            board.pieceAt(move.from)?.type == com.maiavision.chess.PieceType.PAWN && move.to == board.enPassantSquare -> 1
+            else -> 0
+        }
+        return (rawSeeLoss - capturedVal).coerceAtLeast(0)
+    }
+
+    private fun pieceValQuick(type: com.maiavision.chess.PieceType): Int = when (type) {
+        com.maiavision.chess.PieceType.PAWN -> 1
+        com.maiavision.chess.PieceType.KNIGHT, com.maiavision.chess.PieceType.BISHOP -> 3
+        com.maiavision.chess.PieceType.ROOK -> 5
+        com.maiavision.chess.PieceType.QUEEN -> 9
+        com.maiavision.chess.PieceType.KING -> 100
+    }
+
     private fun evaluateMoveBlunderReason(
         board: ChessBoard,
         move: Move,
@@ -446,8 +499,14 @@ class EngineCoordinator(
         sfBestCp: Int?,
         sf2Cp: Int?,
         sf3Cp: Int?,
-        altStockfishMoves: List<EngineMoveRecommendation>
+        altStockfishMoves: List<EngineMoveRecommendation>,
+        isEndgame: Boolean = false
     ): String? {
+        // v21.1 Endgame Precision Guard: tighter cp drop thresholds when <= 10 pieces remain
+        val altDropThreshold = if (isEndgame) 85 else 135
+        val cliff2Threshold = if (isEndgame) 120 else 180
+        val cliff3Threshold = if (isEndgame) 170 else 240
+
         // 1) Check if this move is in Stockfish MultiPV #2 / #3
         val matchingAlt = altStockfishMoves.firstOrNull { it.move == move }
         if (matchingAlt != null) {
@@ -458,7 +517,7 @@ class EngineCoordinator(
             val altCp = matchingAlt.centipawns?.times(moverSign)
             if (sfBestCp != null && altCp != null) {
                 val drop = sfBestCp - altCp
-                if (drop >= 135) return "-${String.format("%.1f", drop / 100.0)}"
+                if (drop >= altDropThreshold) return "-${String.format("%.1f", drop / 100.0)}"
             }
             return null
         }
@@ -468,15 +527,15 @@ class EngineCoordinator(
             return "Misses M$sfBestMate"
         }
 
-        // Fast 1-ply sanity check: does it hang the moved piece (SEE >= 3) or allow immediate Mate-in-1?
+        // Fast 1-ply sanity check: Net-SEE hanging piece (>= 3 net loss) or immediate Mate-in-1
         val afterMove = try {
             board.applyMove(move)
         } catch (_: Exception) {
             return null
         }
-        val seeLoss = TacticalScanner.computeStaticExchangeGain(afterMove, move.to, afterMove.sideToMove)
-        if (seeLoss >= 3) {
-            return "Hangs -$seeLoss"
+        val netSeeLoss = computeNetHangingLoss(board, afterMove, move)
+        if (netSeeLoss >= 3) {
+            return "Hangs -$netSeeLoss"
         }
         val oppMoves = MoveGenerator.generateLegalMoves(afterMove)
         val allowsMateIn1 = oppMoves.any { oppMove ->
@@ -488,10 +547,10 @@ class EngineCoordinator(
         }
 
         // Only-move / sharp tactical cliff where SF #1 crushes everything outside Top-3
-        if (sfBestCp != null && sf2Cp != null && (sfBestCp - sf2Cp) >= 180) {
+        if (sfBestCp != null && sf2Cp != null && (sfBestCp - sf2Cp) >= cliff2Threshold) {
             return "-${String.format("%.1f", (sfBestCp - sf2Cp) / 100.0)}+"
         }
-        if (sfBestCp != null && sf3Cp != null && (sfBestCp - sf3Cp) >= 240) {
+        if (sfBestCp != null && sf3Cp != null && (sfBestCp - sf3Cp) >= cliff3Threshold) {
             return "Blunder (-${String.format("%.1f", (sfBestCp - sf3Cp) / 100.0)}+)"
         }
         return null

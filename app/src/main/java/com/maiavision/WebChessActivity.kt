@@ -14,7 +14,6 @@ import android.graphics.LinearGradient
 import android.graphics.Shader
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.Region
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
@@ -23,16 +22,10 @@ import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
-import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
-import android.view.InputDevice
-import android.view.MotionEvent
-import android.view.ViewConfiguration
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.webkit.CookieManager
@@ -220,7 +213,7 @@ import kotlin.math.sin
 
 
 
-private data class ArrowColorPalette(
+internal data class ArrowColorPalette(
     val maia1Hex: String = "#10B981",     // Vibrant Emerald (Maia #1)
     val maia2Hex: String = "#F59E0B",     // Warm Amber Gold (Maia #2 / Alt #2)
     val maia3Hex: String = "#A855F7",     // Electric Violet (Maia #3 / Alt #3)
@@ -228,7 +221,7 @@ private data class ArrowColorPalette(
     val threatHex: String = "#EF4444"     // Crimson Red (Opponent Threat)
 )
 
-private val PRESET_ARROW_SWATCHES = listOf(
+internal val PRESET_ARROW_SWATCHES = listOf(
     "#10B981", // Emerald
     "#38BDF8", // Sky Blue
     "#F59E0B", // Amber Gold
@@ -239,7 +232,7 @@ private val PRESET_ARROW_SWATCHES = listOf(
     "#84CC16"  // Lime
 )
 
-private enum class MoveBadgeTier(
+internal enum class MoveBadgeTier(
     val symbol: String,
     val label: String,
     val colorHex: String,
@@ -272,13 +265,13 @@ private enum class MoveBadgeTier(
     }
 }
 
-private data class LiveMoveBadge(
+internal data class LiveMoveBadge(
     val targetSquare: Square,
     val tier: MoveBadgeTier,
     val deltaPawns: Float? = null
 )
 
-private data class PreMovePreviewItem(
+internal data class PreMovePreviewItem(
     val uci: String,
     val tier: MoveBadgeTier,
     val evalLabel: String,
@@ -294,7 +287,7 @@ private data class PreMovePreviewItem(
     val isRecommendedSafe: Boolean = false
 )
 
-private data class WebHudUiState(
+internal data class WebHudUiState(
     val prefs: OverlayPreferences = OverlayPreferences(),
     val pureStockfishMode: Boolean = false,
     val site: String = "Chess.com",
@@ -413,6 +406,7 @@ class WebChessActivity : ComponentActivity() {
     private var lastGameUrlKey: String = ""
     private var lastOpeningExplorerFen: String = ""
     private var lowClockAlerted: Boolean = false
+    private var isTimeScrambleMode: Boolean = false
     private var gameInitialClockSec: Int = 0
     @Volatile private var userCustomizedSfDepth: Boolean = false
     private var lastMateAlertFen: String = ""
@@ -431,10 +425,6 @@ class WebChessActivity : ComponentActivity() {
     private var modelDownloadJob: Job? = null
     private var lastPlayedUci: String? = null
     private var lastBestBeforeMove: String? = null
-    private val arrowMoveHandler = Handler(Looper.getMainLooper())
-    private val arrowMoveCallbackToken = Any()
-    private var lastArrowMoveAtMs: Long = 0L
-    @Volatile private var lastSiteBoardFlipped: Boolean = false
 
     private val maiaModelPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -635,7 +625,6 @@ class WebChessActivity : ComponentActivity() {
             )
             isClickable = false
             isFocusable = false
-            onArrowTap = { move -> performMoveFromArrow(move) }
         }
 
         val composeHud = ComposeView(this).apply {
@@ -918,13 +907,16 @@ class WebChessActivity : ComponentActivity() {
 
     private fun handleIncomingEvaluation(res: AnalysisResult) {
         if (res.isAnalyzing) return
+        val mateVal = res.evalWhiteMate
+        val cpVal = res.evalWhiteCp
         val newCp = when {
-            res.evalWhiteMate != null -> if (res.evalWhiteMate!! > 0) 1500 else -1500
-            res.evalWhiteCp != null -> res.evalWhiteCp!!
+            mateVal != null -> if (mateVal > 0) 1500 else -1500
+            cpVal != null -> cpVal
             else -> return
         }
 
-        if (pendingBadgeEval && lastMoveToSquare != null && (pendingBadgeFen.isEmpty() || res.fen == pendingBadgeFen)) {
+        val targetSq = lastMoveToSquare
+        if (pendingBadgeEval && targetSq != null && (pendingBadgeFen.isEmpty() || res.fen == pendingBadgeFen)) {
             pendingBadgeEval = false
             prevEvalWhiteCp = newCp
 
@@ -941,7 +933,7 @@ class WebChessActivity : ComponentActivity() {
             val tier = MoveBadgeTier.fromClassification(cls)
 
             activeMoveBadge = LiveMoveBadge(
-                targetSquare = lastMoveToSquare!!,
+                targetSquare = targetSq,
                 tier = tier,
                 deltaPawns = gameReview.lastDeltaPawns
             )
@@ -996,8 +988,9 @@ class WebChessActivity : ComponentActivity() {
             val safeAltMaia = maiaTop.drop(1).firstOrNull { it.move !in res.blunderMoves }
             val safeSuggestion = safeAltMaia?.let { formatMoveSan(it.move) } ?: sfSan
 
+            val mateCount = res.evalWhiteMate
             safetyNote = when {
-                res.evalWhiteMate != null && abs(res.evalWhiteMate!!) <= 4 -> "👑 Mate in ${abs(res.evalWhiteMate!!)}"
+                mateCount != null && abs(mateCount) <= 4 -> "👑 Mate in ${abs(mateCount)}"
                 maia1BlunderReason != null -> {
                     val altText = if (safeSuggestion != null) " • Safe: $safeSuggestion" else ""
                     "⛔ Don't play $maia1San ($maia1BlunderReason)$altText"
@@ -1209,9 +1202,10 @@ class WebChessActivity : ComponentActivity() {
             trap != null && trap.isDefense -> "⚠ ${trap.name}: ${trap.hint}" to 4
             trap != null && !trap.isDefense -> "🎯 ${trap.name}: ${trap.hint}" to 5
             hudState.opponentBlunderBanner != null -> hudState.opponentBlunderBanner to 2
-            hudState.safetyGuardNote != null && (hudState.safetyGuardNote!!.startsWith("⛔") || hudState.safetyGuardNote!!.startsWith("⚠")) -> hudState.safetyGuardNote to 3
+            hudState.safetyGuardNote?.let { it.startsWith("⛔") || it.startsWith("⚠") } == true -> hudState.safetyGuardNote to 3
             else -> null to 0
         }
+        arrowCanvas.isTimeScramble = isTimeScrambleMode
         arrowCanvas.updateVisualState(
             res = lastAnalysis,
             p = currentPrefs,
@@ -1330,7 +1324,7 @@ class WebChessActivity : ComponentActivity() {
         tacticalMotifs = TacticalScanner.findTacticalMotifs(effective)
         updateArrowCanvasVisibility()
         pushCanvasState()
-        engineCoordinator.analyzePosition(effective, historyBuffer.toList(), currentPrefs, opponentRating = hudState.opponentRating)
+        engineCoordinator.analyzePosition(effective, historyBuffer.toList(), currentPrefs, opponentRating = hudState.opponentRating, isTimeScramble = isTimeScrambleMode)
     }
 
     private fun selectSpeedPreset(preset: SpeedPreset) {
@@ -1345,6 +1339,7 @@ class WebChessActivity : ComponentActivity() {
     }
 
     private fun applyAutoTimeControl(clockSec: Int) {
+        isTimeScrambleMode = clockSec in 1..20
         if (clockSec in 1..20 && !lowClockAlerted) {
             lowClockAlerted = true
             triggerSubtleAlertHaptic()
@@ -1428,6 +1423,11 @@ class WebChessActivity : ComponentActivity() {
                 stockfishFullStrength = currentPrefs.stockfishFullStrength,
                 stockfishCustomElo = currentPrefs.stockfishCustomElo
             )
+            prefsRepo.setStockfishConfig(
+                depth = currentPrefs.stockfishDepth,
+                moveTimeMs = currentPrefs.stockfishMoveTimeMs,
+                useMoveTime = currentPrefs.useStockfishMoveTime
+            )
         }
     }
 
@@ -1451,150 +1451,6 @@ class WebChessActivity : ComponentActivity() {
         }
     }
 
-    private fun performMoveFromArrow(move: Move) {
-        val board = lastBoard ?: return
-        val now = SystemClock.uptimeMillis()
-        if (now - lastArrowMoveAtMs < 450L) return
-
-        val matchingLegalMoves = MoveGenerator.generateLegalMoves(board).filter {
-            it.from == move.from && it.to == move.to
-        }
-        if (matchingLegalMoves.isEmpty()) {
-            Toast.makeText(
-                this,
-                "Move ${move.toUci()} is not available for the current turn",
-                Toast.LENGTH_SHORT
-            ).show()
-            return
-        }
-
-        val promotionChar = when {
-            move.promotion != null -> move.promotion.promoChar.toString()
-            matchingLegalMoves.first().promotion != null -> "q"
-            else -> ""
-        }
-        lastArrowMoveAtMs = now
-        triggerSubtleAlertHaptic()
-
-        val fromAlg = move.from.toAlgebraic()
-        val toAlg = move.to.toAlgebraic()
-        val js = """
-            (function(){
-              try {
-                var boards = document.querySelectorAll('wc-chess-board, chess-board, [data-cy="board"]');
-                var from = '$fromAlg', to = '$toAlg', promo = '$promotionChar';
-                for (var i = 0; i < boards.length; i++) {
-                  var g = boards[i] && boards[i].game;
-                  if (!g || typeof g.move !== 'function' || typeof g.getLegalMoves !== 'function') continue;
-                  var legal = g.getLegalMoves() || [];
-                  var found = null;
-                  for (var j = 0; j < legal.length; j++) {
-                    var m = legal[j];
-                    if (m.from !== from || m.to !== to) continue;
-                    var mp = String(m.promotion || '').toLowerCase();
-                    mp = ({queen:'q', rook:'r', bishop:'b', knight:'n'})[mp] || mp;
-                    if (!promo || !mp || mp === promo) { found = m; break; }
-                  }
-                  if (!found) return 'fallback';
-                  var payload = Object.assign({}, found, { animate: true, userGenerated: true });
-                  if (found.promotion || promo) payload.promotion = promo || 'q';
-                  g.move(payload);
-                  return 'api-ok';
-                }
-                return 'fallback';
-              } catch (e) { return 'fallback'; }
-            })();
-        """.trimIndent()
-
-        webView.evaluateJavascript(js) { result ->
-            if (result?.trim('"') == "api-ok") {
-                arrowMoveHandler.postAtTime(
-                    Runnable { afterWebMoveDispatched(promotionChar) },
-                    arrowMoveCallbackToken,
-                    SystemClock.uptimeMillis() + 180L
-                )
-            } else {
-                performNativeBoardDrag(move, promotionChar)
-            }
-        }
-    }
-
-    private fun performNativeBoardDrag(move: Move, promotionChar: String) {
-        val fromPt = arrowCanvas.viewSquareCenter(move.from, lastSiteBoardFlipped)
-        val toPt = arrowCanvas.viewSquareCenter(move.to, lastSiteBoardFlipped)
-        if (fromPt == null || toPt == null) return
-
-        val sx = fromPt.first
-        val sy = fromPt.second
-        val ex = toPt.first
-        val ey = toPt.second
-        val downTime = SystemClock.uptimeMillis()
-
-        dispatchWebTouch(MotionEvent.ACTION_DOWN, sx, sy, downTime)
-        for (step in 1..5) {
-            val fraction = step / 6f
-            arrowMoveHandler.postAtTime(
-                Runnable {
-                    dispatchWebTouch(
-                        MotionEvent.ACTION_MOVE,
-                        sx + (ex - sx) * fraction,
-                        sy + (ey - sy) * fraction,
-                        downTime
-                    )
-                },
-                arrowMoveCallbackToken,
-                downTime + step * 20L
-            )
-        }
-        arrowMoveHandler.postAtTime(
-            Runnable {
-                dispatchWebTouch(MotionEvent.ACTION_UP, ex, ey, downTime)
-                arrowMoveHandler.postAtTime(
-                    Runnable { afterWebMoveDispatched(promotionChar) },
-                    arrowMoveCallbackToken,
-                    SystemClock.uptimeMillis() + 180L
-                )
-            },
-            arrowMoveCallbackToken,
-            downTime + 130L
-        )
-    }
-
-    private fun dispatchWebTouch(action: Int, x: Float, y: Float, downTime: Long) {
-        val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0)
-        event.source = InputDevice.SOURCE_TOUCHSCREEN
-        try {
-            webView.dispatchTouchEvent(event)
-        } finally {
-            event.recycle()
-        }
-    }
-
-    private fun afterWebMoveDispatched(promotionChar: String) {
-        if (promotionChar.isNotEmpty()) {
-            val role = when (promotionChar) {
-                "r" -> "rook"
-                "b" -> "bishop"
-                "n" -> "knight"
-                else -> "queen"
-            }
-            val promoJs = """
-                (function(){
-                  var piece = document.querySelector('#promotion-choice piece.$role, .promotion-choice piece.$role');
-                  if (!piece) return false;
-                  var target = piece.closest('square') || piece.parentElement || piece;
-                  target.click();
-                  return true;
-                })();
-            """.trimIndent()
-            webView.evaluateJavascript(promoJs, null)
-        }
-        webView.evaluateJavascript(
-            "window.__maiaPrevGrid = null; if (window.__maiaForceTick) window.__maiaForceTick();",
-            null
-        )
-    }
-
     private fun updateArrowCanvasVisibility() {
         val board = lastBoard
         val isMyTurn = if (!hudState.myTurnOnly || board == null) {
@@ -1608,7 +1464,7 @@ class WebChessActivity : ComponentActivity() {
 
     private fun reanalyzeCurrentPosition() {
         val board = lastBoard ?: return
-        engineCoordinator.analyzePosition(board, historyBuffer.toList(), currentPrefs, opponentRating = hudState.opponentRating)
+        engineCoordinator.analyzePosition(board, historyBuffer.toList(), currentPrefs, opponentRating = hudState.opponentRating, isTimeScramble = isTimeScrambleMode)
     }
 
     private fun injectDomObserverJs() {
@@ -2234,7 +2090,6 @@ class WebChessActivity : ComponentActivity() {
                 val obj = JSONObject(jsonStr)
                 val fen = obj.optString("fen", "")
                 val flipped = obj.optBoolean("flipped", false)
-                lastSiteBoardFlipped = flipped
                 val site = obj.optString("site", "Web")
                 val turnSrc = obj.optString("turnSrc", "")
                 val playerIsWhite = obj.optBoolean("playerWhite", !flipped)
@@ -2361,7 +2216,7 @@ class WebChessActivity : ComponentActivity() {
 
                     // Engine-First Priority: check Ponder Cache & launch Maia/Stockfish BEFORE tactical scanners!
                     if (legalNow.isNotEmpty()) {
-                        engineCoordinator.analyzePosition(parsed, historyBuffer.toList(), currentPrefs, opponentRating = oppRating ?: hudState.opponentRating)
+                        engineCoordinator.analyzePosition(parsed, historyBuffer.toList(), currentPrefs, opponentRating = oppRating ?: hudState.opponentRating, isTimeScramble = isTimeScrambleMode)
                     } else {
                         engineCoordinator.clearAnalysis()
                     }
@@ -2440,8 +2295,6 @@ class WebChessActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        arrowMoveHandler.removeCallbacksAndMessages(arrowMoveCallbackToken)
-        arrowCanvas.onArrowTap = null
         if (rootRefresh144) {
             kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
                 RootTurboManager.restoreRefreshRateIfLocked()
@@ -3026,1140 +2879,54 @@ private fun WebStudioHudOverlay(
             exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(tween(180)),
             modifier = Modifier.align(Alignment.CenterEnd)
         ) {
-            val drawerShape = if (isDockedPanel) {
-                RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp, topEnd = 0.dp, bottomEnd = 0.dp)
-            } else {
-                RoundedCornerShape(26.dp)
-            }
-            val drawerBaseMod = if (isDockedPanel) {
-                Modifier
-                    .width(332.dp)
-                    .fillMaxHeight()
-            } else {
-                Modifier
-                    .widthIn(min = 296.dp, max = 338.dp)
-                    .padding(bottom = 64.dp)
-            }
-            Box(
-                modifier = drawerBaseMod
-                    .clip(drawerShape)
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                theme.surfaceTint.copy(alpha = 0.96f),
-                                ComposeColor(0xF5070B19),
-                                ComposeColor(0xF7090D1F)
-                            )
-                        )
-                    )
-                    .border(
-                        width = 1.4.dp,
-                        brush = Brush.linearGradient(
-                            listOf(
-                                ComposeColor(0xFF00D4FF),
-                                ComposeColor(0xFF3B82F6),
-                                ComposeColor(0xFF8B5CF6),
-                                ComposeColor(0xFFD946EF)
-                            )
-                        ),
-                        shape = drawerShape
-                    )
-            ) {
-                Column(
-                    modifier = Modifier
-                        .verticalScroll(rememberScrollState())
-                        .padding(13.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    // Neon Header with Glowing Knight Emblem
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        IconButton(onClick = onBack, modifier = Modifier.size(30.dp)) {
-                            Icon(
-                                Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "Back",
-                                tint = ComposeColor(0xFFCBD5E1),
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        Image(
-                            painter = painterResource(id = R.drawable.ic_maia_vision_logo),
-                            contentDescription = "Maia Vision",
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                        )
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable { onOpenChangelog() }
-                        ) {
-                            Text(
-                                text = "Maia Vision",
-                                color = ComposeColor.White,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                            val tc = if (state.detectedTimeControl.isNotEmpty()) " • ${state.detectedTimeControl}" else ""
-                            val modeTag = if (state.isPuzzleMode) " • Deep" else ""
-                            Text(
-                                text = "v20.5 • ${state.site} • ${state.turnLabel}$tc$modeTag",
-                                color = theme.primary,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        IconButton(onClick = onTogglePanel, modifier = Modifier.size(30.dp)) {
-                            Icon(
-                                Icons.Rounded.Close,
-                                contentDescription = "Close",
-                                tint = ComposeColor(0xFF94A3B8),
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-
-                    // 3-Tab Neon Segmented Bar (Play | Engine | Display)
-                    NeonSegmentedTabs(
-                        selectedTab = selectedTab,
-                        theme = theme,
-                        onSelect = { selectedTab = it }
-                    )
-
-                    // Smooth Slide Transition between Tabs
-                    AnimatedContent(
-                        targetState = selectedTab,
-                        transitionSpec = {
-                            if (targetState > initialState) {
-                                (slideInHorizontally(tween(240)) { it / 3 } + fadeIn(tween(200)))
-                                    .togetherWith(slideOutHorizontally(tween(200)) { -it / 3 } + fadeOut(tween(150)))
-                            } else {
-                                (slideInHorizontally(tween(240)) { -it / 3 } + fadeIn(tween(200)))
-                                    .togetherWith(slideOutHorizontally(tween(200)) { it / 3 } + fadeOut(tween(150)))
-                            }
-                        },
-                        label = "studioTabSlide"
-                    ) { tab ->
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(9.dp)
-                        ) {
-                            when (tab) {
-                                0 -> {
-                                    // TAB 0: PLAY
-                                    NeonGlassCard(theme = theme) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(9.dp)
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(30.dp)
-                                                    .clip(RoundedCornerShape(9.dp))
-                                                    .background(theme.primary.copy(alpha = 0.16f))
-                                                    .border(1.dp, theme.primary.copy(alpha = 0.4f), RoundedCornerShape(9.dp)),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Icon(Icons.Rounded.GpsFixed, contentDescription = null, tint = theme.primary, modifier = Modifier.size(17.dp))
-                                            }
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = state.openingName,
-                                                    color = ComposeColor.White,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                val accText = if (state.moveCount >= 2) {
-                                                    "Live Accuracy: ${state.accuracyPct}% • ${state.moveCount} moves"
-                                                } else {
-                                                    "Ready for live move tracking"
-                                                }
-                                                Text(
-                                                    text = accText,
-                                                    color = ComposeColor(0xFF7E8CA6),
-                                                    fontSize = 10.sp,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    if (state.humanEngineSplitNote != null) {
-                                        HumanEngineSplitBanner(
-                                            splitNote = state.humanEngineSplitNote,
-                                            theme = theme
-                                        )
-                                    }
-
-                                    if (state.openingBookStrip != null) {
-                                        NeonGlassCard(
-                                            theme = theme,
-                                            accentBorder = ComposeColor(0xFF10B981)
-                                        ) {
-                                            Text(
-                                                text = state.openingBookStrip,
-                                                color = ComposeColor(0xFF6EE7B7),
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                        }
-                                    }
-
-                                    // Auto-Match Opp ELO Card with Glowing Offset Chips
-                                    NeonGlassCard(theme = theme) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable { onToggleAutoMatchElo() },
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Icon(Icons.Rounded.EmojiEvents, contentDescription = null, tint = ComposeColor(0xFFFBBF24), modifier = Modifier.size(18.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                val oppSub = if (state.opponentRating != null) {
-                                                    " (${state.opponentRating} +${state.oppEloOffset})"
-                                                } else {
-                                                    " (+${state.oppEloOffset})"
-                                                }
-                                                Text(
-                                                    text = "Auto-Match Opp ELO$oppSub",
-                                                    color = ComposeColor.White,
-                                                    fontSize = 11.5.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    text = "Automatically match opponent strength",
-                                                    color = ComposeColor(0xFF7E8CA6),
-                                                    fontSize = 9.5.sp
-                                                )
-                                            }
-                                            NeonSpringSwitch(
-                                                checked = state.autoMatchOppElo,
-                                                theme = theme,
-                                                onToggle = onToggleAutoMatchElo
-                                            )
-                                        }
-                                        if (state.autoMatchOppElo) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                            ) {
-                                                listOf(0, 50, 100, 200, 300, 400).forEach { offset ->
-                                                    val selected = state.oppEloOffset == offset
-                                                    val chipShape = RoundedCornerShape(9.dp)
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .weight(1f)
-                                                            .clip(chipShape)
-                                                            .background(
-                                                                if (selected) theme.primary.copy(alpha = 0.28f)
-                                                                else ComposeColor(0xFF131B33)
-                                                            )
-                                                            .border(
-                                                                1.dp,
-                                                                if (selected) theme.primary else ComposeColor.White.copy(alpha = 0.10f),
-                                                                chipShape
-                                                            )
-                                                            .clickable { onSelectOppEloOffset(offset) }
-                                                            .padding(vertical = 5.dp),
-                                                        contentAlignment = Alignment.Center
-                                                    ) {
-                                                        Text(
-                                                            text = "+$offset",
-                                                            color = if (selected) ComposeColor.White else ComposeColor(0xFF94A3B8),
-                                                            fontSize = 9.5.sp,
-                                                            fontWeight = FontWeight.Bold
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    // Speed Profile Glass Card
-                                    NeonGlassCard(theme = theme) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Icon(Icons.Rounded.Bolt, contentDescription = null, tint = theme.primary, modifier = Modifier.size(16.dp))
-                                            Text("Speed Profile", color = ComposeColor.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            SpeedPreset.entries.forEach { preset ->
-                                                val active = state.prefs.speedPreset == preset
-                                                val pShape = RoundedCornerShape(10.dp)
-                                                Box(
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .clip(pShape)
-                                                        .background(
-                                                            if (active) Brush.horizontalGradient(
-                                                                listOf(ComposeColor(0xFF06B6D4), ComposeColor(0xFF00D4FF))
-                                                            ) else Brush.horizontalGradient(
-                                                                listOf(ComposeColor(0xFF121A32), ComposeColor(0xFF121A32))
-                                                            )
-                                                        )
-                                                        .border(
-                                                            if (active) 1.2.dp else 1.dp,
-                                                            if (active) ComposeColor(0xFF67E8F9) else ComposeColor.White.copy(alpha = 0.12f),
-                                                            pShape
-                                                        )
-                                                        .clickable { onSelectSpeed(preset) }
-                                                        .padding(vertical = 6.dp),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Text(
-                                                        text = preset.shortLabel,
-                                                        color = if (active) ComposeColor.White else ComposeColor(0xFF94A3B8),
-                                                        fontSize = 10.5.sp,
-                                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    // Quick Controls (Unique controls only; Flip & Sync live on Floating Pill)
-                                    NeonGlassCard(theme = theme) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Icon(Icons.Rounded.Bolt, contentDescription = null, tint = theme.primary, modifier = Modifier.size(15.dp))
-                                            Text("Turn & Controls", color = ComposeColor.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                                            StudioChip(
-                                                label = if (state.myTurnOnly) "My Turn: ON" else "My Turn",
-                                                active = state.myTurnOnly,
-                                                activeColor = theme.primary.copy(alpha = 0.35f),
-                                                onClick = onToggleMyTurn
-                                            )
-                                            val turnText = when (state.manualTurnOverride) {
-                                                com.maiavision.chess.Color.WHITE -> "Turn: W*"
-                                                com.maiavision.chess.Color.BLACK -> "Turn: B*"
-                                                null -> "Turn: Auto"
-                                            }
-                                            StudioChip(turnText, state.manualTurnOverride != null, theme.primary.copy(alpha = 0.45f), onToggleTurnOverride)
-                                        }
-                                        if (state.opponentRating != null) {
-                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                                                StudioChip("Match Opp ${state.opponentRating} (+${state.oppEloOffset})", true, ComposeColor(0xFF0D9488), onApplyOppAutoElo)
-                                            }
-                                        }
-                                    }
-
-                                    // Chess.com | Lichess Split Bar
-                                    NeonGlassCard(theme = theme, contentPadding = PaddingValues(4.dp)) {
-                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            val chessActive = state.site == "Chess.com"
-                                            val lichessActive = state.site == "Lichess"
-                                            Box(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .clip(RoundedCornerShape(11.dp))
-                                                    .background(if (chessActive) theme.primary.copy(alpha = 0.24f) else ComposeColor.Transparent)
-                                                    .border(
-                                                        1.dp,
-                                                        if (chessActive) theme.primary.copy(alpha = 0.7f) else ComposeColor.Transparent,
-                                                        RoundedCornerShape(11.dp)
-                                                    )
-                                                    .clickable { onLoadSite(WebChessActivity.URL_CHESS_COM) }
-                                                    .padding(vertical = 7.dp),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                                    Icon(Icons.Rounded.Language, contentDescription = null, tint = if (chessActive) theme.primary else ComposeColor(0xFF94A3B8), modifier = Modifier.size(14.dp))
-                                                    Text("Chess.com", color = if (chessActive) ComposeColor.White else ComposeColor(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                                }
-                                            }
-                                            Box(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .clip(RoundedCornerShape(11.dp))
-                                                    .background(if (lichessActive) theme.secondary.copy(alpha = 0.28f) else ComposeColor.Transparent)
-                                                    .border(
-                                                        1.dp,
-                                                        if (lichessActive) theme.secondary.copy(alpha = 0.75f) else ComposeColor.Transparent,
-                                                        RoundedCornerShape(11.dp)
-                                                    )
-                                                    .clickable { onLoadSite(WebChessActivity.URL_LICHESS) }
-                                                    .padding(vertical = 7.dp),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                                    Icon(Icons.Rounded.Star, contentDescription = null, tint = if (lichessActive) theme.secondary else ComposeColor(0xFF94A3B8), modifier = Modifier.size(14.dp))
-                                                    Text("Lichess", color = if (lichessActive) ComposeColor.White else ComposeColor(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    // Review & Copy PGN Buttons
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                                        FilledTonalButton(
-                                            onClick = onOpenReview,
-                                            colors = ButtonDefaults.filledTonalButtonColors(
-                                                containerColor = theme.primary.copy(alpha = 0.25f),
-                                                contentColor = ComposeColor.White
-                                            ),
-                                            modifier = Modifier.weight(1f).height(36.dp),
-                                            contentPadding = PaddingValues(horizontal = 8.dp)
-                                        ) {
-                                            Icon(Icons.Rounded.Assessment, contentDescription = null, modifier = Modifier.size(15.dp))
-                                            Spacer(Modifier.width(5.dp))
-                                            Text("Review", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                        FilledTonalButton(
-                                            onClick = onCopyPgn,
-                                            colors = ButtonDefaults.filledTonalButtonColors(
-                                                containerColor = ComposeColor(0xFF161F3A),
-                                                contentColor = ComposeColor(0xFFE2E8F0)
-                                            ),
-                                            modifier = Modifier.weight(1f).height(36.dp),
-                                            contentPadding = PaddingValues(horizontal = 8.dp)
-                                        ) {
-                                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
-                                            Spacer(Modifier.width(5.dp))
-                                            Text("Copy PGN", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                    }
-                                }
-
-                                1 -> {
-                                    // TAB 1: ENGINE
-                                    NeonGlassCard(
-                                        theme = theme,
-                                        accentBorder = ComposeColor(0xFF10B981).copy(alpha = 0.5f)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(7.dp)
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(8.dp)
-                                                        .clip(CircleShape)
-                                                        .background(ComposeColor(0xFF10B981))
-                                                )
-                                                Column {
-                                                    Text("Active Engine", color = ComposeColor.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                                    Text(
-                                                        text = if (state.pureStockfishMode) "Stockfish Only" else "Maia (Primary)",
-                                                        color = ComposeColor(0xFF7E8CA6),
-                                                        fontSize = 10.sp
-                                                    )
-                                                }
-                                            }
-                                            Surface(
-                                                shape = CircleShape,
-                                                color = ComposeColor(0xFF132238),
-                                                border = BorderStroke(1.dp, theme.primary.copy(alpha = 0.5f))
-                                            ) {
-                                                Text(
-                                                    text = state.engineStatusLabel,
-                                                    color = theme.primary,
-                                                    fontSize = 10.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    NeonSliderCard(
-                                        title = "Maia Primary ELO",
-                                        rangeLabel = "(600 - 2600)",
-                                        icon = Icons.Rounded.EmojiEvents,
-                                        accent = theme.primary,
-                                        value = state.prefs.maiaElo1,
-                                        minValue = 600,
-                                        maxValue = 2600,
-                                        step = 50,
-                                        theme = theme,
-                                        onValueChange = onElo1Change,
-                                        onFinished = onEloCommit
-                                    )
-
-                                    // v21.0: 3 One-Tap Smart Presets so conflicting sliders never weaken Maia
-                                    NeonGlassCard(theme = theme) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = ComposeColor(0xFF10B981), modifier = Modifier.size(15.dp))
-                                            Text("Quick Engine Presets", color = ComposeColor.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            val isBulletSafe = state.prefs.blunderShieldEnabled && state.prefs.maiaLookaheadCandidates <= 3 && state.prefs.maiaLookaheadPolicyPct >= 72
-                                            val isBalanced = state.prefs.blunderShieldEnabled && state.prefs.maiaLookaheadCandidates >= 4 && state.prefs.maiaLookaheadPolicyPct in 65..74
-                                            val isPureMaia = !state.prefs.showStockfish && state.prefs.maiaLookaheadPolicyPct >= 75
-                                            StudioChip(
-                                                label = "Bullet Safe",
-                                                active = isBulletSafe,
-                                                activeColor = ComposeColor(0xFF10B981).copy(alpha = 0.45f),
-                                                onClick = {
-                                                    onTogglePref {
-                                                        it.copy(
-                                                            blunderShieldEnabled = true,
-                                                            maiaProOpponentLock = true,
-                                                            maiaHumanLookahead = true,
-                                                            maiaLookaheadCandidates = 3,
-                                                            maiaLookaheadPolicyPct = 75,
-                                                            showStockfish = true,
-                                                            stockfishDepth = 12
-                                                        )
-                                                    }
-                                                }
-                                            )
-                                            StudioChip(
-                                                label = "Balanced",
-                                                active = isBalanced,
-                                                activeColor = ComposeColor(0xFF38BDF8).copy(alpha = 0.45f),
-                                                onClick = {
-                                                    onTogglePref {
-                                                        it.copy(
-                                                            blunderShieldEnabled = true,
-                                                            maiaProOpponentLock = true,
-                                                            maiaHumanLookahead = true,
-                                                            maiaLookaheadCandidates = 4,
-                                                            maiaLookaheadPolicyPct = 70,
-                                                            showStockfish = true,
-                                                            stockfishDepth = 15
-                                                        )
-                                                    }
-                                                }
-                                            )
-                                            StudioChip(
-                                                label = "Pure Maia",
-                                                active = isPureMaia,
-                                                activeColor = theme.secondary.copy(alpha = 0.45f),
-                                                onClick = {
-                                                    onTogglePref {
-                                                        it.copy(
-                                                            blunderShieldEnabled = true,
-                                                            maiaProOpponentLock = true,
-                                                            maiaHumanLookahead = true,
-                                                            maiaLookaheadCandidates = 3,
-                                                            maiaLookaheadPolicyPct = 80,
-                                                            showStockfish = false
-                                                        )
-                                                    }
-                                                }
-                                            )
-                                        }
-                                        Text(
-                                            text = "Bullet Safe = fast 3-move check + 75% Policy + Blunder Shield. Balanced = 4-move + 70% Policy. Pure Maia = hides SF arrow.",
-                                            color = ComposeColor(0xFF94A3B8),
-                                            fontSize = 9.5.sp
-                                        )
-                                    }
-
-                                    NeonSliderCard(
-                                        title = "Maia Secondary ELO",
-                                        rangeLabel = "(600 - 2600)",
-                                        icon = Icons.Rounded.Star,
-                                        accent = theme.secondary,
-                                        value = state.prefs.maiaElo2,
-                                        minValue = 600,
-                                        maxValue = 2600,
-                                        step = 50,
-                                        theme = theme,
-                                        onValueChange = onElo2Change,
-                                        onFinished = onEloCommit
-                                    )
-
-                                    NeonSliderCard(
-                                        title = "Stockfish Depth",
-                                        rangeLabel = "(6 - 24)",
-                                        icon = Icons.Rounded.Speed,
-                                        accent = ComposeColor(0xFF38BDF8),
-                                        value = state.prefs.stockfishDepth,
-                                        minValue = 6,
-                                        maxValue = 24,
-                                        step = 1,
-                                        theme = theme,
-                                        onValueChange = onDepthChange,
-                                        onFinished = onDepthCommit
-                                    )
-                                    Text(
-                                        text = "Controls how many moves ahead Stockfish searches (higher = stronger, slower).",
-                                        color = ComposeColor(0xFF94A3B8),
-                                        fontSize = 9.5.sp,
-                                        modifier = Modifier.padding(horizontal = 4.dp)
-                                    )
-
-                                    NeonGlassCard(theme = theme) {
-                                        NeonToggleCard(
-                                            title = "Stockfish Full Strength (~3650+)",
-                                            subtitle = "No Elo cap (Skill Level 20). Turn OFF to pick custom Elo (1320–3190).",
-                                            icon = Icons.Rounded.Bolt,
-                                            iconTint = ComposeColor(0xFF38BDF8),
-                                            checked = state.prefs.stockfishFullStrength,
-                                            theme = theme
-                                        ) {
-                                            onTogglePref { it.copy(stockfishFullStrength = !it.stockfishFullStrength) }
-                                        }
-                                        if (!state.prefs.stockfishFullStrength) {
-                                            NeonSliderCard(
-                                                title = "Stockfish Custom Elo",
-                                                rangeLabel = "(1320 - 3190)",
-                                                icon = Icons.Rounded.GpsFixed,
-                                                accent = ComposeColor(0xFF38BDF8),
-                                                value = state.prefs.stockfishCustomElo,
-                                                minValue = 1320,
-                                                maxValue = 3190,
-                                                step = 50,
-                                                theme = theme,
-                                                onValueChange = { v ->
-                                                    onTogglePref { it.copy(stockfishCustomElo = v) }
-                                                },
-                                                onFinished = {}
-                                            )
-                                            Text(
-                                                text = "Caps Stockfish strength between 1320 and 3190 UCI Elo (above 3190 uses Full Strength).",
-                                                color = ComposeColor(0xFF94A3B8),
-                                                fontSize = 9.5.sp,
-                                                modifier = Modifier.padding(horizontal = 4.dp)
-                                            )
-                                        }
-                                    }
-
-                                    NeonToggleCard(
-                                        title = "Show Stockfish Best Line",
-                                        subtitle = "4th optional animated Stockfish arrow at your custom strength & depth",
-                                        icon = Icons.Rounded.Memory,
-                                        iconTint = ComposeColor(0xFF38BDF8),
-                                        checked = state.prefs.showStockfish,
-                                        theme = theme,
-                                        guide = SettingGuideInfo(
-                                            howItWorks = "Maia-র ৩টি হিউম্যান অ্যারোর পাশাপাশি ৪র্থ লাইন হিসেবে Stockfish-এর সেরা চাল দেখায়।",
-                                            bestSetting = "ON রাখুন — ট্যাকটিকস ও মেট মিস হচ্ছে কি না সাথে সাথে মিলিয়ে নেওয়া যাবে।",
-                                            avoidSetting = "পুরোপুরি পিওর হিউম্যান খেলা চাইলে OFF রাখতে পারেন।",
-                                            redNote = "শুধু Stockfish লাইন অন্ধভাবে অনুসরণ করলে খেলা রোবটিক মনে হতে পারে।"
-                                        )
-                                    ) {
-                                        onTogglePref { it.copy(showStockfish = !it.showStockfish) }
-                                    }
-
-                                    NeonToggleCard(
-                                        title = "Maia Pro Opponent Lock",
-                                        subtitle = "Always assume equal opponent Elo (e.g. 2500 vs 2500) for solid play",
-                                        icon = Icons.Rounded.VerifiedUser,
-                                        iconTint = ComposeColor(0xFF10B981),
-                                        checked = state.prefs.maiaProOpponentLock,
-                                        theme = theme,
-                                        guide = SettingGuideInfo(
-                                            howItWorks = "প্রতিপক্ষের রেটিং কম (যেমন 1800) হলেও Maia-কে সবসময় self = oppo (যেমন 2500 vs 2500) হিসেবে ইনপুট দেয়।",
-                                            bestSetting = "সবসময় ON রাখুন — এতে Maia প্রতিপক্ষকে দুর্বল ভেবে স্লপি বা ঝুঁকিপূর্ণ চাল দেবে না।",
-                                            avoidSetting = "OFF রাখলে কম রেটিংয়ের সাথে খেলার সময় Maia সহজ ও হালকা চাল দিতে পারে।"
-                                        )
-                                    ) {
-                                        onTogglePref { it.copy(maiaProOpponentLock = !it.maiaProOpponentLock) }
-                                    }
-
-                                    NeonGlassCard(theme = theme) {
-                                        NeonToggleCard(
-                                            title = "Maia-3 Human Lookahead",
-                                            subtitle = "2-ply Maia opponent-reply check before ranking moves (OFF = instant 0-ply)",
-                                            icon = Icons.Rounded.AutoAwesome,
-                                            iconTint = ComposeColor(0xFF00D4FF),
-                                            checked = state.prefs.maiaHumanLookahead,
-                                            theme = theme,
-                                            guide = SettingGuideInfo(
-                                                howItWorks = "Maia-র সেরা ২–৫টি চাল নিজে খেলে প্রতিপক্ষের রিপ্লাই দেখে Value Head দিয়ে রি-র‍্যাঙ্ক করে।",
-                                                bestSetting = "Blitz/Rapid-এ ON (Candidates 4–5, Policy 60–70%)। Bullet-এ Candidates 2–3।",
-                                                avoidSetting = "Policy 40%-এর নিচে নামালে নয়েজি Value Head ভালো হিউম্যান চাল নষ্ট করতে পারে।",
-                                                redNote = "79M মডেলে Candidates = 5 দিলে প্রতি চালে একটু বেশি সময় লাগবে — বুলেটে 23M ভালো।"
-                                            )
-                                        ) {
-                                            onTogglePref { it.copy(maiaHumanLookahead = !it.maiaHumanLookahead) }
-                                        }
-                                        if (state.prefs.maiaHumanLookahead) {
-                                            NeonSliderCard(
-                                                title = "Lookahead Candidates",
-                                                rangeLabel = "(2 - 5)",
-                                                icon = Icons.Rounded.AutoAwesome,
-                                                accent = ComposeColor(0xFF00D4FF),
-                                                value = state.prefs.maiaLookaheadCandidates,
-                                                minValue = 2,
-                                                maxValue = 5,
-                                                step = 1,
-                                                theme = theme,
-                                                onValueChange = { v ->
-                                                    onTogglePref { it.copy(maiaLookaheadCandidates = v) }
-                                                },
-                                                onFinished = {}
-                                            )
-                                            Text(
-                                                text = "How many top Maia moves to verify 2 plies ahead (5 = stronger, 2–3 = faster for Bullet).",
-                                                color = ComposeColor(0xFF94A3B8),
-                                                fontSize = 9.5.sp,
-                                                modifier = Modifier.padding(horizontal = 4.dp)
-                                            )
-                                            NeonSliderCard(
-                                                title = "Policy Intuition % (Value ${100 - state.prefs.maiaLookaheadPolicyPct}%)",
-                                                rangeLabel = "(55% - 85%)",
-                                                icon = Icons.Rounded.Tune,
-                                                accent = ComposeColor(0xFF10B981),
-                                                value = state.prefs.maiaLookaheadPolicyPct,
-                                                minValue = 55,
-                                                maxValue = 85,
-                                                step = 5,
-                                                theme = theme,
-                                                onValueChange = { v ->
-                                                    onTogglePref { it.copy(maiaLookaheadPolicyPct = v) }
-                                                },
-                                                onFinished = {}
-                                            )
-                                            Text(
-                                                text = "Higher % = trusts Maia's natural human Policy intuition; lower % = trusts Value win-chance more (auto 50/50 in endgames).",
-                                                color = ComposeColor(0xFF94A3B8),
-                                                fontSize = 9.5.sp,
-                                                modifier = Modifier.padding(horizontal = 4.dp)
-                                            )
-                                        }
-                                    }
-
-                                    NeonToggleCard(
-                                        title = "Tactical Blunder Shield",
-                                        subtitle = "Flags hanging pieces, Mate-in-1 & big drops with red Don't Play alerts",
-                                        icon = Icons.Rounded.Shield,
-                                        iconTint = ComposeColor(0xFF10B981),
-                                        checked = state.prefs.blunderShieldEnabled,
-                                        theme = theme,
-                                        guide = SettingGuideInfo(
-                                            howItWorks = "২ ধাপে কাজ করে: (১) ০ms-এ পিস ঝুলে থাকা ও Mate-in-1 ধরে, (২) Stockfish MultiPV-2 দিয়ে -1.75+ পন ড্রপ হলে ⛔ Don't Play দেখায়।",
-                                            bestSetting = "সবসময় ON রাখুন — ১ নম্বর Safe Human মুভ সবসময় সবুজ রঙে ওপরে হাইলাইট হবে।",
-                                            avoidSetting = "OFF রাখলে বড় ব্লান্ডার মুভেও কোনো লাল সতর্কতা আসবে না।",
-                                            redNote = "Stockfish OFF থাকলেও ১ম ধাপের (পিস ঝোলা ও Mate-in-1) সতর্কতা এখন কাজ করবে!"
-                                        )
-                                    ) {
-                                        onTogglePref { it.copy(blunderShieldEnabled = !it.blunderShieldEnabled) }
-                                    }
-
-                                    NeonToggleCard(
-                                        title = "Stockfish Only Mode",
-                                        subtitle = "Hide Maia arrows & use Stockfish",
-                                        icon = Icons.Rounded.GpsFixed,
-                                        iconTint = ComposeColor(0xFFA855F7),
-                                        checked = state.pureStockfishMode,
-                                        theme = theme,
-                                        onToggle = onTogglePureStockfish
-                                    )
-
-                                    // 3-Slot Multi-Model Hub (Fast 5M / Balanced 23M / Pro 79M)
-                                    MultiModelHubCard(
-                                        activeSlot = state.activeSlot,
-                                        slotStatuses = state.slotStatuses,
-                                        autoSwitchByTc = state.autoSwitchModelByTc,
-                                        downloadingSlot = state.downloadingSlot,
-                                        downloadProgressPct = state.downloadProgressPct,
-                                        downloadProgressLabel = state.downloadProgressLabel,
-                                        isSwitchingModel = state.isSwitchingModel,
-                                        diagnostics = state.maiaDiagnostics,
-                                        isTestingMaia = state.isTestingMaia,
-                                        theme = theme,
-                                        onToggleAutoSwitch = onToggleAutoSwitchModel,
-                                        onActivateSlot = onActivateSlot,
-                                        onDownloadSlot = onDownloadSlot,
-                                        onCancelDownload = onCancelDownload,
-                                        onImportSlot = onImportSlot,
-                                        onDeleteSlot = onDeleteSlot,
-                                        onRunSelfTest = onRunMaiaSelfTest
-                                    )
-
-                                    // v20.2 Optional Root Turbo (Su) Engine Card
-                                    NeonGlassCard(theme = theme) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                Icon(
-                                                    Icons.Rounded.Bolt,
-                                                    contentDescription = null,
-                                                    tint = ComposeColor(0xFFF59E0B),
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Text(
-                                                    "Root Turbo (Su)",
-                                                    color = ComposeColor.White,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            }
-                                            val rootColor = when (state.rootAvailable) {
-                                                true -> ComposeColor(0xFF10B981)
-                                                false -> ComposeColor(0xFF64748B)
-                                                null -> ComposeColor(0xFF38BDF8)
-                                            }
-                                            val rootText = when (state.rootAvailable) {
-                                                true -> "Root Active"
-                                                false -> "No Root"
-                                                null -> "Checking..."
-                                            }
-                                            Surface(
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = rootColor.copy(alpha = 0.16f),
-                                                border = BorderStroke(1.dp, rootColor.copy(alpha = 0.45f))
-                                            ) {
-                                                Text(
-                                                    text = rootText,
-                                                    color = rootColor,
-                                                    fontSize = 9.5.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                )
-                                            }
-                                        }
-                                        Text(
-                                            text = "OS-level speedups for rooted devices (safe no-op without su).",
-                                            color = ComposeColor(0xFF94A3B8),
-                                            fontSize = 10.sp
-                                        )
-                                        NeonToggleCard(
-                                            title = "Anti-Kill RAM Lock",
-                                            subtitle = "Keep 79M ONNX alive in RAM (oom_score_adj -500)",
-                                            icon = Icons.Rounded.Shield,
-                                            iconTint = ComposeColor(0xFF10B981),
-                                            checked = state.rootAntiKillRam,
-                                            theme = theme,
-                                            onToggle = onToggleRootAntiKillRam
-                                        )
-                                        NeonToggleCard(
-                                            title = "Prime-Core CPU Boost",
-                                            subtitle = "Pin ONNX threads to upper performance cores + renice -10",
-                                            icon = Icons.Rounded.Memory,
-                                            iconTint = ComposeColor(0xFF38BDF8),
-                                            checked = state.rootCpuBoost,
-                                            theme = theme,
-                                            onToggle = onToggleRootCpuBoost
-                                        )
-                                        NeonToggleCard(
-                                            title = "144Hz Refresh Rate Lock",
-                                            subtitle = "Lock max FPS while playing (auto-restores on exit)",
-                                            icon = Icons.Rounded.Speed,
-                                            iconTint = ComposeColor(0xFFF59E0B),
-                                            checked = state.rootRefresh144,
-                                            theme = theme,
-                                            onToggle = onToggleRootRefresh144
-                                        )
-                                    }
-
-                                }
-
-                                else -> {
-                                    // TAB 2: DISPLAY (v20.0 Decluttered: 1-Tap Presets + 7 Smart Grouped Controls)
-                                    val isStealthPreset = state.prefs.stealthDotMode
-                                    val isMinimalPreset = !state.prefs.stealthDotMode && !state.showTactics && !state.prefs.showThreatArrow && !state.showOnBoardTelemetryHud
-                                    val isProPreset = !isStealthPreset && !isMinimalPreset
-
-                                    NeonGlassCard(theme = theme) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = theme.primary, modifier = Modifier.size(15.dp))
-                                            Text("Display Preset", color = ComposeColor.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                        ) {
-                                            listOf(
-                                                Triple<String, Boolean, () -> Unit>("Minimal", isMinimalPreset, {
-                                                    if (!state.arrowsEnabled) onToggleArrows()
-                                                    if (!state.showMultiPv) onToggleMultiPv()
-                                                    onTogglePref { it.copy(stealthDotMode = false, showMaia1 = true, showMaia2 = true, showThreatArrow = false, showHangingPieces = false, showEvalBar = true, showEvalTags = true) }
-                                                    if (state.showTactics) onToggleTactics()
-                                                    if (state.showPassedPawns) onTogglePassedPawns()
-                                                    if (state.showOnBoardTelemetryHud) onToggleOnBoardTelemetryHud()
-                                                }),
-                                                Triple<String, Boolean, () -> Unit>("Pro", isProPreset, {
-                                                    if (!state.arrowsEnabled) onToggleArrows()
-                                                    if (!state.showMultiPv) onToggleMultiPv()
-                                                    onTogglePref { it.copy(stealthDotMode = false, showMaia1 = true, showMaia2 = true, showThreatArrow = true, showHangingPieces = true, showEvalBar = true, showEvalTags = true) }
-                                                    if (!state.showTactics) onToggleTactics()
-                                                    if (!state.showPassedPawns) onTogglePassedPawns()
-                                                    if (!state.showMoveBadges) onToggleMoveBadges()
-                                                    if (!state.showOnBoardTelemetryHud) onToggleOnBoardTelemetryHud()
-                                                }),
-                                                Triple<String, Boolean, () -> Unit>("Stealth", isStealthPreset, {
-                                                    if (!state.arrowsEnabled) onToggleArrows()
-                                                    onTogglePref { it.copy(stealthDotMode = true, showThreatArrow = false, showEvalTags = false) }
-                                                    if (state.showTactics) onToggleTactics()
-                                                })
-                                            ).forEach { (label, active, onPick) ->
-                                                val pShape = RoundedCornerShape(10.dp)
-                                                Box(
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .clip(pShape)
-                                                        .background(
-                                                            if (active) Brush.horizontalGradient(
-                                                                listOf(ComposeColor(0xFF06B6D4), ComposeColor(0xFF00D4FF))
-                                                            ) else Brush.horizontalGradient(
-                                                                listOf(ComposeColor(0xFF121A32), ComposeColor(0xFF121A32))
-                                                            )
-                                                        )
-                                                        .border(
-                                                            if (active) 1.2.dp else 1.dp,
-                                                            if (active) ComposeColor(0xFF67E8F9) else ComposeColor.White.copy(alpha = 0.12f),
-                                                            pShape
-                                                        )
-                                                        .clickable { onPick() }
-                                                        .padding(vertical = 6.dp),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Text(
-                                                        text = label,
-                                                        color = if (active) ComposeColor.White else ComposeColor(0xFF94A3B8),
-                                                        fontSize = 10.5.sp,
-                                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    // 0) Direct Arrow Visibility Controls (Full Arrows vs Stealth Dots + Top-3 Candidates)
-                                    NeonToggleCard(
-                                        title = "Full Board Arrows",
-                                        subtitle = if (state.prefs.stealthDotMode) "Currently Stealth Dots • Turn ON for full arrows" else "Full Maia + Stockfish arrows (Off = Stealth Dots)",
-                                        icon = Icons.Rounded.Visibility,
-                                        iconTint = ComposeColor(0xFF00D4FF),
-                                        checked = !state.prefs.stealthDotMode,
-                                        theme = theme
-                                    ) {
-                                        if (!state.arrowsEnabled) onToggleArrows()
-                                        onTogglePref { it.copy(stealthDotMode = !it.stealthDotMode, showMaia1 = true, showMaia2 = true) }
-                                    }
-
-                                    NeonToggleCard(
-                                        title = "Top-3 Candidate Arrows",
-                                        subtitle = "Show all 3 Maia candidate arrows (Off = #1 only)",
-                                        icon = Icons.Rounded.Star,
-                                        iconTint = ComposeColor(0xFF818CF8),
-                                        checked = state.showMultiPv,
-                                        theme = theme,
-                                        onToggle = onToggleMultiPv
-                                    )
-
-                                    // 1) Grouped: Board Tactics & Threats (Fork/Pin + Threat Arrow + Hanging Rings + Passed Pawns)
-                                    val tacticsGroupOn = state.showTactics || state.prefs.showThreatArrow || state.prefs.showHangingPieces || state.showPassedPawns
-                                    NeonToggleCard(
-                                        title = "Board Tactics & Threats",
-                                        subtitle = "Fork/Pin, threats, hanging pieces & passed pawns",
-                                        icon = Icons.Rounded.WarningAmber,
-                                        iconTint = ComposeColor(0xFFFBBF24),
-                                        checked = tacticsGroupOn,
-                                        theme = theme
-                                    ) {
-                                        val next = !tacticsGroupOn
-                                        onTogglePref { it.copy(showThreatArrow = next, showHangingPieces = next) }
-                                        if (state.showTactics != next) onToggleTactics()
-                                        if (state.showPassedPawns != next) onTogglePassedPawns()
-                                    }
-
-                                    // 2) Grouped: Eval Bar & Move Badges (Eval Bar + Arrow Labels + Quality Badges)
-                                    val evalBadgesGroupOn = state.prefs.showEvalBar || state.prefs.showEvalTags || state.showMoveBadges
-                                    NeonToggleCard(
-                                        title = "Eval Bar & Move Badges",
-                                        subtitle = "Eval bar, rating labels & Brilliant/Blunder icons",
-                                        icon = Icons.Rounded.Equalizer,
-                                        iconTint = ComposeColor(0xFF38BDF8),
-                                        checked = evalBadgesGroupOn,
-                                        theme = theme
-                                    ) {
-                                        val next = !evalBadgesGroupOn
-                                        onTogglePref { it.copy(showEvalBar = next, showEvalTags = next) }
-                                        if (state.showMoveBadges != next) onToggleMoveBadges()
-                                    }
-
-                                    // 3) Smart On-Board King Safety Badges (directly on King squares)
-                                    NeonToggleCard(
-                                        title = "King Safety on Board",
-                                        subtitle = "Smart Safe / Open / Risk badges on King squares",
-                                        icon = Icons.Rounded.VerifiedUser,
-                                        iconTint = ComposeColor(0xFF22D3EE),
-                                        checked = state.showOnBoardTelemetryHud,
-                                        theme = theme,
-                                        onToggle = onToggleOnBoardTelemetryHud
-                                    )
-
-                                    // 4) Smart Sound & Haptic Alerts
-                                    NeonToggleCard(
-                                        title = "Sound & Haptic Alerts",
-                                        subtitle = "Micro-tones & vibration on Blunder, Danger & Mate",
-                                        icon = Icons.Rounded.VolumeUp,
-                                        iconTint = ComposeColor(0xFFFBBF24),
-                                        checked = state.soundAlertsEnabled,
-                                        theme = theme,
-                                        onToggle = onToggleSoundAlerts
-                                    )
-
-                                    // 5) Built-in Ad Blocker (ON/OFF toggle kept per user preference)
-                                    NeonToggleCard(
-                                        title = "Built-in Ad Blocker",
-                                        subtitle = "Block ads inside Chess Studio",
-                                        icon = Icons.Rounded.Shield,
-                                        iconTint = ComposeColor(0xFFA855F7),
-                                        checked = state.adBlockEnabled,
-                                        theme = theme,
-                                        onToggle = onToggleAdBlock
-                                    )
-
-                                    // 6) Zen Board Mode
-                                    NeonToggleCard(
-                                        title = "Zen Board Mode",
-                                        subtitle = "Clean distraction-free board UI",
-                                        icon = Icons.Rounded.Eco,
-                                        iconTint = ComposeColor(0xFF4ADE80),
-                                        checked = state.zenMode,
-                                        theme = theme,
-                                        onToggle = onToggleZenMode
-                                    )
-
-                                    // 7) Tablet Docked Side-Panel
-                                    NeonToggleCard(
-                                        title = "Tablet Docked Side-Panel",
-                                        subtitle = "Dock Studio flush to right edge on wide screens",
-                                        icon = Icons.Rounded.ViewSidebar,
-                                        iconTint = ComposeColor(0xFF38BDF8),
-                                        checked = state.dockedPanelMode,
-                                        theme = theme,
-                                        onToggle = onToggleDockedPanel
-                                    )
-
-                                    NeonSliderCard(
-                                        title = "Arrow Opacity",
-                                        rangeLabel = "(30% - 100%)",
-                                        icon = Icons.Rounded.Visibility,
-                                        accent = theme.primary,
-                                        value = (state.prefs.arrowOpacity * 100f).roundToInt(),
-                                        valueSuffix = "%",
-                                        minValue = 30,
-                                        maxValue = 100,
-                                        step = 5,
-                                        theme = theme,
-                                        onValueChange = { pct -> onOpacityChange(pct / 100f) },
-                                        onFinished = onOpacityCommit
-                                    )
-
-                                    // Theme & Style Swatches (matches mockup)
-                                    NeonGlassCard(theme = theme) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Icon(Icons.Rounded.Palette, contentDescription = null, tint = ComposeColor(0xFFF472B6), modifier = Modifier.size(16.dp))
-                                            Text("Theme & Style", color = ComposeColor.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(vertical = 3.dp),
-                                            horizontalArrangement = Arrangement.SpaceEvenly,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            StudioNeonTheme.entries.forEach { t ->
-                                                val selected = state.neonTheme == t
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(if (selected) 32.dp else 26.dp)
-                                                        .clip(CircleShape)
-                                                        .background(
-                                                            Brush.linearGradient(listOf(t.primary, t.secondary))
-                                                        )
-                                                        .border(
-                                                            width = if (selected) 2.2.dp else 1.dp,
-                                                            color = if (selected) ComposeColor.White else ComposeColor.White.copy(alpha = 0.25f),
-                                                            shape = CircleShape
-                                                        )
-                                                        .clickable { onSelectNeonTheme(t) }
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    // Custom Arrow Colors Glass Card
-                                    NeonGlassCard(theme = theme) {
-                                        Text("CUSTOM ARROW COLORS", color = ComposeColor(0xFF7E8CA6), fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
-                                        ArrowColorPickerRow("Maia #1 (Human)", state.palette.maia1Hex) { hex ->
-                                            onUpdatePalette(state.palette.copy(maia1Hex = hex))
-                                        }
-                                        ArrowColorPickerRow("Maia #2 / Alt #2", state.palette.maia2Hex) { hex ->
-                                            onUpdatePalette(state.palette.copy(maia2Hex = hex))
-                                        }
-                                        ArrowColorPickerRow("Maia #3 / Alt #3", state.palette.maia3Hex) { hex ->
-                                            onUpdatePalette(state.palette.copy(maia3Hex = hex))
-                                        }
-                                        ArrowColorPickerRow("Stockfish Best", state.palette.stockfishHex) { hex ->
-                                            onUpdatePalette(state.palette.copy(stockfishHex = hex))
-                                        }
-                                        ArrowColorPickerRow("Threat Arrow", state.palette.threatHex) { hex ->
-                                            onUpdatePalette(state.palette.copy(threatHex = hex))
-                                        }
-                                    }
-
-                                    FilledTonalButton(
-                                        onClick = onCheckAppUpdate,
-                                        colors = ButtonDefaults.filledTonalButtonColors(
-                                            containerColor = ComposeColor(0xFF161F3A),
-                                            contentColor = theme.primary
-                                        ),
-                                        modifier = Modifier.fillMaxWidth().height(36.dp)
-                                    ) {
-                                        Text("Check for App Update (GitHub)", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Creator Signature Footer (Tap for What's New)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { onOpenChangelog() }
-                            .padding(top = 4.dp, bottom = 2.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "Maia Vision v20.5 • Made by @Dormammuh • What's New",
-                            color = ComposeColor(0xFF64748B),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                }
-            }
+            ProSettingsDrawer(
+                state = state,
+                isDockedPanel = isDockedPanel,
+                onBack = onBack,
+                onTogglePanel = onTogglePanel,
+                onOpenChangelog = onOpenChangelog,
+                onLoadSite = onLoadSite,
+                onOpenReview = onOpenReview,
+                onCopyPgn = onCopyPgn,
+                onToggleMyTurn = onToggleMyTurn,
+                onToggleTurnOverride = onToggleTurnOverride,
+                onApplyOppAutoElo = onApplyOppAutoElo,
+                onToggleAutoMatchElo = onToggleAutoMatchElo,
+                onSelectOppEloOffset = onSelectOppEloOffset,
+                onSelectSpeed = onSelectSpeed,
+                onElo1Change = onElo1Change,
+                onElo2Change = onElo2Change,
+                onEloCommit = onEloCommit,
+                onDepthChange = onDepthChange,
+                onDepthCommit = onDepthCommit,
+                onOpacityChange = onOpacityChange,
+                onOpacityCommit = onOpacityCommit,
+                onTogglePref = onTogglePref,
+                onToggleArrows = onToggleArrows,
+                onToggleMultiPv = onToggleMultiPv,
+                onToggleTactics = onToggleTactics,
+                onTogglePassedPawns = onTogglePassedPawns,
+                onToggleMoveBadges = onToggleMoveBadges,
+                onToggleOnBoardTelemetryHud = onToggleOnBoardTelemetryHud,
+                onToggleSoundAlerts = onToggleSoundAlerts,
+                onToggleAdBlock = onToggleAdBlock,
+                onToggleZenMode = onToggleZenMode,
+                onToggleDockedPanel = onToggleDockedPanel,
+                onTogglePureStockfish = onTogglePureStockfish,
+                onToggleAutoSwitchModel = onToggleAutoSwitchModel,
+                onActivateSlot = onActivateSlot,
+                onDownloadSlot = onDownloadSlot,
+                onCancelDownload = onCancelDownload,
+                onImportSlot = onImportSlot,
+                onDeleteSlot = onDeleteSlot,
+                onRunMaiaSelfTest = onRunMaiaSelfTest,
+                onToggleRootAntiKillRam = onToggleRootAntiKillRam,
+                onToggleRootCpuBoost = onToggleRootCpuBoost,
+                onToggleRootRefresh144 = onToggleRootRefresh144,
+                onSelectNeonTheme = onSelectNeonTheme,
+                onUpdatePalette = onUpdatePalette,
+                onCheckAppUpdate = onCheckAppUpdate
+            )
         }
 
         // In-App Responsive Scrollable Liquid Glass Game Review Modal (v18.2)
@@ -4337,6 +3104,7 @@ private class WebBoardArrowView(context: Context) : View(context) {
     private var prefs = OverlayPreferences()
     private var pureStockfishMode: Boolean = false
     private var showMultiPv = true
+    var isTimeScramble = false
     private var liveBadge: LiveMoveBadge? = null
     private var hangingPieces: List<HangingPieceInfo> = emptyList()
     private var dangerPieces: List<HangingPieceInfo> = emptyList()
@@ -4347,18 +3115,6 @@ private class WebBoardArrowView(context: Context) : View(context) {
     private var palette: ArrowColorPalette = ArrowColorPalette()
     private var boardAlertText: String? = null
     private var boardAlertKind: Int = 0
-
-    var onArrowTap: ((Move) -> Unit)? = null
-    private data class RenderedArrow(val move: Move, val path: Path)
-    private val renderedArrows = ArrayList<RenderedArrow>()
-    private val savedArrowPaths = ArrayList<Path>()
-    private val hitTestPath = Path()
-    private val hitRegion = Region()
-    private val hitClipRegion = Region()
-    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-    private var activeArrowMove: Move? = null
-    private var arrowDownX = 0f
-    private var arrowDownY = 0f
 
     private var animatedEvalRatio: Float = 0.5f
     private var evalAnimator: ValueAnimator? = null
@@ -4425,6 +3181,15 @@ private class WebBoardArrowView(context: Context) : View(context) {
     }
     private val badgeRipplePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val unifiedArrowFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val dashedArrowFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val safeSqFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val safeSqGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val safeSqCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val safeSqBracketPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val safeSqRect = RectF()
     private val unifiedArrowShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val unifiedArrowGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -4591,75 +3356,6 @@ private class WebBoardArrowView(context: Context) : View(context) {
         invalidate()
     }
 
-    fun viewSquareCenter(sq: Square, flipped: Boolean): Pair<Float, Float>? {
-        if (boardRect.width() < 80 || boardRect.height() < 80) return null
-        val (row, col) = ChessBoard.squareToVisualRowCol(sq, flipped)
-        return (boardRect.left + (col + 0.5f) * (boardRect.width() / 8f)) to
-            (boardRect.top + (row + 0.5f) * (boardRect.height() / 8f))
-    }
-
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (onArrowTap == null || boardRect.width() < 80 || boardRect.height() < 80) return false
-        return when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                val hit = findArrowAt(event.x, event.y)
-                if (hit != null) {
-                    activeArrowMove = hit
-                    arrowDownX = event.x
-                    arrowDownY = event.y
-                    parent?.requestDisallowInterceptTouchEvent(true)
-                    true
-                } else {
-                    false
-                }
-            }
-            MotionEvent.ACTION_MOVE -> activeArrowMove != null
-            MotionEvent.ACTION_UP -> {
-                val downMove = activeArrowMove
-                val movedDistance = hypot(
-                    (event.x - arrowDownX).toDouble(),
-                    (event.y - arrowDownY).toDouble()
-                )
-                val isTap = downMove != null && movedDistance <= touchSlop &&
-                    findArrowAt(event.x, event.y) == downMove
-                activeArrowMove = null
-                parent?.requestDisallowInterceptTouchEvent(false)
-                if (isTap) onArrowTap?.invoke(downMove!!)
-                downMove != null
-            }
-            MotionEvent.ACTION_CANCEL -> {
-                val wasTracking = activeArrowMove != null
-                activeArrowMove = null
-                parent?.requestDisallowInterceptTouchEvent(false)
-                wasTracking
-            }
-            else -> activeArrowMove != null
-        }
-    }
-
-    private fun findArrowAt(x: Float, y: Float): Move? {
-        if (!boardRect.contains(x.toInt(), y.toInt())) return null
-        hitClipRegion.set(
-            boardRect.left - 24, boardRect.top - 24,
-            boardRect.right + 24, boardRect.bottom + 24
-        )
-        val pad = (resources.displayMetrics.density * 6f).coerceIn(5f, 12f)
-        val probes = arrayOf(
-            0f to 0f, pad to 0f, -pad to 0f, 0f to pad, 0f to -pad,
-            pad to pad, -pad to pad, pad to -pad, -pad to -pad
-        )
-        for (i in renderedArrows.indices.reversed()) {
-            val candidate = renderedArrows[i]
-            for ((dx, dy) in probes) {
-                hitTestPath.set(candidate.path)
-                hitTestPath.offset(dx, dy)
-                hitRegion.setPath(hitTestPath, hitClipRegion)
-                if (hitRegion.contains(x.toInt(), y.toInt())) return candidate.move
-            }
-        }
-        return null
-    }
-
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         evalAnimator?.cancel()
@@ -4817,7 +3513,6 @@ private class WebBoardArrowView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        renderedArrows.clear()
         if (boardRect.width() < 80 || boardRect.height() < 80) return
         placedTagRects.clear()
 
@@ -4842,16 +3537,17 @@ private class WebBoardArrowView(context: Context) : View(context) {
         if (showOnBoardTelemetryHud) drawSmartKingSafetyBadges(canvas, sqW, sqH)
         if (prefs.showHangingPieces && hangingPieces.isNotEmpty()) drawHangingHighlights(canvas, sqW, sqH)
         if (prefs.showHangingPieces && dangerPieces.isNotEmpty()) drawDangerSquarePulses(canvas, sqW, sqH)
-        if (prefs.showThreatArrow && immediateThreat != null && !prefs.stealthDotMode) {
-            drawThreatArrow(canvas, immediateThreat!!, sqSize)
+        if (prefs.showThreatArrow && !prefs.stealthDotMode) {
+            immediateThreat?.let { drawThreatArrow(canvas, it, sqSize) }
         }
-        if (activeOpeningTrap != null && !prefs.stealthDotMode) {
-            drawOpeningTrapGuide(canvas, activeOpeningTrap!!, sqSize)
+        if (!prefs.stealthDotMode) {
+            activeOpeningTrap?.let { drawOpeningTrapGuide(canvas, it, sqSize) }
         }
 
         if (!pureStockfishMode && analysis.maiaTopMoves.isNotEmpty()) {
             // Maia-First Humanized Mode: distinct user-customizable colors for M1 / M2 / M3 + SF Star
-            val top = if (showMultiPv) analysis.maiaTopMoves.take(3) else analysis.maiaTopMoves.take(1)
+            // v21.1 Bullet Time-Scramble (<20s): show ONLY #1 Safe arrow + glowing squares on board for zero clutter
+            val top = if (showMultiPv && !isTimeScramble) analysis.maiaTopMoves.take(3) else analysis.maiaTopMoves.take(1)
             val humanPalette = intArrayOf(
                 Color.parseColor(palette.maia1Hex),
                 Color.parseColor(palette.maia2Hex),
@@ -5960,10 +4656,9 @@ private class WebBoardArrowView(context: Context) : View(context) {
         }
 
         if (dashed) {
-            // v21.0: Clearer translucent fill + vivid dashed red outline for "Don't Play" blunder arrows
-            unifiedArrowFillPaint.shader = null
-            unifiedArrowFillPaint.color = Color.argb((alpha * 0.48f).toInt().coerceIn(60, 145), r, g, b)
-            canvas.drawPath(arrowPath, unifiedArrowFillPaint)
+            // v21.1: Dedicated dashedArrowFillPaint so solid arrow Paint.alpha is NEVER corrupted!
+            dashedArrowFillPaint.color = Color.argb((alpha * 0.48f).toInt().coerceIn(60, 145), r, g, b)
+            canvas.drawPath(arrowPath, dashedArrowFillPaint)
             dashedArrowStrokePaint.color = Color.argb((alpha * 0.98f).toInt().coerceIn(160, 255), r, g, b)
             dashedArrowStrokePaint.strokeWidth = (sqSize * 0.042f).coerceIn(2.2f, 4.0f)
             val dashOn = (sqSize * 0.14f).coerceIn(8f, 16f)
@@ -5997,6 +4692,8 @@ private class WebBoardArrowView(context: Context) : View(context) {
         val tipG = (g + (255 - g) * 0.16f).toInt().coerceAtMost(255)
         val tipB = (b + (255 - b) * 0.16f).toInt().coerceAtMost(255)
         val tipColor = Color.argb(alpha, tipR, tipG, tipB)
+        // v21.1 CRITICAL FIX: Always reset Paint.alpha = 255 before shader so LinearGradient colors render at true full opacity!
+        unifiedArrowFillPaint.alpha = 255
         unifiedArrowFillPaint.shader = LinearGradient(
             gradStartX, gradStartY, gradEndX, gradEndY,
             tailColor, tipColor, Shader.TileMode.CLAMP
@@ -6008,16 +4705,6 @@ private class WebBoardArrowView(context: Context) : View(context) {
         unifiedArrowRimPaint.color = Color.argb((alpha * 0.44f).toInt(), 255, 255, 255)
         unifiedArrowRimPaint.strokeWidth = 1.5f
         canvas.drawPath(arrowPath, unifiedArrowRimPaint)
-
-        // Keep the exact drawn polygon (in draw order) for precise arrow hit-testing.
-        val poolIndex = renderedArrows.size
-        val savedPath = if (poolIndex < savedArrowPaths.size) {
-            savedArrowPaths[poolIndex]
-        } else {
-            Path().also { savedArrowPaths.add(it) }
-        }
-        savedPath.set(arrowPath)
-        renderedArrows.add(RenderedArrow(move, savedPath))
     }
 
     /**
@@ -6035,66 +4722,50 @@ private class WebBoardArrowView(context: Context) : View(context) {
         val r = Color.red(color)
         val g = Color.green(color)
         val b = Color.blue(color)
-        val corner = (minOf(sqW, sqH) * 0.16f).coerceIn(6f, 16f)
-        val targets = listOf(move.from to false, move.to to true)
+        val minSq = minOf(sqW, sqH)
+        val corner = (minSq * 0.16f).coerceIn(6f, 16f)
+        val brightR = (r + (255 - r) * 0.25f).toInt().coerceAtMost(255)
+        val brightG = (g + (255 - g) * 0.25f).toInt().coerceAtMost(255)
+        val brightB = (b + (255 - b) * 0.25f).toInt().coerceAtMost(255)
 
-        for ((sq, isDest) in targets) {
+        for (step in 0..1) {
+            val isDest = step == 1
+            val sq = if (isDest) move.to else move.from
             val (cx, cy) = squareCenter(sq)
             val left = cx - sqW / 2f
             val top = cy - sqH / 2f
-            val inset = if (isDest) (minOf(sqW, sqH) * 0.045f) else (minOf(sqW, sqH) * 0.065f)
-            val rect = RectF(left + inset, top + inset, left + sqW - inset, top + sqH - inset)
+            val inset = if (isDest) (minSq * 0.045f) else (minSq * 0.065f)
+            safeSqRect.set(left + inset, top + inset, left + sqW - inset, top + sqH - inset)
 
-            // Soft tint fill (subtle on origin, slightly clearer on destination)
-            val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.FILL
-                val baseA = if (isDest) (if (strong) 56 else 40) else (if (strong) 34 else 24)
-                this.color = Color.argb(baseA, r, g, b)
-            }
-            canvas.drawRoundRect(rect, corner, corner, fillPaint)
+            // Soft tint fill
+            val baseA = if (isDest) (if (strong) 56 else 40) else (if (strong) 34 else 24)
+            safeSqFillPaint.color = Color.argb(baseA, r, g, b)
+            canvas.drawRoundRect(safeSqRect, corner, corner, safeSqFillPaint)
 
             // Outer ambient glow halo
-            val glowStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                strokeWidth = (minOf(sqW, sqH) * (if (isDest) 0.11f else 0.075f)).coerceIn(5f, 12f)
-                val haloA = if (isDest) (if (strong) 105 else 82) else (if (strong) 72 else 54)
-                this.color = Color.argb(haloA, r, g, b)
-            }
-            canvas.drawRoundRect(rect, corner, corner, glowStroke)
+            safeSqGlowPaint.strokeWidth = (minSq * (if (isDest) 0.11f else 0.075f)).coerceIn(5f, 12f)
+            val haloA = if (isDest) (if (strong) 105 else 82) else (if (strong) 72 else 54)
+            safeSqGlowPaint.color = Color.argb(haloA, r, g, b)
+            canvas.drawRoundRect(safeSqRect, corner, corner, safeSqGlowPaint)
 
             // Crisp bright inner glowing border
-            val coreStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                strokeWidth = (minOf(sqW, sqH) * (if (isDest) 0.052f else 0.038f)).coerceIn(2.6f, 5.2f)
-                val coreA = if (isDest) 245 else 210
-                val brightR = (r + (255 - r) * 0.25f).toInt().coerceAtMost(255)
-                val brightG = (g + (255 - g) * 0.25f).toInt().coerceAtMost(255)
-                val brightB = (b + (255 - b) * 0.25f).toInt().coerceAtMost(255)
-                this.color = Color.argb(coreA, brightR, brightG, brightB)
-            }
-            canvas.drawRoundRect(rect, corner, corner, coreStroke)
+            safeSqCorePaint.strokeWidth = (minSq * (if (isDest) 0.052f else 0.038f)).coerceIn(2.6f, 5.2f)
+            safeSqCorePaint.color = Color.argb(if (isDest) 245 else 210, brightR, brightG, brightB)
+            canvas.drawRoundRect(safeSqRect, corner, corner, safeSqCorePaint)
 
-            // Crisp luminous corner brackets on destination square so the target pops instantly in Bullet
+            // Crisp luminous corner brackets on destination square
             if (isDest) {
-                val bLen = (minOf(sqW, sqH) * 0.24f).coerceIn(10f, 24f)
-                val bracketPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE
-                    strokeCap = Paint.Cap.ROUND
-                    strokeWidth = (minOf(sqW, sqH) * 0.062f).coerceIn(3.2f, 6.2f)
-                    this.color = Color.argb(255, 220, 255, 242)
-                }
-                // Top-left
-                canvas.drawLine(rect.left, rect.top + bLen, rect.left, rect.top, bracketPaint)
-                canvas.drawLine(rect.left, rect.top, rect.left + bLen, rect.top, bracketPaint)
-                // Top-right
-                canvas.drawLine(rect.right - bLen, rect.top, rect.right, rect.top, bracketPaint)
-                canvas.drawLine(rect.right, rect.top, rect.right, rect.top + bLen, bracketPaint)
-                // Bottom-left
-                canvas.drawLine(rect.left, rect.bottom - bLen, rect.left, rect.bottom, bracketPaint)
-                canvas.drawLine(rect.left, rect.bottom, rect.left + bLen, rect.bottom, bracketPaint)
-                // Bottom-right
-                canvas.drawLine(rect.right - bLen, rect.bottom, rect.right, rect.bottom, bracketPaint)
-                canvas.drawLine(rect.right, rect.bottom, rect.right, rect.bottom - bLen, bracketPaint)
+                val bLen = (minSq * 0.24f).coerceIn(10f, 24f)
+                safeSqBracketPaint.strokeWidth = (minSq * 0.062f).coerceIn(3.2f, 6.2f)
+                safeSqBracketPaint.color = Color.argb(255, 220, 255, 242)
+                canvas.drawLine(safeSqRect.left, safeSqRect.top + bLen, safeSqRect.left, safeSqRect.top, safeSqBracketPaint)
+                canvas.drawLine(safeSqRect.left, safeSqRect.top, safeSqRect.left + bLen, safeSqRect.top, safeSqBracketPaint)
+                canvas.drawLine(safeSqRect.right - bLen, safeSqRect.top, safeSqRect.right, safeSqRect.top, safeSqBracketPaint)
+                canvas.drawLine(safeSqRect.right, safeSqRect.top, safeSqRect.right, safeSqRect.top + bLen, safeSqBracketPaint)
+                canvas.drawLine(safeSqRect.left, safeSqRect.bottom - bLen, safeSqRect.left, safeSqRect.bottom, safeSqBracketPaint)
+                canvas.drawLine(safeSqRect.left, safeSqRect.bottom, safeSqRect.left + bLen, safeSqRect.bottom, safeSqBracketPaint)
+                canvas.drawLine(safeSqRect.right - bLen, safeSqRect.bottom, safeSqRect.right, safeSqRect.bottom, safeSqBracketPaint)
+                canvas.drawLine(safeSqRect.right, safeSqRect.bottom, safeSqRect.right, safeSqRect.bottom - bLen, safeSqBracketPaint)
             }
         }
     }
