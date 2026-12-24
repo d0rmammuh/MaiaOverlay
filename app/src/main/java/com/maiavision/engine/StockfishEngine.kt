@@ -49,6 +49,8 @@ class StockfishEngine : AutoCloseable {
     private var writer: BufferedWriter? = null
     private val isSearching = AtomicBoolean(false)
     private var currentMultiPv: Int = 3
+    private var currentLimitStrength: Boolean = false
+    private var currentUciElo: Int = 3190
 
     val isRunning: Boolean get() = process?.isAlive == true
 
@@ -121,6 +123,8 @@ class StockfishEngine : AutoCloseable {
         moveTimeMs: Int,
         useMoveTime: Boolean,
         multiPv: Int = 3,
+        fullStrength: Boolean = true,
+        customElo: Int = 3190,
         legalMoves: Set<Move>? = null
     ): StockfishOutput? = withContext(Dispatchers.IO) {
         cancelActiveSearch()
@@ -138,9 +142,25 @@ class StockfishEngine : AutoCloseable {
                 }
 
                 val desiredPv = multiPv.coerceIn(1, 3)
+                var optionsDirty = false
                 if (desiredPv != currentMultiPv) {
                     sendLine(bw, "setoption name MultiPV value $desiredPv")
                     currentMultiPv = desiredPv
+                    optionsDirty = true
+                }
+                val desiredLimit = !fullStrength
+                val desiredElo = customElo.coerceIn(1320, 3190)
+                if (desiredLimit != currentLimitStrength) {
+                    sendLine(bw, "setoption name UCI_LimitStrength value ${if (desiredLimit) "true" else "false"}")
+                    currentLimitStrength = desiredLimit
+                    optionsDirty = true
+                }
+                if (desiredLimit && desiredElo != currentUciElo) {
+                    sendLine(bw, "setoption name UCI_Elo value $desiredElo")
+                    currentUciElo = desiredElo
+                    optionsDirty = true
+                }
+                if (optionsDirty) {
                     sendLine(bw, "isready")
                     if (!waitForToken(br, "readyok", 1_200L)) return@withLock null
                 }

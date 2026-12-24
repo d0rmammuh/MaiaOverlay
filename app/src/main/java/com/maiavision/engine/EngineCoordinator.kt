@@ -131,7 +131,7 @@ class EngineCoordinator(
         val boardPart = fen.split(' ').take(4).joinToString(" ")
         return "$boardPart|${activeModelSlot?.slotKey}|${prefs.maiaElo1}|${prefs.maiaElo2}|" +
             "${prefs.stockfishDepth}|${prefs.speedPreset.name}|${prefs.engineMode.name}|" +
-            "${prefs.showStockfish}|${prefs.blunderShieldEnabled}|${prefs.maiaHumanLookahead}"
+            "${prefs.showStockfish}|${prefs.blunderShieldEnabled}|${prefs.maiaHumanLookahead}|${prefs.maiaProOpponentLock}|${prefs.maiaLookaheadCandidates}|${prefs.maiaLookaheadPolicyPct}|${prefs.stockfishFullStrength}|${prefs.stockfishCustomElo}"
     }
 
     private fun isBulletFastPath(prefs: OverlayPreferences): Boolean {
@@ -195,6 +195,8 @@ class EngineCoordinator(
 
         activeJob = scope.launch(Dispatchers.Default) {
             val maiaActive = (prefs.showMaia1 || prefs.showMaia2) && maiaEngine.isLoaded
+            // v20.4 Pro Opponent Lock: always feed self ELO as opponent ELO so Maia never plays sloppy vs weaker opponents!
+            val effectiveOppoElo = if (prefs.maiaProOpponentLock) prefs.maiaElo1 else opponentRating
 
             // Stage 1 (Maia-First CPU Priority v20.2):
             // Give Maia-3 100% CPU cores FIRST (zero Stockfish contention!) so arrows + Value Head WDL/Eval emit in ~15-40ms!
@@ -213,7 +215,7 @@ class EngineCoordinator(
                     history = history,
                     elo1 = prefs.maiaElo1,
                     elo2 = prefs.maiaElo2,
-                    oppoElo = opponentRating
+                    oppoElo = effectiveOppoElo
                 )
             } else {
                 MaiaDualResult()
@@ -258,23 +260,30 @@ class EngineCoordinator(
                     bulletFast = bulletFast,
                     allowCloudRace = !bulletFast,
                     legalSet = legalSet,
-                    multiPvOverride = if (maiaActive) 1 else 3
+                    multiPvOverride = if (maiaActive) 2 else 3
                 )
             }
 
-            // Stage 1.5 (Maia-3 v20.2): 2-Ply Opponent-Reply Batched Human Lookahead + Endgame Precision
-            if (prefs.maiaHumanLookahead && maiaEngine.isLoaded && refinedTop.size >= 2) {
+            // Stage 1.5 (Maia-3 v20.4): User-Tuned 2-Ply Human Lookahead (2-5 candidates + manual Policy/Value balance)
+            val lookaheadPool = if (maiaActive && prefs.maiaHumanLookahead) {
+                val rawPool = (maiaRes.maia1Top3 + maiaRes.maia2Top3).distinctBy { it.move }
+                if (rawPool.size >= refinedTop.size) rawPool else refinedTop
+            } else {
+                refinedTop
+            }
+            if (prefs.maiaHumanLookahead && maiaEngine.isLoaded && lookaheadPool.size >= 2) {
                 val lookaheadRes = maiaEngine.refineWithHumanLookahead(
                     board = board,
                     history = history,
-                    candidates = refinedTop,
+                    candidates = lookaheadPool,
                     selfElo = prefs.maiaElo1,
-                    oppoElo = opponentRating,
-                    maxCandidates = 3
+                    oppoElo = effectiveOppoElo,
+                    maxCandidates = prefs.maiaLookaheadCandidates.coerceIn(2, 5),
+                    policyWeightPct = prefs.maiaLookaheadPolicyPct.coerceIn(40, 85)
                 )
                 if (isActive && lookaheadRes.isNotEmpty()) {
-                    val metaByMove = refinedTop.associateBy { it.move }
-                    refinedTop = lookaheadRes.map { rec ->
+                    val metaByMove = (refinedTop + lookaheadPool).associateBy { it.move }
+                    refinedTop = lookaheadRes.take(3).map { rec ->
                         val orig = metaByMove[rec.move]
                         if (orig != null) rec.copy(tagText = orig.tagText, elo = orig.elo, source = orig.source) else rec
                     }
@@ -298,7 +307,7 @@ class EngineCoordinator(
                     history = history,
                     topMove = maiaContRootMove,
                     selfElo = prefs.maiaElo1,
-                    oppoElo = opponentRating
+                    oppoElo = effectiveOppoElo
                 )
             } else {
                 null
@@ -352,7 +361,7 @@ class EngineCoordinator(
                         history = history,
                         topMove = safeHumanRoot.move,
                         selfElo = prefs.maiaElo1,
-                        oppoElo = opponentRating
+                        oppoElo = effectiveOppoElo
                     )
                     if (!safeLine.isNullOrBlank()) {
                         finalRes = finalRes.copy(maiaContinuationLine = safeLine)
@@ -572,6 +581,8 @@ class EngineCoordinator(
                 moveTimeMs = sfMoveTime,
                 useMoveTime = prefs.useStockfishMoveTime,
                 multiPv = multiPvOverride.coerceIn(1, 3),
+                fullStrength = prefs.stockfishFullStrength,
+                customElo = prefs.stockfishCustomElo,
                 legalMoves = legalSet
             )
 
@@ -662,7 +673,7 @@ class EngineCoordinator(
                     history = nextHistory,
                     elo1 = prefs.maiaElo1,
                     elo2 = prefs.maiaElo2,
-                    oppoElo = opponentRating
+                    oppoElo = if (prefs.maiaProOpponentLock) prefs.maiaElo1 else opponentRating
                 )
                 if (!isActive) return@launch
                 val (mergedTop, dualAgreed) = mergeDualEloTop3(

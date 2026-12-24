@@ -71,6 +71,11 @@ data class OverlayPreferences(
     val blunderVibrationEnabled: Boolean = true,
     val blunderShieldEnabled: Boolean = true,
     val maiaHumanLookahead: Boolean = true,
+    val maiaProOpponentLock: Boolean = true,
+    val maiaLookaheadCandidates: Int = 5,
+    val maiaLookaheadPolicyPct: Int = 65,
+    val stockfishFullStrength: Boolean = true,
+    val stockfishCustomElo: Int = 3190,
     val maiaModelDownloadUrl: String = "",
     val classifierModelDownloadUrl: String = ""
 ) {
@@ -106,6 +111,11 @@ class PreferencesRepository(private val context: Context) {
         val BLUNDER_VIBRATION = booleanPreferencesKey("blunder_vibration")
         val BLUNDER_SHIELD = booleanPreferencesKey("blunder_shield")
         val MAIA_HUMAN_LOOKAHEAD = booleanPreferencesKey("maia_human_lookahead")
+        val MAIA_PRO_OPPONENT_LOCK = booleanPreferencesKey("maia_pro_opponent_lock")
+        val MAIA_LOOKAHEAD_CANDIDATES = intPreferencesKey("maia_lookahead_candidates")
+        val MAIA_LOOKAHEAD_POLICY_PCT = intPreferencesKey("maia_lookahead_policy_pct")
+        val SF_FULL_STRENGTH = booleanPreferencesKey("sf_full_strength")
+        val SF_CUSTOM_ELO = intPreferencesKey("sf_custom_elo")
         val MAIA_DOWNLOAD_URL = stringPreferencesKey("maia_download_url")
         val CLASSIFIER_DOWNLOAD_URL = stringPreferencesKey("classifier_download_url")
     }
@@ -138,6 +148,11 @@ class PreferencesRepository(private val context: Context) {
             blunderVibrationEnabled = prefs[Keys.BLUNDER_VIBRATION] ?: true,
             blunderShieldEnabled = prefs[Keys.BLUNDER_SHIELD] ?: true,
             maiaHumanLookahead = prefs[Keys.MAIA_HUMAN_LOOKAHEAD] ?: true,
+            maiaProOpponentLock = prefs[Keys.MAIA_PRO_OPPONENT_LOCK] ?: true,
+            maiaLookaheadCandidates = (prefs[Keys.MAIA_LOOKAHEAD_CANDIDATES] ?: 5).coerceIn(2, 5),
+            maiaLookaheadPolicyPct = (prefs[Keys.MAIA_LOOKAHEAD_POLICY_PCT] ?: 65).coerceIn(40, 85),
+            stockfishFullStrength = prefs[Keys.SF_FULL_STRENGTH] ?: true,
+            stockfishCustomElo = (prefs[Keys.SF_CUSTOM_ELO] ?: 3190).coerceIn(1320, 3190),
             maiaModelDownloadUrl = prefs[Keys.MAIA_DOWNLOAD_URL] ?: "",
             classifierModelDownloadUrl = prefs[Keys.CLASSIFIER_DOWNLOAD_URL] ?: ""
         )
@@ -207,7 +222,12 @@ class PreferencesRepository(private val context: Context) {
         stealthDotMode: Boolean? = null,
         blunderVibrationEnabled: Boolean? = null,
         blunderShieldEnabled: Boolean? = null,
-        maiaHumanLookahead: Boolean? = null
+        maiaHumanLookahead: Boolean? = null,
+        maiaProOpponentLock: Boolean? = null,
+        maiaLookaheadCandidates: Int? = null,
+        maiaLookaheadPolicyPct: Int? = null,
+        stockfishFullStrength: Boolean? = null,
+        stockfishCustomElo: Int? = null
     ) {
         context.dataStore.edit { prefs ->
             showMaia1?.let { prefs[Keys.SHOW_MAIA_1] = it }
@@ -221,6 +241,11 @@ class PreferencesRepository(private val context: Context) {
             blunderVibrationEnabled?.let { prefs[Keys.BLUNDER_VIBRATION] = it }
             blunderShieldEnabled?.let { prefs[Keys.BLUNDER_SHIELD] = it }
             maiaHumanLookahead?.let { prefs[Keys.MAIA_HUMAN_LOOKAHEAD] = it }
+            maiaProOpponentLock?.let { prefs[Keys.MAIA_PRO_OPPONENT_LOCK] = it }
+            maiaLookaheadCandidates?.let { prefs[Keys.MAIA_LOOKAHEAD_CANDIDATES] = it.coerceIn(2, 5) }
+            maiaLookaheadPolicyPct?.let { prefs[Keys.MAIA_LOOKAHEAD_POLICY_PCT] = it.coerceIn(40, 85) }
+            stockfishFullStrength?.let { prefs[Keys.SF_FULL_STRENGTH] = it }
+            stockfishCustomElo?.let { prefs[Keys.SF_CUSTOM_ELO] = it.coerceIn(1320, 3190) }
         }
     }
 

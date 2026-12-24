@@ -773,13 +773,14 @@ class Maia3Engine : AutoCloseable {
         candidates: List<EngineMoveRecommendation>,
         selfElo: Int,
         oppoElo: Int? = null,
-        maxCandidates: Int = 3
+        maxCandidates: Int = 5,
+        policyWeightPct: Int = 65
     ): List<EngineMoveRecommendation> = mutex.withLock {
         val activeSession = session ?: return@withLock candidates
         val env = ortEnv ?: return@withLock candidates
         if (valueOutputName == null || candidates.size < 2) return@withLock candidates
 
-        val toEval = candidates.take(maxCandidates.coerceIn(2, 4))
+        val toEval = candidates.take(maxCandidates.coerceIn(2, 5))
         val cSelf = selfElo.coerceIn(600, 2600)
         val cOppo = (oppoElo ?: cSelf).coerceIn(600, 2600)
         val isEndgame = countTotalPieces(board) <= 8
@@ -854,9 +855,10 @@ class Maia3Engine : AutoCloseable {
             }
         }
 
-        // Endgame Precision: weight Value Head higher when <= 8 pieces remain
-        val valueWeight = if (isEndgame) 0.72f else 0.56f
-        val policyWeight = 1.0f - valueWeight
+        // v20.4 Tunable Policy vs Value balance (defaults to Policy 65% / Value 35%; Endgame auto-shifts toward 50/50)
+        val userPolicy = (policyWeightPct.coerceIn(40, 85) / 100f)
+        val policyWeight = if (isEndgame) minOf(userPolicy, 0.50f) else userPolicy
+        val valueWeight = 1.0f - policyWeight
 
         val scored = toEval.mapIndexed { idx, rec ->
             val policyP = (rec.probability ?: 0.1f).coerceIn(0.01f, 0.99f)

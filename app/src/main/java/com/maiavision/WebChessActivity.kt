@@ -14,7 +14,6 @@ import android.graphics.LinearGradient
 import android.graphics.Shader
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.Region
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
@@ -23,16 +22,10 @@ import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
-import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
-import android.view.InputDevice
-import android.view.MotionEvent
-import android.view.ViewConfiguration
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.webkit.CookieManager
@@ -431,10 +424,6 @@ class WebChessActivity : ComponentActivity() {
     private var modelDownloadJob: Job? = null
     private var lastPlayedUci: String? = null
     private var lastBestBeforeMove: String? = null
-    private val arrowMoveHandler = Handler(Looper.getMainLooper())
-    private val arrowMoveCallbackToken = Any()
-    private var lastArrowMoveAtMs: Long = 0L
-    @Volatile private var lastSiteBoardFlipped: Boolean = false
 
     private val maiaModelPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -635,7 +624,6 @@ class WebChessActivity : ComponentActivity() {
             )
             isClickable = false
             isFocusable = false
-            onArrowTap = { move -> performMoveFromArrow(move) }
         }
 
         val composeHud = ComposeView(this).apply {
@@ -1421,7 +1409,12 @@ class WebChessActivity : ComponentActivity() {
                 showHangingPieces = currentPrefs.showHangingPieces,
                 stealthDotMode = currentPrefs.stealthDotMode,
                 blunderShieldEnabled = currentPrefs.blunderShieldEnabled,
-                maiaHumanLookahead = currentPrefs.maiaHumanLookahead
+                maiaHumanLookahead = currentPrefs.maiaHumanLookahead,
+                maiaProOpponentLock = currentPrefs.maiaProOpponentLock,
+                maiaLookaheadCandidates = currentPrefs.maiaLookaheadCandidates,
+                maiaLookaheadPolicyPct = currentPrefs.maiaLookaheadPolicyPct,
+                stockfishFullStrength = currentPrefs.stockfishFullStrength,
+                stockfishCustomElo = currentPrefs.stockfishCustomElo
             )
         }
     }
@@ -1444,150 +1437,6 @@ class WebChessActivity : ComponentActivity() {
                 Toast.makeText(this, "Move list not clickable during live play (use Mini Board preview)", Toast.LENGTH_SHORT).show()
             }
         }
-    }
-
-    private fun performMoveFromArrow(move: Move) {
-        val board = lastBoard ?: return
-        val now = SystemClock.uptimeMillis()
-        if (now - lastArrowMoveAtMs < 450L) return
-
-        val matchingLegalMoves = MoveGenerator.generateLegalMoves(board).filter {
-            it.from == move.from && it.to == move.to
-        }
-        if (matchingLegalMoves.isEmpty()) {
-            Toast.makeText(
-                this,
-                "Move ${move.toUci()} is not available for the current turn",
-                Toast.LENGTH_SHORT
-            ).show()
-            return
-        }
-
-        val promotionChar = when {
-            move.promotion != null -> move.promotion.promoChar.toString()
-            matchingLegalMoves.first().promotion != null -> "q"
-            else -> ""
-        }
-        lastArrowMoveAtMs = now
-        triggerSubtleAlertHaptic()
-
-        val fromAlg = move.from.toAlgebraic()
-        val toAlg = move.to.toAlgebraic()
-        val js = """
-            (function(){
-              try {
-                var boards = document.querySelectorAll('wc-chess-board, chess-board, [data-cy="board"]');
-                var from = '$fromAlg', to = '$toAlg', promo = '$promotionChar';
-                for (var i = 0; i < boards.length; i++) {
-                  var g = boards[i] && boards[i].game;
-                  if (!g || typeof g.move !== 'function' || typeof g.getLegalMoves !== 'function') continue;
-                  var legal = g.getLegalMoves() || [];
-                  var found = null;
-                  for (var j = 0; j < legal.length; j++) {
-                    var m = legal[j];
-                    if (m.from !== from || m.to !== to) continue;
-                    var mp = String(m.promotion || '').toLowerCase();
-                    mp = ({queen:'q', rook:'r', bishop:'b', knight:'n'})[mp] || mp;
-                    if (!promo || !mp || mp === promo) { found = m; break; }
-                  }
-                  if (!found) return 'fallback';
-                  var payload = Object.assign({}, found, { animate: true, userGenerated: true });
-                  if (found.promotion || promo) payload.promotion = promo || 'q';
-                  g.move(payload);
-                  return 'api-ok';
-                }
-                return 'fallback';
-              } catch (e) { return 'fallback'; }
-            })();
-        """.trimIndent()
-
-        webView.evaluateJavascript(js) { result ->
-            if (result?.trim('"') == "api-ok") {
-                arrowMoveHandler.postAtTime(
-                    Runnable { afterWebMoveDispatched(promotionChar) },
-                    arrowMoveCallbackToken,
-                    SystemClock.uptimeMillis() + 180L
-                )
-            } else {
-                performNativeBoardDrag(move, promotionChar)
-            }
-        }
-    }
-
-    private fun performNativeBoardDrag(move: Move, promotionChar: String) {
-        val fromPt = arrowCanvas.viewSquareCenter(move.from, lastSiteBoardFlipped)
-        val toPt = arrowCanvas.viewSquareCenter(move.to, lastSiteBoardFlipped)
-        if (fromPt == null || toPt == null) return
-
-        val sx = fromPt.first
-        val sy = fromPt.second
-        val ex = toPt.first
-        val ey = toPt.second
-        val downTime = SystemClock.uptimeMillis()
-
-        dispatchWebTouch(MotionEvent.ACTION_DOWN, sx, sy, downTime)
-        for (step in 1..5) {
-            val fraction = step / 6f
-            arrowMoveHandler.postAtTime(
-                Runnable {
-                    dispatchWebTouch(
-                        MotionEvent.ACTION_MOVE,
-                        sx + (ex - sx) * fraction,
-                        sy + (ey - sy) * fraction,
-                        downTime
-                    )
-                },
-                arrowMoveCallbackToken,
-                downTime + step * 20L
-            )
-        }
-        arrowMoveHandler.postAtTime(
-            Runnable {
-                dispatchWebTouch(MotionEvent.ACTION_UP, ex, ey, downTime)
-                arrowMoveHandler.postAtTime(
-                    Runnable { afterWebMoveDispatched(promotionChar) },
-                    arrowMoveCallbackToken,
-                    SystemClock.uptimeMillis() + 180L
-                )
-            },
-            arrowMoveCallbackToken,
-            downTime + 130L
-        )
-    }
-
-    private fun dispatchWebTouch(action: Int, x: Float, y: Float, downTime: Long) {
-        val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0)
-        event.source = InputDevice.SOURCE_TOUCHSCREEN
-        try {
-            webView.dispatchTouchEvent(event)
-        } finally {
-            event.recycle()
-        }
-    }
-
-    private fun afterWebMoveDispatched(promotionChar: String) {
-        if (promotionChar.isNotEmpty()) {
-            val role = when (promotionChar) {
-                "r" -> "rook"
-                "b" -> "bishop"
-                "n" -> "knight"
-                else -> "queen"
-            }
-            val promoJs = """
-                (function(){
-                  var piece = document.querySelector('#promotion-choice piece.$role, .promotion-choice piece.$role');
-                  if (!piece) return false;
-                  var target = piece.closest('square') || piece.parentElement || piece;
-                  target.click();
-                  return true;
-                })();
-            """.trimIndent()
-            webView.evaluateJavascript(promoJs, null)
-        }
-        webView.evaluateJavascript(
-            "window.__maiaPrevGrid = null; if (window.__maiaForceTick) window.__maiaForceTick();",
-            null
-        )
     }
 
     private fun updateArrowCanvasVisibility() {
@@ -2229,7 +2078,6 @@ class WebChessActivity : ComponentActivity() {
                 val obj = JSONObject(jsonStr)
                 val fen = obj.optString("fen", "")
                 val flipped = obj.optBoolean("flipped", false)
-                lastSiteBoardFlipped = flipped
                 val site = obj.optString("site", "Web")
                 val turnSrc = obj.optString("turnSrc", "")
                 val playerIsWhite = obj.optBoolean("playerWhite", !flipped)
@@ -2435,8 +2283,6 @@ class WebChessActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        arrowMoveHandler.removeCallbacksAndMessages(arrowMoveCallbackToken)
-        arrowCanvas.onArrowTap = null
         if (rootRefresh144) {
             kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
                 RootTurboManager.restoreRefreshRateIfLocked()
@@ -3087,7 +2933,7 @@ private fun WebStudioHudOverlay(
                             val tc = if (state.detectedTimeControl.isNotEmpty()) " • ${state.detectedTimeControl}" else ""
                             val modeTag = if (state.isPuzzleMode) " • Deep" else ""
                             Text(
-                                text = "v20.3 • ${state.site} • ${state.turnLabel}$tc$modeTag",
+                                text = "v20.4 • ${state.site} • ${state.turnLabel}$tc$modeTag",
                                 color = theme.primary,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Medium,
@@ -3498,21 +3344,63 @@ private fun WebStudioHudOverlay(
 
                                     NeonSliderCard(
                                         title = "Stockfish Depth",
-                                        rangeLabel = "(6 - 22)",
+                                        rangeLabel = "(6 - 24)",
                                         icon = Icons.Rounded.Speed,
                                         accent = ComposeColor(0xFF38BDF8),
                                         value = state.prefs.stockfishDepth,
                                         minValue = 6,
-                                        maxValue = 22,
+                                        maxValue = 24,
                                         step = 1,
                                         theme = theme,
                                         onValueChange = onDepthChange,
                                         onFinished = onDepthCommit
                                     )
+                                    Text(
+                                        text = "Controls how many moves ahead Stockfish searches (higher = stronger, slower).",
+                                        color = ComposeColor(0xFF94A3B8),
+                                        fontSize = 9.5.sp,
+                                        modifier = Modifier.padding(horizontal = 4.dp)
+                                    )
+
+                                    NeonGlassCard(theme = theme) {
+                                        NeonToggleCard(
+                                            title = "Stockfish Full Strength (~3650+)",
+                                            subtitle = "No Elo cap (Skill Level 20). Turn OFF to pick custom Elo (1320–3190).",
+                                            icon = Icons.Rounded.Bolt,
+                                            iconTint = ComposeColor(0xFF38BDF8),
+                                            checked = state.prefs.stockfishFullStrength,
+                                            theme = theme
+                                        ) {
+                                            onTogglePref { it.copy(stockfishFullStrength = !it.stockfishFullStrength) }
+                                        }
+                                        if (!state.prefs.stockfishFullStrength) {
+                                            NeonSliderCard(
+                                                title = "Stockfish Custom Elo",
+                                                rangeLabel = "(1320 - 3190)",
+                                                icon = Icons.Rounded.GpsFixed,
+                                                accent = ComposeColor(0xFF38BDF8),
+                                                value = state.prefs.stockfishCustomElo,
+                                                minValue = 1320,
+                                                maxValue = 3190,
+                                                step = 50,
+                                                theme = theme,
+                                                onValueChange = { v ->
+                                                    onTogglePref { it.copy(stockfishCustomElo = v) }
+                                                },
+                                                onFinished = {}
+                                            )
+                                            Text(
+                                                text = "Caps Stockfish strength between 1320 and 3190 UCI Elo (above 3190 uses Full Strength).",
+                                                color = ComposeColor(0xFF94A3B8),
+                                                fontSize = 9.5.sp,
+                                                modifier = Modifier.padding(horizontal = 4.dp)
+                                            )
+                                        }
+                                    }
 
                                     NeonToggleCard(
                                         title = "Show Stockfish Best Line",
-                                        subtitle = "4th optional animated Stockfish arrow at your depth",
+                                        subtitle = "4th optional animated Stockfish arrow at your custom strength & depth",
                                         icon = Icons.Rounded.Memory,
                                         iconTint = ComposeColor(0xFF38BDF8),
                                         checked = state.prefs.showStockfish,
@@ -3522,14 +3410,71 @@ private fun WebStudioHudOverlay(
                                     }
 
                                     NeonToggleCard(
-                                        title = "Maia-3 Human Lookahead",
-                                        subtitle = "2-ply opponent-reply Maia search + Endgame precision",
-                                        icon = Icons.Rounded.AutoAwesome,
-                                        iconTint = ComposeColor(0xFF00D4FF),
-                                        checked = state.prefs.maiaHumanLookahead,
+                                        title = "Maia Pro Opponent Lock",
+                                        subtitle = "Always assume equal opponent Elo (e.g. 2500 vs 2500) so Maia never plays sloppy vs lower-rated foes",
+                                        icon = Icons.Rounded.VerifiedUser,
+                                        iconTint = ComposeColor(0xFF10B981),
+                                        checked = state.prefs.maiaProOpponentLock,
                                         theme = theme
                                     ) {
-                                        onTogglePref { it.copy(maiaHumanLookahead = !it.maiaHumanLookahead) }
+                                        onTogglePref { it.copy(maiaProOpponentLock = !it.maiaProOpponentLock) }
+                                    }
+
+                                    NeonGlassCard(theme = theme) {
+                                        NeonToggleCard(
+                                            title = "Maia-3 Human Lookahead",
+                                            subtitle = "Runs 2-ply Maia opponent-reply check before ranking moves. OFF = instant 0-ply intuition.",
+                                            icon = Icons.Rounded.AutoAwesome,
+                                            iconTint = ComposeColor(0xFF00D4FF),
+                                            checked = state.prefs.maiaHumanLookahead,
+                                            theme = theme
+                                        ) {
+                                            onTogglePref { it.copy(maiaHumanLookahead = !it.maiaHumanLookahead) }
+                                        }
+                                        if (state.prefs.maiaHumanLookahead) {
+                                            NeonSliderCard(
+                                                title = "Lookahead Candidates",
+                                                rangeLabel = "(2 - 5)",
+                                                icon = Icons.Rounded.AutoAwesome,
+                                                accent = ComposeColor(0xFF00D4FF),
+                                                value = state.prefs.maiaLookaheadCandidates,
+                                                minValue = 2,
+                                                maxValue = 5,
+                                                step = 1,
+                                                theme = theme,
+                                                onValueChange = { v ->
+                                                    onTogglePref { it.copy(maiaLookaheadCandidates = v) }
+                                                },
+                                                onFinished = {}
+                                            )
+                                            Text(
+                                                text = "How many top Maia moves to verify 2 plies ahead (5 = stronger, 2–3 = faster for Bullet).",
+                                                color = ComposeColor(0xFF94A3B8),
+                                                fontSize = 9.5.sp,
+                                                modifier = Modifier.padding(horizontal = 4.dp)
+                                            )
+                                            NeonSliderCard(
+                                                title = "Policy Intuition % (Value ${100 - state.prefs.maiaLookaheadPolicyPct}%)",
+                                                rangeLabel = "(40% - 85%)",
+                                                icon = Icons.Rounded.Tune,
+                                                accent = ComposeColor(0xFF10B981),
+                                                value = state.prefs.maiaLookaheadPolicyPct,
+                                                minValue = 40,
+                                                maxValue = 85,
+                                                step = 5,
+                                                theme = theme,
+                                                onValueChange = { v ->
+                                                    onTogglePref { it.copy(maiaLookaheadPolicyPct = v) }
+                                                },
+                                                onFinished = {}
+                                            )
+                                            Text(
+                                                text = "Higher % = trusts Maia's natural human Policy intuition; lower % = trusts Value win-chance more (auto 50/50 in endgames).",
+                                                color = ComposeColor(0xFF94A3B8),
+                                                fontSize = 9.5.sp,
+                                                modifier = Modifier.padding(horizontal = 4.dp)
+                                            )
+                                        }
                                     }
 
                                     NeonToggleCard(
@@ -3937,7 +3882,7 @@ private fun WebStudioHudOverlay(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "Maia Vision v20.3 • Made by @Dormammuh • What's New",
+                            text = "Maia Vision v20.4 • Made by @Dormammuh • What's New",
                             color = ComposeColor(0xFF64748B),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Medium
@@ -4132,18 +4077,6 @@ private class WebBoardArrowView(context: Context) : View(context) {
     private var palette: ArrowColorPalette = ArrowColorPalette()
     private var boardAlertText: String? = null
     private var boardAlertKind: Int = 0
-
-    var onArrowTap: ((Move) -> Unit)? = null
-    private data class RenderedArrow(val move: Move, val path: Path)
-    private val renderedArrows = ArrayList<RenderedArrow>()
-    private val savedArrowPaths = ArrayList<Path>()
-    private val hitTestPath = Path()
-    private val hitRegion = Region()
-    private val hitClipRegion = Region()
-    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-    private var activeArrowMove: Move? = null
-    private var arrowDownX = 0f
-    private var arrowDownY = 0f
 
     private var animatedEvalRatio: Float = 0.5f
     private var evalAnimator: ValueAnimator? = null
@@ -4376,75 +4309,6 @@ private class WebBoardArrowView(context: Context) : View(context) {
         invalidate()
     }
 
-    fun viewSquareCenter(sq: Square, flipped: Boolean): Pair<Float, Float>? {
-        if (boardRect.width() < 80 || boardRect.height() < 80) return null
-        val (row, col) = ChessBoard.squareToVisualRowCol(sq, flipped)
-        return (boardRect.left + (col + 0.5f) * (boardRect.width() / 8f)) to
-            (boardRect.top + (row + 0.5f) * (boardRect.height() / 8f))
-    }
-
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (onArrowTap == null || boardRect.width() < 80 || boardRect.height() < 80) return false
-        return when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                val hit = findArrowAt(event.x, event.y)
-                if (hit != null) {
-                    activeArrowMove = hit
-                    arrowDownX = event.x
-                    arrowDownY = event.y
-                    parent?.requestDisallowInterceptTouchEvent(true)
-                    true
-                } else {
-                    false
-                }
-            }
-            MotionEvent.ACTION_MOVE -> activeArrowMove != null
-            MotionEvent.ACTION_UP -> {
-                val downMove = activeArrowMove
-                val movedDistance = hypot(
-                    (event.x - arrowDownX).toDouble(),
-                    (event.y - arrowDownY).toDouble()
-                )
-                val isTap = downMove != null && movedDistance <= touchSlop &&
-                    findArrowAt(event.x, event.y) == downMove
-                activeArrowMove = null
-                parent?.requestDisallowInterceptTouchEvent(false)
-                if (isTap) onArrowTap?.invoke(downMove!!)
-                downMove != null
-            }
-            MotionEvent.ACTION_CANCEL -> {
-                val wasTracking = activeArrowMove != null
-                activeArrowMove = null
-                parent?.requestDisallowInterceptTouchEvent(false)
-                wasTracking
-            }
-            else -> activeArrowMove != null
-        }
-    }
-
-    private fun findArrowAt(x: Float, y: Float): Move? {
-        if (!boardRect.contains(x.toInt(), y.toInt())) return null
-        hitClipRegion.set(
-            boardRect.left - 24, boardRect.top - 24,
-            boardRect.right + 24, boardRect.bottom + 24
-        )
-        val pad = (resources.displayMetrics.density * 6f).coerceIn(5f, 12f)
-        val probes = arrayOf(
-            0f to 0f, pad to 0f, -pad to 0f, 0f to pad, 0f to -pad,
-            pad to pad, -pad to pad, pad to -pad, -pad to -pad
-        )
-        for (i in renderedArrows.indices.reversed()) {
-            val candidate = renderedArrows[i]
-            for ((dx, dy) in probes) {
-                hitTestPath.set(candidate.path)
-                hitTestPath.offset(dx, dy)
-                hitRegion.setPath(hitTestPath, hitClipRegion)
-                if (hitRegion.contains(x.toInt(), y.toInt())) return candidate.move
-            }
-        }
-        return null
-    }
-
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         evalAnimator?.cancel()
@@ -4602,7 +4466,6 @@ private class WebBoardArrowView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        renderedArrows.clear()
         if (boardRect.width() < 80 || boardRect.height() < 80) return
         placedTagRects.clear()
 
@@ -5757,16 +5620,6 @@ private class WebBoardArrowView(context: Context) : View(context) {
         unifiedArrowRimPaint.color = Color.argb((alpha * 0.34f).toInt(), 255, 255, 255)
         unifiedArrowRimPaint.strokeWidth = 1.4f
         canvas.drawPath(arrowPath, unifiedArrowRimPaint)
-
-        // Keep the exact drawn polygon (in draw order) for precise arrow hit-testing.
-        val poolIndex = renderedArrows.size
-        val savedPath = if (poolIndex < savedArrowPaths.size) {
-            savedArrowPaths[poolIndex]
-        } else {
-            Path().also { savedArrowPaths.add(it) }
-        }
-        savedPath.set(arrowPath)
-        renderedArrows.add(RenderedArrow(move, savedPath))
     }
 
     private fun drawStyledPath(canvas: Canvas, path: Path, shaftW: Float, mainColor: Int, glowColor: Int) {
