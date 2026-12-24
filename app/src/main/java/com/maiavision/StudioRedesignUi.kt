@@ -748,7 +748,7 @@ private fun ProEngineTab(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "${state.activeSlot.title} · ${state.engineStatusLabel}",
+                    text = "${state.activeSlot?.title ?: "No Model"} · ${state.engineStatusLabel}",
                     color = ProColors.TextSecondary,
                     fontSize = 11.5.sp,
                     maxLines = 1,
@@ -994,7 +994,7 @@ private fun ProEngineTab(
         first = {
             ProNavCard(
                 title = "Maia-3 Model Manager",
-                subtitle = "$installedCount Models · ${state.activeSlot.shortTag} Active · Auto-Switch ${if (state.autoSwitchModelByTc) "ON" else "OFF"}",
+                subtitle = "$installedCount Models · ${state.activeSlot?.shortTag ?: "None"} Active · Auto-Switch ${if (state.autoSwitchModelByTc) "ON" else "OFF"}",
                 actionLabel = "MANAGE MODELS",
                 icon = Icons.Rounded.Psychology,
                 iconTint = ProColors.PrimaryCyan,
@@ -1026,7 +1026,7 @@ private fun ProEngineTab(
 
 @Composable
 private fun ProModelManagerScreen(
-    activeSlot: MaiaModelSlot,
+    activeSlot: MaiaModelSlot?,
     slotStatuses: List<MaiaSlotStatus>,
     autoSwitchByTc: Boolean,
     downloadingSlot: MaiaModelSlot?,
@@ -1055,7 +1055,7 @@ private fun ProModelManagerScreen(
             Column {
                 Text("Model Storage", color = ProColors.TextSecondary, fontSize = 11.5.sp)
                 Text("$installedCount Models Installed", color = ProColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                Text("${activeSlot.title} currently active", color = ProColors.PrimaryCyan, fontSize = 11.5.sp)
+                Text("${activeSlot?.title ?: "No model"} currently active", color = ProColors.PrimaryCyan, fontSize = 11.5.sp)
             }
             Box(
                 modifier = Modifier
