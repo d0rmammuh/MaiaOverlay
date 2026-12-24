@@ -295,7 +295,7 @@ internal fun ChangelogModal(
                     ) {
                         Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = theme.primary, modifier = Modifier.size(20.dp))
                         Column {
-                            Text("What's New in v20.4", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+                            Text("What's New in v20.5", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
                             Text("Maia Vision • Made by @Dormammuh", color = Color(0xFF94A3B8), fontSize = 10.5.sp)
                         }
                     }
@@ -310,6 +310,7 @@ internal fun ChangelogModal(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
+                    ChangelogEntry("v20.5", "Overlap-Free Badges, Instant Blunder Shield & Expandable Guides: Larger tablet-scaled King Safety & Arrow pills that automatically dodge move badges (zero overlap); fixed Blunder Shield so 0ms hanging-piece & Mate-in-1 Don't Play alerts fire IMMEDIATELY even without Stockfish + sharper -1.75cp threshold; removed truncated subtitles and added tap-to-expand (i) guide cards with Best/Avoid tips & red warning notes.")
                     ChangelogEntry("v20.4", "Maia-First Full Potential & Custom Controls: Added Maia Pro Opponent Lock (always feeds self=oppo so Maia never plays sloppy vs lower-rated foes); full manual controls for Maia-3 Human Lookahead (ON/OFF, 2–5 Candidates slider, Policy vs Value % balance slider); background MultiPV=2 blunder check keeps Maia #1 while catching subtle tactical mistakes; Custom Stockfish Full Strength (~3650+) toggle, UCI_Elo slider (1320–3190), Depth slider (6–24), and clear one-line explanations under every control.")
                     ChangelogEntry("v20.3", "Clean Board UX & Safe Human Promotion: Auto-promotes the #1 Safe Human move above blunders with bright emerald ✓ Safe badges & blunder-free 3-ply Maia Continuation Line; dashed red ⛔ Don't Play blunder arrows; Double-Width Jetpack Compose Glass Eval Bar (34dp) with larger bold score & Win%; removed cluttered bottom telemetry bar and moved Smart King Safety badges (✓ / ⚠ Open / 🔥 Risk) directly onto the King squares.")
                     ChangelogEntry("v20.2", "Maia-First Turbo & Root Su Engine: ONNX XNNPACK ARM64 acceleration + silent model pre-warmup (zero move-1 cold lag); Maia-First CPU priority with Stockfish MultiPV=1 in Maia mode (-65% SF CPU); instant 0ms Maia-3 Value Head WDL & Eval Bar updates; Maia-only 3-ply Human Continuation Line (Maia: e4 → c5 (48%) → Nf3); fixed Maia-only Dual-ELO Ponder Cache; Mid-Drag phantom FEN flicker filter; optional Root Turbo (Su) toggles for Anti-Kill RAM Lock, Prime-Core CPU Boost & auto-restoring 144Hz Refresh Lock.")

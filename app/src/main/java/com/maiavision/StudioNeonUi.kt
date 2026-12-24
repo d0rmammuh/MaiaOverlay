@@ -420,6 +420,13 @@ internal fun NeonSpringSwitch(
 /**
  * Glass row with colorful glowing icon, title, optional subtitle, and spring neon toggle.
  */
+internal data class SettingGuideInfo(
+    val howItWorks: String,
+    val bestSetting: String,
+    val avoidSetting: String,
+    val redNote: String? = null
+)
+
 @Composable
 internal fun NeonToggleCard(
     title: String,
@@ -428,8 +435,10 @@ internal fun NeonToggleCard(
     iconTint: Color,
     checked: Boolean,
     theme: StudioNeonTheme,
+    guide: SettingGuideInfo? = null,
     onToggle: () -> Unit
 ) {
+    var expanded by remember { mutableStateOf(false) }
     NeonGlassCard(
         theme = theme,
         accentBorder = if (checked) iconTint.copy(alpha = 0.42f) else null,
@@ -441,7 +450,7 @@ internal fun NeonToggleCard(
                 .fillMaxWidth()
                 .clickable { onToggle() },
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(9.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Box(
                 modifier = Modifier
@@ -464,20 +473,93 @@ internal fun NeonToggleCard(
                     color = if (checked) Color.White else Color(0xFFCBD5E1),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 if (subtitle != null) {
                     Text(
                         text = subtitle,
-                        color = Color(0xFF7E8CA6),
+                        color = Color(0xFF94A3B8),
                         fontSize = 10.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        lineHeight = 13.sp,
+                        maxLines = 3
+                    )
+                }
+            }
+            if (guide != null) {
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(if (expanded) theme.primary.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.08f))
+                        .border(
+                            0.8.dp,
+                            if (expanded) theme.primary.copy(alpha = 0.75f) else Color.White.copy(alpha = 0.20f),
+                            CircleShape
+                        )
+                        .clickable { expanded = !expanded },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Info,
+                        contentDescription = "Details",
+                        tint = if (expanded) theme.primary else Color(0xFFCBD5E1),
+                        modifier = Modifier.size(14.dp)
                     )
                 }
             }
             NeonSpringSwitch(checked = checked, theme = theme, onToggle = onToggle)
+        }
+        if (guide != null && expanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xD9050914))
+                    .border(0.9.dp, theme.primary.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 9.dp, vertical = 7.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = guide.howItWorks,
+                    color = Color(0xFFE2E8F0),
+                    fontSize = 10.2.sp,
+                    lineHeight = 14.sp
+                )
+                Text(
+                    text = "✓ ভালো সেটিং: ${guide.bestSetting}",
+                    color = Color(0xFF34D399),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    lineHeight = 13.5.sp
+                )
+                Text(
+                    text = "✕ এড়িয়ে চলুন: ${guide.avoidSetting}",
+                    color = Color(0xFFFBBF24),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    lineHeight = 13.5.sp
+                )
+                if (!guide.redNote.isNullOrBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(Color(0x33EF4444))
+                            .border(0.8.dp, Color(0xAAEF4444), RoundedCornerShape(7.dp))
+                            .padding(horizontal = 7.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "⚠ ${guide.redNote}",
+                            color = Color(0xFFFCA5A5),
+                            fontSize = 9.8.sp,
+                            fontWeight = FontWeight.Bold,
+                            lineHeight = 13.sp
+                        )
+                    }
+                }
+            }
         }
     }
 }

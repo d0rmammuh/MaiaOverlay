@@ -313,7 +313,7 @@ class EngineCoordinator(
                 null
             }
             if (isActive && maiaActive) {
-                _analysisResult.value = _analysisResult.value.copy(
+                val stage1Base = _analysisResult.value.copy(
                     fen = fen,
                     maia1 = refinedMaia1,
                     maiaTopMoves = refinedTop,
@@ -324,6 +324,12 @@ class EngineCoordinator(
                     isAnalyzing = needStockfish,
                     timestampMs = System.currentTimeMillis()
                 )
+                // v20.5: Run instant 0ms Pure-Kotlin Blunder Check (SEE hanging piece + Mate-in-1) BEFORE Stockfish finishes!
+                _analysisResult.value = if (prefs.blunderShieldEnabled) {
+                    applyHybridBlunderShield(board, stage1Base)
+                } else {
+                    stage1Base
+                }
             }
 
             // Stage 2: Emit optional 4th-line Stockfish + Soft Maia-First Blunder-Shield
@@ -385,12 +391,12 @@ class EngineCoordinator(
      * misses a forced mate, hangs material, or blunders in a sharp forcing position.
      */
     private fun applyHybridBlunderShield(board: ChessBoard, res: AnalysisResult): AnalysisResult {
-        val sfBest = res.stockfish ?: return res
         if (res.maiaTopMoves.isEmpty()) return res
+        val sfBest = res.stockfish
 
         val moverSign = if (board.sideToMove == Color.WHITE) 1 else -1
-        val sfBestMate = sfBest.mateIn?.times(moverSign)
-        val sfBestCp = sfBest.centipawns?.times(moverSign)
+        val sfBestMate = sfBest?.mateIn?.times(moverSign)
+        val sfBestCp = sfBest?.centipawns?.times(moverSign)
         val sf2Cp = res.altStockfishMoves.getOrNull(0)?.centipawns?.times(moverSign)
         val sf3Cp = res.altStockfishMoves.getOrNull(1)?.centipawns?.times(moverSign)
 
@@ -399,7 +405,7 @@ class EngineCoordinator(
         var primaryReason: String? = null
 
         res.maiaTopMoves.forEachIndexed { idx, rec ->
-            if (rec.move == sfBest.move) return@forEachIndexed
+            if (sfBest != null && rec.move == sfBest.move) return@forEachIndexed
             val reason = evaluateMoveBlunderReason(
                 board = board,
                 move = rec.move,
@@ -448,7 +454,7 @@ class EngineCoordinator(
             val altCp = matchingAlt.centipawns?.times(moverSign)
             if (sfBestCp != null && altCp != null) {
                 val drop = sfBestCp - altCp
-                if (drop >= 200) return "-${String.format("%.1f", drop / 100.0)}"
+                if (drop >= 175) return "-${String.format("%.1f", drop / 100.0)}"
             }
             return null
         }
@@ -478,8 +484,8 @@ class EngineCoordinator(
         }
 
         // Only-move / sharp tactical cliff where SF #1 crushes everything outside Top-3
-        if (sfBestCp != null && sf2Cp != null && (sfBestCp - sf2Cp) >= 220) {
-            return "Blunder (-${String.format("%.1f", (sfBestCp - sf2Cp) / 100.0)}+)"
+        if (sfBestCp != null && sf2Cp != null && (sfBestCp - sf2Cp) >= 180) {
+            return "-${String.format("%.1f", (sfBestCp - sf2Cp) / 100.0)}+"
         }
         if (sfBestCp != null && sf3Cp != null && (sfBestCp - sf3Cp) >= 240) {
             return "Blunder (-${String.format("%.1f", (sfBestCp - sf3Cp) / 100.0)}+)"

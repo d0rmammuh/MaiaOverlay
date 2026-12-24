@@ -2933,7 +2933,7 @@ private fun WebStudioHudOverlay(
                             val tc = if (state.detectedTimeControl.isNotEmpty()) " • ${state.detectedTimeControl}" else ""
                             val modeTag = if (state.isPuzzleMode) " • Deep" else ""
                             Text(
-                                text = "v20.4 • ${state.site} • ${state.turnLabel}$tc$modeTag",
+                                text = "v20.5 • ${state.site} • ${state.turnLabel}$tc$modeTag",
                                 color = theme.primary,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Medium,
@@ -3404,18 +3404,29 @@ private fun WebStudioHudOverlay(
                                         icon = Icons.Rounded.Memory,
                                         iconTint = ComposeColor(0xFF38BDF8),
                                         checked = state.prefs.showStockfish,
-                                        theme = theme
+                                        theme = theme,
+                                        guide = SettingGuideInfo(
+                                            howItWorks = "Maia-র ৩টি হিউম্যান অ্যারোর পাশাপাশি ৪র্থ লাইন হিসেবে Stockfish-এর সেরা চাল দেখায়।",
+                                            bestSetting = "ON রাখুন — ট্যাকটিকস ও মেট মিস হচ্ছে কি না সাথে সাথে মিলিয়ে নেওয়া যাবে।",
+                                            avoidSetting = "পুরোপুরি পিওর হিউম্যান খেলা চাইলে OFF রাখতে পারেন।",
+                                            redNote = "শুধু Stockfish লাইন অন্ধভাবে অনুসরণ করলে খেলা রোবটিক মনে হতে পারে।"
+                                        )
                                     ) {
                                         onTogglePref { it.copy(showStockfish = !it.showStockfish) }
                                     }
 
                                     NeonToggleCard(
                                         title = "Maia Pro Opponent Lock",
-                                        subtitle = "Always assume equal opponent Elo (e.g. 2500 vs 2500) so Maia never plays sloppy vs lower-rated foes",
+                                        subtitle = "Always assume equal opponent Elo (e.g. 2500 vs 2500) for solid play",
                                         icon = Icons.Rounded.VerifiedUser,
                                         iconTint = ComposeColor(0xFF10B981),
                                         checked = state.prefs.maiaProOpponentLock,
-                                        theme = theme
+                                        theme = theme,
+                                        guide = SettingGuideInfo(
+                                            howItWorks = "প্রতিপক্ষের রেটিং কম (যেমন 1800) হলেও Maia-কে সবসময় self = oppo (যেমন 2500 vs 2500) হিসেবে ইনপুট দেয়।",
+                                            bestSetting = "সবসময় ON রাখুন — এতে Maia প্রতিপক্ষকে দুর্বল ভেবে স্লপি বা ঝুঁকিপূর্ণ চাল দেবে না।",
+                                            avoidSetting = "OFF রাখলে কম রেটিংয়ের সাথে খেলার সময় Maia সহজ ও হালকা চাল দিতে পারে।"
+                                        )
                                     ) {
                                         onTogglePref { it.copy(maiaProOpponentLock = !it.maiaProOpponentLock) }
                                     }
@@ -3423,11 +3434,17 @@ private fun WebStudioHudOverlay(
                                     NeonGlassCard(theme = theme) {
                                         NeonToggleCard(
                                             title = "Maia-3 Human Lookahead",
-                                            subtitle = "Runs 2-ply Maia opponent-reply check before ranking moves. OFF = instant 0-ply intuition.",
+                                            subtitle = "2-ply Maia opponent-reply check before ranking moves (OFF = instant 0-ply)",
                                             icon = Icons.Rounded.AutoAwesome,
                                             iconTint = ComposeColor(0xFF00D4FF),
                                             checked = state.prefs.maiaHumanLookahead,
-                                            theme = theme
+                                            theme = theme,
+                                            guide = SettingGuideInfo(
+                                                howItWorks = "Maia-র সেরা ২–৫টি চাল নিজে খেলে প্রতিপক্ষের রিপ্লাই দেখে Value Head দিয়ে রি-র‍্যাঙ্ক করে।",
+                                                bestSetting = "Blitz/Rapid-এ ON (Candidates 4–5, Policy 60–70%)। Bullet-এ Candidates 2–3।",
+                                                avoidSetting = "Policy 40%-এর নিচে নামালে নয়েজি Value Head ভালো হিউম্যান চাল নষ্ট করতে পারে।",
+                                                redNote = "79M মডেলে Candidates = 5 দিলে প্রতি চালে একটু বেশি সময় লাগবে — বুলেটে 23M ভালো।"
+                                            )
                                         ) {
                                             onTogglePref { it.copy(maiaHumanLookahead = !it.maiaHumanLookahead) }
                                         }
@@ -3479,11 +3496,17 @@ private fun WebStudioHudOverlay(
 
                                     NeonToggleCard(
                                         title = "Tactical Blunder Shield",
-                                        subtitle = "Warn (⚠) on Maia blunders while keeping all 3 Maia moves",
+                                        subtitle = "Flags hanging pieces, Mate-in-1 & big drops with red Don't Play alerts",
                                         icon = Icons.Rounded.Shield,
                                         iconTint = ComposeColor(0xFF10B981),
                                         checked = state.prefs.blunderShieldEnabled,
-                                        theme = theme
+                                        theme = theme,
+                                        guide = SettingGuideInfo(
+                                            howItWorks = "২ ধাপে কাজ করে: (১) ০ms-এ পিস ঝুলে থাকা ও Mate-in-1 ধরে, (২) Stockfish MultiPV-2 দিয়ে -1.75+ পন ড্রপ হলে ⛔ Don't Play দেখায়।",
+                                            bestSetting = "সবসময় ON রাখুন — ১ নম্বর Safe Human মুভ সবসময় সবুজ রঙে ওপরে হাইলাইট হবে।",
+                                            avoidSetting = "OFF রাখলে বড় ব্লান্ডার মুভেও কোনো লাল সতর্কতা আসবে না।",
+                                            redNote = "Stockfish OFF থাকলেও ১ম ধাপের (পিস ঝোলা ও Mate-in-1) সতর্কতা এখন কাজ করবে!"
+                                        )
                                     ) {
                                         onTogglePref { it.copy(blunderShieldEnabled = !it.blunderShieldEnabled) }
                                     }
@@ -3882,7 +3905,7 @@ private fun WebStudioHudOverlay(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "Maia Vision v20.4 • Made by @Dormammuh • What's New",
+                            text = "Maia Vision v20.5 • Made by @Dormammuh • What's New",
                             color = ComposeColor(0xFF64748B),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Medium
@@ -4476,6 +4499,17 @@ private class WebBoardArrowView(context: Context) : View(context) {
         // v20.3: Double-Width Eval Bar is now rendered via Jetpack Compose (ComposeGlassEvalBar) in WebStudioHudOverlay
         // v20.3: Bottom Telemetry Bar removed; Smart King Safety Badges render directly on King squares
         if (passedPawns.isNotEmpty()) drawPassedPawnHighlights(canvas, sqW, sqH)
+        // v20.5: Reserve the live move-classification badge corner BEFORE placing King Safety or arrow pills!
+        liveBadge?.let { badge ->
+            val (bRow, bCol) = ChessBoard.squareToVisualRowCol(badge.targetSquare, isFlipped)
+            val bSqLeft = boardRect.left + bCol * sqW
+            val bSqTop = boardRect.top + bRow * sqH
+            val bSize = (sqSize * 0.48f).coerceIn(30f, 56f)
+            val bHalf = bSize / 2f
+            val bCx = (bSqLeft + sqW - bHalf * 0.58f).coerceAtMost(width - bHalf - 4f)
+            val bCy = (bSqTop + bHalf * 0.58f).coerceAtLeast(bHalf + 4f)
+            placedTagRects.add(RectF(bCx - bHalf - 3f, bCy - bHalf - 3f, bCx + bHalf + 3f, bCy + bHalf + 3f))
+        }
         if (showOnBoardTelemetryHud) drawSmartKingSafetyBadges(canvas, sqW, sqH)
         if (prefs.showHangingPieces && hangingPieces.isNotEmpty()) drawHangingHighlights(canvas, sqW, sqH)
         if (prefs.showHangingPieces && dangerPieces.isNotEmpty()) drawDangerSquarePulses(canvas, sqW, sqH)
@@ -4959,47 +4993,64 @@ private class WebBoardArrowView(context: Context) : View(context) {
             val sqRight = sqLeft + sqW
             val sqBottom = sqTop + sqH
 
+            val badgeOnSameSquare = liveBadge?.targetSquare == sq
             if (level == KingSafetyLevel.SAFE) {
-                // Ultra-clean subtle emerald corner shield dot (never obscures the King piece!)
-                val r = (sqSize * 0.135f).coerceIn(7.5f, 13f)
-                val cx = sqRight - r - 2.5f
-                val cy = sqTop + r + 2.5f
-                kingBadgeBgPaint.color = Color.argb(215, 16, 185, 129)
+                // v20.5: Larger crisp emerald shield dot that dodges the move badge corner
+                val r = (sqSize * 0.165f).coerceIn(11f, 20f)
+                val cx = if (badgeOnSameSquare) sqLeft + r + 3f else sqRight - r - 3f
+                val cy = sqTop + r + 3f
+                kingBadgeBgPaint.color = Color.argb(228, 16, 185, 129)
                 canvas.drawCircle(cx, cy, r, kingBadgeBgPaint)
-                kingBadgeBorderPaint.color = Color.argb(220, 255, 255, 255)
-                kingBadgeBorderPaint.strokeWidth = 1.4f
+                kingBadgeBorderPaint.color = Color.argb(235, 255, 255, 255)
+                kingBadgeBorderPaint.strokeWidth = 1.8f
                 canvas.drawCircle(cx, cy, r, kingBadgeBorderPaint)
-                kingBadgeTextPaint.textSize = (r * 1.25f).coerceIn(9f, 15f)
+                kingBadgeTextPaint.textSize = (r * 1.28f).coerceIn(13f, 23f)
                 val fm = kingBadgeTextPaint.fontMetrics
                 canvas.drawText("✓", cx, cy - (fm.ascent + fm.descent) / 2f, kingBadgeTextPaint)
+                placedTagRects.add(RectF(cx - r - 2f, cy - r - 2f, cx + r + 2f, cy + r + 2f))
             } else {
-                // Exposed (Amber) or Danger (Crimson) — clear corner pill + subtle danger halo
+                // v20.5: Larger crisp Exposed/Risk pill that automatically dodges move badges & registers into placedTagRects!
                 val isDanger = level == KingSafetyLevel.DANGER
                 if (isDanger) {
-                    val pad = (sqSize * 0.04f).coerceIn(2f, 4f)
+                    val pad = (sqSize * 0.04f).coerceIn(2f, 4.5f)
                     kingBadgeBorderPaint.color = Color.argb((150 + 90 * dangerPulsePhase).toInt().coerceIn(0, 255), 239, 68, 68)
-                    kingBadgeBorderPaint.strokeWidth = (sqSize * 0.05f).coerceIn(2.2f, 4.5f)
+                    kingBadgeBorderPaint.strokeWidth = (sqSize * 0.055f).coerceIn(2.6f, 5.0f)
                     canvas.drawRoundRect(
                         sqLeft + pad, sqTop + pad, sqRight - pad, sqBottom - pad,
                         sqSize * 0.12f, sqSize * 0.12f, kingBadgeBorderPaint
                     )
                 }
                 val label = if (isDanger) "🔥 Risk" else "⚠ Open"
-                kingBadgeTextPaint.textSize = (sqSize * 0.165f).coerceIn(10f, 15.5f)
+                kingBadgeTextPaint.textSize = (sqSize * 0.21f).coerceIn(14f, 24f)
                 val tw = kingBadgeTextPaint.measureText(label)
-                val pillW = tw + 11f
-                val pillH = (sqSize * 0.25f).coerceIn(16f, 23f)
-                val pRight = (sqRight - 2f).coerceAtMost(boardRect.right - 2f)
-                val pLeft = (pRight - pillW).coerceAtLeast(boardRect.left + 2f)
-                val pTop = (sqTop + 2f).coerceAtLeast(boardRect.top + 2f)
-                val pBottom = pTop + pillH
-                kingBadgeBgPaint.color = if (isDanger) Color.argb(238, 220, 38, 38) else Color.argb(235, 217, 119, 6)
-                canvas.drawRoundRect(pLeft, pTop, pRight, pBottom, pillH / 2f, pillH / 2f, kingBadgeBgPaint)
-                kingBadgeBorderPaint.color = Color.argb(200, 255, 255, 255)
-                kingBadgeBorderPaint.strokeWidth = 1.2f
-                canvas.drawRoundRect(pLeft, pTop, pRight, pBottom, pillH / 2f, pillH / 2f, kingBadgeBorderPaint)
+                val pillW = tw + 16f
+                val pillH = (sqSize * 0.30f).coerceIn(21f, 32f)
+                val pCandidates = arrayOf(
+                    // Try top-left if move badge occupies top-right
+                    if (badgeOnSameSquare) floatArrayOf(sqLeft + 2f, sqTop + 2f) else floatArrayOf(sqRight - pillW - 2f, sqTop + 2f),
+                    floatArrayOf(sqLeft + 2f, sqTop + 2f),
+                    floatArrayOf(sqLeft + 2f, sqBottom - pillH - 2f),
+                    floatArrayOf(sqRight - pillW - 2f, sqBottom - pillH - 2f)
+                )
+                var chosen = RectF()
+                for (i in pCandidates.indices) {
+                    val l = pCandidates[i][0].coerceIn(boardRect.left + 2f, (boardRect.right - pillW - 2f).coerceAtLeast(boardRect.left + 2f))
+                    val t = pCandidates[i][1].coerceIn(boardRect.top + 2f, (boardRect.bottom - pillH - 2f).coerceAtLeast(boardRect.top + 2f))
+                    val rct = RectF(l, t, l + pillW, t + pillH)
+                    if (i == 0) chosen = rct
+                    if (placedTagRects.none { RectF.intersects(it, rct) }) {
+                        chosen = rct
+                        break
+                    }
+                }
+                kingBadgeBgPaint.color = if (isDanger) Color.argb(242, 220, 38, 38) else Color.argb(238, 217, 119, 6)
+                canvas.drawRoundRect(chosen, pillH / 2f, pillH / 2f, kingBadgeBgPaint)
+                kingBadgeBorderPaint.color = Color.argb(220, 255, 255, 255)
+                kingBadgeBorderPaint.strokeWidth = 1.6f
+                canvas.drawRoundRect(chosen, pillH / 2f, pillH / 2f, kingBadgeBorderPaint)
                 val fm = kingBadgeTextPaint.fontMetrics
-                canvas.drawText(label, (pLeft + pRight) / 2f, (pTop + pBottom) / 2f - (fm.ascent + fm.descent) / 2f, kingBadgeTextPaint)
+                canvas.drawText(label, chosen.centerX(), chosen.centerY() - (fm.ascent + fm.descent) / 2f, kingBadgeTextPaint)
+                placedTagRects.add(chosen)
             }
         }
     }
@@ -5308,7 +5359,7 @@ private class WebBoardArrowView(context: Context) : View(context) {
         highlightBorder: Boolean,
         isDangerFill: Boolean = false
     ) {
-        badgeTextPaint.textSize = (sqSize * 0.18f).coerceIn(13f, 22f)
+        badgeTextPaint.textSize = (sqSize * 0.215f).coerceIn(16f, 27f)
         val tw = badgeTextPaint.measureText(text)
         val padH = sqSize * 0.11f
         val padV = sqSize * 0.07f
