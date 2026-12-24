@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DragIndicator
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Settings
@@ -61,6 +62,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -520,6 +522,9 @@ internal fun BotQuickBar(
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    // v22.2 Compact collapsible Bot pill: tiny one-row tab by default (like the
+    // adjacent move cards) so ON/OFF is one tap. Tap the chevron to expand details.
+    var expanded by rememberSaveable { mutableStateOf(false) }
     val accent = when {
         !enabled -> Color(0xFF64748B)
         paused -> Color(0xFFF59E0B)
@@ -533,22 +538,22 @@ internal fun BotQuickBar(
             .clip(shape)
             .background(Color(0xF2141D2E))
             .border(1.dp, accent.copy(alpha = if (enabled) 0.65f else 0.35f), shape)
-            .padding(horizontal = 11.dp, vertical = 9.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             Row(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(10.dp))
                     .clickable { onToggleBot() }
-                    .padding(vertical = 2.dp),
+                    .padding(vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 Box(
                     modifier = Modifier
@@ -556,25 +561,24 @@ internal fun BotQuickBar(
                         .clip(CircleShape)
                         .background(accent)
                 )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = when {
-                            !enabled -> "BOT OFF"
-                            paused -> "BOT PAUSED"
-                            else -> "BOT ON  •  $status"
-                        },
-                        color = if (enabled) Color(0xFFF8FAFC) else Color(0xFFCBD5E1),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = detail,
-                        color = Color(0xFF94A3B8),
-                        fontSize = 10.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                Text(
+                    text = when {
+                        !enabled -> "BOT OFF"
+                        paused -> "BOT PAUSED"
+                        else -> "BOT ON  \u2022  $status"
+                    },
+                    color = if (enabled) Color(0xFFF8FAFC) else Color(0xFFCBD5E1),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!expanded && enabled && progress in 0.001f..0.999f) {
+                    LinearProgressIndicator(
+                        progress = { progress.coerceIn(0f, 1f) },
+                        modifier = Modifier.width(28.dp).height(3.dp).clip(RoundedCornerShape(2.dp)),
+                        color = Color(0xFF24C5DE),
+                        trackColor = Color(0xFF1E293B)
                     )
                 }
             }
@@ -582,8 +586,8 @@ internal fun BotQuickBar(
             if (enabled) {
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(9.dp))
                         .background(Color(0xFFF59E0B).copy(alpha = 0.14f))
                         .clickable { onTogglePause() },
                     contentAlignment = Alignment.Center
@@ -592,15 +596,15 @@ internal fun BotQuickBar(
                         imageVector = if (paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
                         contentDescription = if (paused) "Resume bot" else "Pause bot",
                         tint = Color(0xFFFBBF24),
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }
 
             Box(
                 modifier = Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(9.dp))
                     .background(Color(0xFF1A2438))
                     .clickable { onOpenSettings() },
                 contentAlignment = Alignment.Center
@@ -609,38 +613,62 @@ internal fun BotQuickBar(
                     imageVector = Icons.Rounded.Settings,
                     contentDescription = "Bot settings",
                     tint = Color(0xFF24C5DE),
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(Color(0xFF1A2438))
+                    .clickable { expanded = !expanded },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = if (expanded) "Collapse bot panel" else "Expand bot panel",
+                    tint = Color(0xFF94A3B8),
+                    modifier = Modifier.size(16.dp)
                 )
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
+        if (expanded) {
             Text(
-                text = configLabel,
+                text = detail,
                 color = Color(0xFF94A3B8),
-                fontSize = 9.5.sp,
+                fontSize = 10.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Text(
-                text = if (enabled) "Tap BOT ON to stop" else "Tap BOT OFF to start",
-                color = if (enabled) accent else Color(0xFF64748B),
-                fontSize = 9.5.sp,
-                maxLines = 1
-            )
-        }
-
-        if (enabled && progress in 0.001f..0.999f) {
-            LinearProgressIndicator(
-                progress = { progress.coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
-                color = Color(0xFF24C5DE),
-                trackColor = Color(0xFF1E293B)
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = configLabel,
+                    color = Color(0xFF94A3B8),
+                    fontSize = 9.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (enabled) "Tap BOT ON to stop" else "Tap BOT OFF to start",
+                    color = if (enabled) accent else Color(0xFF64748B),
+                    fontSize = 9.5.sp,
+                    maxLines = 1
+                )
+            }
+            if (enabled && progress in 0.001f..0.999f) {
+                LinearProgressIndicator(
+                    progress = { progress.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
+                    color = Color(0xFF24C5DE),
+                    trackColor = Color(0xFF1E293B)
+                )
+            }
         }
     }
 }
