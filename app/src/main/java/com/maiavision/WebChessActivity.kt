@@ -14,7 +14,6 @@ import android.graphics.LinearGradient
 import android.graphics.Shader
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.Region
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
@@ -23,16 +22,10 @@ import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
-import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
-import android.view.InputDevice
-import android.view.MotionEvent
-import android.view.ViewConfiguration
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.webkit.CookieManager
@@ -148,6 +141,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.Path as ComposePath
 import androidx.compose.ui.graphics.StrokeCap
@@ -289,7 +283,8 @@ private data class PreMovePreviewItem(
     val isBlunder: Boolean = false,
     val blunderReason: String? = null,
     val isConsensus: Boolean = false,
-    val matchesSf: Boolean = false
+    val matchesSf: Boolean = false,
+    val isRecommendedSafe: Boolean = false
 )
 
 private data class WebHudUiState(
@@ -357,7 +352,11 @@ private data class WebHudUiState(
     val rootAvailable: Boolean? = null,
     val rootAntiKillRam: Boolean = false,
     val rootCpuBoost: Boolean = false,
-    val rootRefresh144: Boolean = false
+    val rootRefresh144: Boolean = false,
+    val boardLeftPx: Int = 0,
+    val boardTopPx: Int = 0,
+    val boardRightPx: Int = 0,
+    val boardBottomPx: Int = 0
 )
 
 /**
@@ -425,10 +424,6 @@ class WebChessActivity : ComponentActivity() {
     private var modelDownloadJob: Job? = null
     private var lastPlayedUci: String? = null
     private var lastBestBeforeMove: String? = null
-    private val arrowMoveHandler = Handler(Looper.getMainLooper())
-    private val arrowMoveCallbackToken = Any()
-    private var lastArrowMoveAtMs: Long = 0L
-    @Volatile private var lastSiteBoardFlipped: Boolean = false
 
     private val maiaModelPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -629,7 +624,6 @@ class WebChessActivity : ComponentActivity() {
             )
             isClickable = false
             isFocusable = false
-            onArrowTap = { move -> performMoveFromArrow(move) }
         }
 
         val composeHud = ComposeView(this).apply {
@@ -1001,23 +995,34 @@ class WebChessActivity : ComponentActivity() {
             }
 
             val humanColors = listOf(arrowPalette.maia1Hex, arrowPalette.maia2Hex, arrowPalette.maia3Hex)
-            maiaTop.forEachIndexed { idx, rec ->
+            val hasAnyBlunder = maiaTop.any { it.move in res.blunderMoves }
+            // v20.3: Auto-promote Safe Human moves above Blunder moves so the player sees the #1 Safe move first!
+            val indexedMaia = maiaTop.mapIndexed { origIdx, rec -> origIdx to rec }
+            val orderedMaia = indexedMaia.sortedBy { (_, rec) -> if (rec.move in res.blunderMoves) 1 else 0 }
+            var promotedSafeAssigned = false
+            orderedMaia.forEach { (origIdx, rec) ->
                 val san = formatMoveSan(rec.move)
                 val blunderReason = res.blunderMoves[rec.move]
                 val isBlunder = blunderReason != null
                 val matchesSf = sfMove != null && rec.move == sfMove
+                val isTopSafe = !isBlunder && !promotedSafeAssigned
+                if (isTopSafe) promotedSafeAssigned = true
                 val badgeLabel = when {
-                    idx == 0 -> "${rec.elo ?: currentPrefs.maiaElo1}"
-                    idx == 1 && rec.elo != null -> "${rec.elo}"
+                    origIdx == 0 -> "${rec.elo ?: currentPrefs.maiaElo1}"
+                    origIdx == 1 && rec.elo != null -> "${rec.elo}"
                     else -> "Alt"
                 }
                 val tier = when {
                     isBlunder -> MoveBadgeTier.BLUNDER
-                    matchesSf -> MoveBadgeTier.BEST
-                    idx == 0 -> MoveBadgeTier.EXCELLENT
+                    matchesSf || (isTopSafe && hasAnyBlunder) -> MoveBadgeTier.BEST
+                    origIdx == 0 -> MoveBadgeTier.EXCELLENT
                     else -> MoveBadgeTier.GOOD
                 }
-                val colHex = if (isBlunder) "#EF4444" else humanColors[idx.coerceAtMost(2)]
+                val colHex = when {
+                    isBlunder -> "#EF4444"
+                    isTopSafe && hasAnyBlunder -> "#10B981"
+                    else -> humanColors[origIdx.coerceAtMost(2)]
+                }
                 val probF = (rec.probability ?: 0.15f).coerceIn(0.05f, 1.0f)
                 list.add(
                     PreMovePreviewItem(
@@ -1031,8 +1036,9 @@ class WebChessActivity : ComponentActivity() {
                         isStockfish = false,
                         isBlunder = isBlunder,
                         blunderReason = blunderReason,
-                        isConsensus = (idx == 0 && res.dualEloAgreedOnTop),
-                        matchesSf = matchesSf
+                        isConsensus = (origIdx == 0 && res.dualEloAgreedOnTop && !isBlunder),
+                        matchesSf = matchesSf,
+                        isRecommendedSafe = isTopSafe
                     )
                 )
             }
@@ -1213,7 +1219,9 @@ class WebChessActivity : ComponentActivity() {
             wdlProbs = hudState.wdlProbs,
             boardInsights = hudState.boardInsights,
             hasHumanEngineSplit = hudState.humanEngineSplitNote != null,
-            showOnBoardTelemetryHud = hudState.showOnBoardTelemetryHud
+            showOnBoardTelemetryHud = hudState.showOnBoardTelemetryHud,
+            whiteKingSq = lastBoard?.findKing(com.maiavision.chess.Color.WHITE),
+            blackKingSq = lastBoard?.findKing(com.maiavision.chess.Color.BLACK)
         )
     }
 
@@ -1424,150 +1432,6 @@ class WebChessActivity : ComponentActivity() {
                 Toast.makeText(this, "Move list not clickable during live play (use Mini Board preview)", Toast.LENGTH_SHORT).show()
             }
         }
-    }
-
-    private fun performMoveFromArrow(move: Move) {
-        val board = lastBoard ?: return
-        val now = SystemClock.uptimeMillis()
-        if (now - lastArrowMoveAtMs < 450L) return
-
-        val matchingLegalMoves = MoveGenerator.generateLegalMoves(board).filter {
-            it.from == move.from && it.to == move.to
-        }
-        if (matchingLegalMoves.isEmpty()) {
-            Toast.makeText(
-                this,
-                "Move ${move.toUci()} is not available for the current turn",
-                Toast.LENGTH_SHORT
-            ).show()
-            return
-        }
-
-        val promotionChar = when {
-            move.promotion != null -> move.promotion.promoChar.toString()
-            matchingLegalMoves.first().promotion != null -> "q"
-            else -> ""
-        }
-        lastArrowMoveAtMs = now
-        triggerSubtleAlertHaptic()
-
-        val fromAlg = move.from.toAlgebraic()
-        val toAlg = move.to.toAlgebraic()
-        val js = """
-            (function(){
-              try {
-                var boards = document.querySelectorAll('wc-chess-board, chess-board, [data-cy="board"]');
-                var from = '$fromAlg', to = '$toAlg', promo = '$promotionChar';
-                for (var i = 0; i < boards.length; i++) {
-                  var g = boards[i] && boards[i].game;
-                  if (!g || typeof g.move !== 'function' || typeof g.getLegalMoves !== 'function') continue;
-                  var legal = g.getLegalMoves() || [];
-                  var found = null;
-                  for (var j = 0; j < legal.length; j++) {
-                    var m = legal[j];
-                    if (m.from !== from || m.to !== to) continue;
-                    var mp = String(m.promotion || '').toLowerCase();
-                    mp = ({queen:'q', rook:'r', bishop:'b', knight:'n'})[mp] || mp;
-                    if (!promo || !mp || mp === promo) { found = m; break; }
-                  }
-                  if (!found) return 'fallback';
-                  var payload = Object.assign({}, found, { animate: true, userGenerated: true });
-                  if (found.promotion || promo) payload.promotion = promo || 'q';
-                  g.move(payload);
-                  return 'api-ok';
-                }
-                return 'fallback';
-              } catch (e) { return 'fallback'; }
-            })();
-        """.trimIndent()
-
-        webView.evaluateJavascript(js) { result ->
-            if (result?.trim('"') == "api-ok") {
-                arrowMoveHandler.postAtTime(
-                    Runnable { afterWebMoveDispatched(promotionChar) },
-                    arrowMoveCallbackToken,
-                    SystemClock.uptimeMillis() + 180L
-                )
-            } else {
-                performNativeBoardDrag(move, promotionChar)
-            }
-        }
-    }
-
-    private fun performNativeBoardDrag(move: Move, promotionChar: String) {
-        val fromPt = arrowCanvas.viewSquareCenter(move.from, lastSiteBoardFlipped)
-        val toPt = arrowCanvas.viewSquareCenter(move.to, lastSiteBoardFlipped)
-        if (fromPt == null || toPt == null) return
-
-        val sx = fromPt.first
-        val sy = fromPt.second
-        val ex = toPt.first
-        val ey = toPt.second
-        val downTime = SystemClock.uptimeMillis()
-
-        dispatchWebTouch(MotionEvent.ACTION_DOWN, sx, sy, downTime)
-        for (step in 1..5) {
-            val fraction = step / 6f
-            arrowMoveHandler.postAtTime(
-                Runnable {
-                    dispatchWebTouch(
-                        MotionEvent.ACTION_MOVE,
-                        sx + (ex - sx) * fraction,
-                        sy + (ey - sy) * fraction,
-                        downTime
-                    )
-                },
-                arrowMoveCallbackToken,
-                downTime + step * 20L
-            )
-        }
-        arrowMoveHandler.postAtTime(
-            Runnable {
-                dispatchWebTouch(MotionEvent.ACTION_UP, ex, ey, downTime)
-                arrowMoveHandler.postAtTime(
-                    Runnable { afterWebMoveDispatched(promotionChar) },
-                    arrowMoveCallbackToken,
-                    SystemClock.uptimeMillis() + 180L
-                )
-            },
-            arrowMoveCallbackToken,
-            downTime + 130L
-        )
-    }
-
-    private fun dispatchWebTouch(action: Int, x: Float, y: Float, downTime: Long) {
-        val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0)
-        event.source = InputDevice.SOURCE_TOUCHSCREEN
-        try {
-            webView.dispatchTouchEvent(event)
-        } finally {
-            event.recycle()
-        }
-    }
-
-    private fun afterWebMoveDispatched(promotionChar: String) {
-        if (promotionChar.isNotEmpty()) {
-            val role = when (promotionChar) {
-                "r" -> "rook"
-                "b" -> "bishop"
-                "n" -> "knight"
-                else -> "queen"
-            }
-            val promoJs = """
-                (function(){
-                  var piece = document.querySelector('#promotion-choice piece.$role, .promotion-choice piece.$role');
-                  if (!piece) return false;
-                  var target = piece.closest('square') || piece.parentElement || piece;
-                  target.click();
-                  return true;
-                })();
-            """.trimIndent()
-            webView.evaluateJavascript(promoJs, null)
-        }
-        webView.evaluateJavascript(
-            "window.__maiaPrevGrid = null; if (window.__maiaForceTick) window.__maiaForceTick();",
-            null
-        )
     }
 
     private fun updateArrowCanvasVisibility() {
@@ -2209,7 +2073,6 @@ class WebChessActivity : ComponentActivity() {
                 val obj = JSONObject(jsonStr)
                 val fen = obj.optString("fen", "")
                 val flipped = obj.optBoolean("flipped", false)
-                lastSiteBoardFlipped = flipped
                 val site = obj.optString("site", "Web")
                 val turnSrc = obj.optString("turnSrc", "")
                 val playerIsWhite = obj.optBoolean("playerWhite", !flipped)
@@ -2245,8 +2108,19 @@ class WebChessActivity : ComponentActivity() {
                     val effectivePlayerWhite = if (hudState.manualFlipOverride != null) !effectiveFlipped else playerIsWhite
                     lastPlayerIsWhite = effectivePlayerWhite
                     arrowCanvas.updateGeometry(boardRect, effectiveFlipped)
-                    if (hudState.isFlipped != effectiveFlipped || (oppRating != null && hudState.opponentRating != oppRating)) {
-                        hudState = hudState.copy(isFlipped = effectiveFlipped, opponentRating = oppRating ?: hudState.opponentRating)
+                    val rectChanged = hudState.boardLeftPx != boardRect.left ||
+                        hudState.boardTopPx != boardRect.top ||
+                        hudState.boardRightPx != boardRect.right ||
+                        hudState.boardBottomPx != boardRect.bottom
+                    if (rectChanged || hudState.isFlipped != effectiveFlipped || (oppRating != null && hudState.opponentRating != oppRating)) {
+                        hudState = hudState.copy(
+                            isFlipped = effectiveFlipped,
+                            opponentRating = oppRating ?: hudState.opponentRating,
+                            boardLeftPx = boardRect.left,
+                            boardTopPx = boardRect.top,
+                            boardRightPx = boardRect.right,
+                            boardBottomPx = boardRect.bottom
+                        )
                         if (autoMatchOppElo && !hudState.isPuzzleMode && oppRating != null && oppRating != lastAutoMatchedOppRating) {
                             lastAutoMatchedOppRating = oppRating
                             applyOpponentAutoElo(silent = true)
@@ -2404,8 +2278,6 @@ class WebChessActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        arrowMoveHandler.removeCallbacksAndMessages(arrowMoveCallbackToken)
-        arrowCanvas.onArrowTap = null
         if (rootRefresh144) {
             kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
                 RootTurboManager.restoreRefreshRateIfLocked()
@@ -2848,35 +2720,37 @@ private fun WebStudioHudOverlay(
         isDimmed = false
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(12.dp)
-    ) {
-        // v20.0: Draggable Unified Bottom Telemetry Bar (sits cleanly below player name & clock by default)
-        if (state.showOnBoardTelemetryHud && state.arrowsEnabled) {
-            DraggableTelemetryBar(
-                wdlProbs = state.wdlProbs,
-                boardInsights = state.boardInsights,
-                hasHumanEngineSplit = state.humanEngineSplitNote != null,
+    Box(modifier = Modifier.fillMaxSize()) {
+        // v20.3: Double-Width Jetpack Compose Glass Eval Bar anchored 1:1 to chessboard left edge
+        val boardW = state.boardRightPx - state.boardLeftPx
+        val boardH = state.boardBottomPx - state.boardTopPx
+        if (state.prefs.showEvalBar && state.arrowsEnabled && boardW >= 80 && boardH >= 80) {
+            val density = LocalDensity.current
+            val barWidthPx = with(density) { 34.dp.roundToPx() }
+            val gapPx = with(density) { 7.dp.roundToPx() }
+            val barX = if (state.boardLeftPx - barWidthPx - gapPx >= 4) {
+                state.boardLeftPx - barWidthPx - gapPx
+            } else {
+                (state.boardRightPx + gapPx)
+            }
+            val barHeightDp = with(density) { boardH.toDp() }
+            ComposeGlassEvalBar(
+                whiteWinPct = state.whiteWinPct,
+                evalScore = state.evalScore,
+                isFlipped = state.isFlipped,
                 modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(start = 8.dp, bottom = 2.dp)
-                    .offset { IntOffset(telemetryOffsetX.roundToInt(), telemetryOffsetY.roundToInt()) }
-                    .pointerInput(Unit) {
-                        detectDragGestures(
-                            onDragEnd = { onSaveTelemetryOffset(telemetryOffsetX, telemetryOffsetY) },
-                            onDrag = { change, dragAmount ->
-                                change.consume()
-                                telemetryOffsetX += dragAmount.x
-                                telemetryOffsetY += dragAmount.y
-                            }
-                        )
-                    }
+                    .offset { IntOffset(barX, state.boardTopPx) }
+                    .height(barHeightDp)
             )
         }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(12.dp)
+        ) {
         // Draggable Auto-Dim Floating Glass Dock (Bottom-Right default)
         Column(
             modifier = Modifier
@@ -2930,7 +2804,8 @@ private fun WebStudioHudOverlay(
                             isBlunder = item.isBlunder,
                             blunderReason = item.blunderReason,
                             isConsensus = item.isConsensus,
-                            matchesSf = item.matchesSf
+                            matchesSf = item.matchesSf,
+                            isRecommendedSafe = item.isRecommendedSafe
                         )
                     }
                 )
@@ -3053,7 +2928,7 @@ private fun WebStudioHudOverlay(
                             val tc = if (state.detectedTimeControl.isNotEmpty()) " • ${state.detectedTimeControl}" else ""
                             val modeTag = if (state.isPuzzleMode) " • Deep" else ""
                             Text(
-                                text = "v20.2 • ${state.site} • ${state.turnLabel}$tc$modeTag",
+                                text = "v20.3 • ${state.site} • ${state.turnLabel}$tc$modeTag",
                                 color = theme.primary,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Medium,
@@ -3752,10 +3627,10 @@ private fun WebStudioHudOverlay(
                                         if (state.showMoveBadges != next) onToggleMoveBadges()
                                     }
 
-                                    // 3) Draggable Bottom WDL & King Safety Bar
+                                    // 3) Smart On-Board King Safety Badges (directly on King squares)
                                     NeonToggleCard(
-                                        title = "Bottom WDL & Safety Bar",
-                                        subtitle = "Draggable WDL %, Material & King Safety bar",
+                                        title = "King Safety on Board",
+                                        subtitle = "Smart Safe / Open / Risk badges on King squares",
                                         icon = Icons.Rounded.VerifiedUser,
                                         iconTint = ComposeColor(0xFF22D3EE),
                                         checked = state.showOnBoardTelemetryHud,
@@ -3903,7 +3778,7 @@ private fun WebStudioHudOverlay(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "Maia Vision v20.2 • Made by @Dormammuh • What's New",
+                            text = "Maia Vision v20.3 • Made by @Dormammuh • What's New",
                             color = ComposeColor(0xFF64748B),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Medium
@@ -3942,6 +3817,7 @@ private fun WebStudioHudOverlay(
                 theme = state.neonTheme,
                 onClose = onCloseChangelog
             )
+        }
         }
     }
 }
@@ -4098,18 +3974,6 @@ private class WebBoardArrowView(context: Context) : View(context) {
     private var boardAlertText: String? = null
     private var boardAlertKind: Int = 0
 
-    var onArrowTap: ((Move) -> Unit)? = null
-    private data class RenderedArrow(val move: Move, val path: Path)
-    private val renderedArrows = ArrayList<RenderedArrow>()
-    private val savedArrowPaths = ArrayList<Path>()
-    private val hitTestPath = Path()
-    private val hitRegion = Region()
-    private val hitClipRegion = Region()
-    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-    private var activeArrowMove: Move? = null
-    private var arrowDownX = 0f
-    private var arrowDownY = 0f
-
     private var animatedEvalRatio: Float = 0.5f
     private var evalAnimator: ValueAnimator? = null
     private var lastKnownEvalCp: Int? = null
@@ -4119,6 +3983,23 @@ private class WebBoardArrowView(context: Context) : View(context) {
     private var boardInsights: BoardInsights = BoardInsights()
     private var hasHumanEngineSplit: Boolean = false
     private var showOnBoardTelemetryHud: Boolean = true
+    private var whiteKingSquare: Square? = null
+    private var blackKingSquare: Square? = null
+    private val dashedArrowStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val kingBadgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val kingBadgeBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.8f
+    }
+    private val kingBadgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        typeface = Typeface.create("sans-serif", Typeface.BOLD)
+        textAlign = Paint.Align.CENTER
+    }
     private val hudCardBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = Color.argb(226, 11, 17, 32)
@@ -4324,75 +4205,6 @@ private class WebBoardArrowView(context: Context) : View(context) {
         invalidate()
     }
 
-    fun viewSquareCenter(sq: Square, flipped: Boolean): Pair<Float, Float>? {
-        if (boardRect.width() < 80 || boardRect.height() < 80) return null
-        val (row, col) = ChessBoard.squareToVisualRowCol(sq, flipped)
-        return (boardRect.left + (col + 0.5f) * (boardRect.width() / 8f)) to
-            (boardRect.top + (row + 0.5f) * (boardRect.height() / 8f))
-    }
-
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (onArrowTap == null || boardRect.width() < 80 || boardRect.height() < 80) return false
-        return when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                val hit = findArrowAt(event.x, event.y)
-                if (hit != null) {
-                    activeArrowMove = hit
-                    arrowDownX = event.x
-                    arrowDownY = event.y
-                    parent?.requestDisallowInterceptTouchEvent(true)
-                    true
-                } else {
-                    false
-                }
-            }
-            MotionEvent.ACTION_MOVE -> activeArrowMove != null
-            MotionEvent.ACTION_UP -> {
-                val downMove = activeArrowMove
-                val movedDistance = hypot(
-                    (event.x - arrowDownX).toDouble(),
-                    (event.y - arrowDownY).toDouble()
-                )
-                val isTap = downMove != null && movedDistance <= touchSlop &&
-                    findArrowAt(event.x, event.y) == downMove
-                activeArrowMove = null
-                parent?.requestDisallowInterceptTouchEvent(false)
-                if (isTap) onArrowTap?.invoke(downMove!!)
-                downMove != null
-            }
-            MotionEvent.ACTION_CANCEL -> {
-                val wasTracking = activeArrowMove != null
-                activeArrowMove = null
-                parent?.requestDisallowInterceptTouchEvent(false)
-                wasTracking
-            }
-            else -> activeArrowMove != null
-        }
-    }
-
-    private fun findArrowAt(x: Float, y: Float): Move? {
-        if (!boardRect.contains(x.toInt(), y.toInt())) return null
-        hitClipRegion.set(
-            boardRect.left - 24, boardRect.top - 24,
-            boardRect.right + 24, boardRect.bottom + 24
-        )
-        val pad = (resources.displayMetrics.density * 6f).coerceIn(5f, 12f)
-        val probes = arrayOf(
-            0f to 0f, pad to 0f, -pad to 0f, 0f to pad, 0f to -pad,
-            pad to pad, -pad to pad, pad to -pad, -pad to -pad
-        )
-        for (i in renderedArrows.indices.reversed()) {
-            val candidate = renderedArrows[i]
-            for ((dx, dy) in probes) {
-                hitTestPath.set(candidate.path)
-                hitTestPath.offset(dx, dy)
-                hitRegion.setPath(hitTestPath, hitClipRegion)
-                if (hitRegion.contains(x.toInt(), y.toInt())) return candidate.move
-            }
-        }
-        return null
-    }
-
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         evalAnimator?.cancel()
@@ -4425,7 +4237,9 @@ private class WebBoardArrowView(context: Context) : View(context) {
         wdlProbs: WdlProbs = WdlProbs(),
         boardInsights: BoardInsights = BoardInsights(),
         hasHumanEngineSplit: Boolean = false,
-        showOnBoardTelemetryHud: Boolean = true
+        showOnBoardTelemetryHud: Boolean = true,
+        whiteKingSq: Square? = null,
+        blackKingSq: Square? = null
     ) {
         this.palette = palette
         analysis = res
@@ -4480,6 +4294,8 @@ private class WebBoardArrowView(context: Context) : View(context) {
         this.boardInsights = boardInsights
         this.hasHumanEngineSplit = hasHumanEngineSplit
         this.showOnBoardTelemetryHud = showOnBoardTelemetryHud
+        this.whiteKingSquare = whiteKingSq
+        this.blackKingSquare = blackKingSq
 
         if (p.showHangingPieces && danger.isNotEmpty()) {
             if (dangerPulseAnimator == null || dangerPulseAnimator?.isRunning != true) {
@@ -4546,7 +4362,6 @@ private class WebBoardArrowView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        renderedArrows.clear()
         if (boardRect.width() < 80 || boardRect.height() < 80) return
         placedTagRects.clear()
 
@@ -4554,9 +4369,10 @@ private class WebBoardArrowView(context: Context) : View(context) {
         val sqH = boardRect.height() / 8f
         val sqSize = minOf(sqW, sqH)
 
-        if (prefs.showEvalBar) drawChessComLichessEvalBar(canvas, sqSize)
-        // v20.0: Bottom Telemetry Bar is now rendered as a Draggable Compose Glass Bar in WebStudioHudOverlay
+        // v20.3: Double-Width Eval Bar is now rendered via Jetpack Compose (ComposeGlassEvalBar) in WebStudioHudOverlay
+        // v20.3: Bottom Telemetry Bar removed; Smart King Safety Badges render directly on King squares
         if (passedPawns.isNotEmpty()) drawPassedPawnHighlights(canvas, sqW, sqH)
+        if (showOnBoardTelemetryHud) drawSmartKingSafetyBadges(canvas, sqW, sqH)
         if (prefs.showHangingPieces && hangingPieces.isNotEmpty()) drawHangingHighlights(canvas, sqW, sqH)
         if (prefs.showHangingPieces && dangerPieces.isNotEmpty()) drawDangerSquarePulses(canvas, sqW, sqH)
         if (prefs.showThreatArrow && immediateThreat != null && !prefs.stealthDotMode) {
@@ -4575,23 +4391,42 @@ private class WebBoardArrowView(context: Context) : View(context) {
                 Color.parseColor(palette.maia3Hex)
             )
             val sfBest = analysis.stockfish?.move
-            for (rank in top.indices.reversed()) {
+            fun isRecUnsafe(r: EngineMoveRecommendation): Boolean =
+                analysis.blunderMoves[r.move] != null || (analysis.blunderShieldTriggered && analysis.shieldedMaiaMove == r.move)
+            val hasAnyBlunder = top.any { isRecUnsafe(it) }
+            val bestSafeMove = top.firstOrNull { !isRecUnsafe(it) }?.move
+            // v20.3: Draw Blunder arrows FIRST (dimmed + dashed), then Safe Human moves ON TOP so the safe move pops!
+            val drawOrder = top.indices.sortedWith(
+                compareBy<Int> { if (isRecUnsafe(top[it])) 0 else 1 }
+                    .thenByDescending { it }
+            )
+            for (rank in drawOrder) {
                 val rec = top[rank]
                 val (tx, ty) = squareCenter(rec.move.to)
                 if (prefs.stealthDotMode) {
                     drawStealthDots(canvas, tx, ty, sqSize, listOf(rec))
                     continue
                 }
-                val alphaScale = when (rank) {
-                    0 -> 1.0f
-                    1 -> 0.85f
+                val isUnsafeMaia = isRecUnsafe(rec)
+                val isPromotedSafe = !isUnsafeMaia && rec.move == bestSafeMove
+                val alphaScale = when {
+                    isUnsafeMaia -> 0.42f
+                    isPromotedSafe -> 1.0f
+                    rank == 1 -> 0.85f
                     else -> 0.72f
                 }
-                val widthScale = if (rank == 0) 1.0f else 0.78f
-                val blunderReason = analysis.blunderMoves[rec.move]
-                val isUnsafeMaia = blunderReason != null || (analysis.blunderShieldTriggered && analysis.shieldedMaiaMove == rec.move)
-                val arrowCol = if (isUnsafeMaia) Color.parseColor("#EF4444") else humanPalette[rank.coerceAtMost(2)]
-                drawCustomArrow(canvas, rec.move, arrowCol, 0f, sqSize, if (isUnsafeMaia) 0.48f else alphaScale, if (isUnsafeMaia) 0.70f else widthScale)
+                val widthScale = when {
+                    isUnsafeMaia -> 0.58f
+                    isPromotedSafe && hasAnyBlunder -> 1.06f
+                    rank == 0 -> 1.0f
+                    else -> 0.78f
+                }
+                val arrowCol = when {
+                    isUnsafeMaia -> Color.parseColor("#EF4444")
+                    isPromotedSafe && hasAnyBlunder -> Color.parseColor("#10B981")
+                    else -> humanPalette[rank.coerceAtMost(2)]
+                }
+                drawCustomArrow(canvas, rec.move, arrowCol, 0f, sqSize, alphaScale, widthScale, dashed = isUnsafeMaia)
                 if (prefs.showStockfish && sfBest != null && rec.move == sfBest && !isUnsafeMaia) {
                     drawStockfishHeadAnimation(canvas, rec.move, Color.parseColor(palette.stockfishHex), sqSize, widthScale)
                 }
@@ -4603,12 +4438,14 @@ private class WebBoardArrowView(context: Context) : View(context) {
                         else -> "Alt"
                     }
                     val tagBody = when {
-                        isUnsafeMaia -> "⛔ BLUNDER"
+                        isUnsafeMaia -> "⛔ Don't Play"
+                        isPromotedSafe && hasAnyBlunder && isSfAgree -> "✓ Safe ★ $ratingTag"
+                        isPromotedSafe && hasAnyBlunder -> "✓ Safe · ${rec.tagText}"
                         isSfAgree -> "★ $ratingTag"
                         else -> "$ratingTag · ${rec.tagText}"
                     }
                     val pillColor = if (isUnsafeMaia) Color.parseColor("#EF4444") else arrowCol
-                    drawSingleTagPill(canvas, tx, ty, sqSize, tagBody, pillColor, isSfAgree, isUnsafeMaia)
+                    drawSingleTagPill(canvas, tx, ty, sqSize, tagBody, pillColor, isSfAgree || (isPromotedSafe && hasAnyBlunder), isUnsafeMaia)
                 }
             }
             // Also draw Stockfish Best Move arrow alongside Maia whenever Stockfish line is enabled and differs
@@ -5000,6 +4837,66 @@ private class WebBoardArrowView(context: Context) : View(context) {
             canvas.clipRect(secLeft, barTop, matRightLimit, barTop + barH)
             canvas.drawText(matLabel, secLeft, matBaseline, hudTextPaint)
             canvas.restore()
+        }
+    }
+
+    private fun drawSmartKingSafetyBadges(canvas: Canvas, sqW: Float, sqH: Float) {
+        val sqSize = minOf(sqW, sqH)
+        val kings = listOf(
+            whiteKingSquare to boardInsights.whiteKingSafety,
+            blackKingSquare to boardInsights.blackKingSafety
+        )
+        for ((sq, level) in kings) {
+            if (sq == null) continue
+            val col = if (isFlipped) 7 - sq.file else sq.file
+            val row = if (isFlipped) sq.rank else 7 - sq.rank
+            val sqLeft = boardRect.left + col * sqW
+            val sqTop = boardRect.top + row * sqH
+            val sqRight = sqLeft + sqW
+            val sqBottom = sqTop + sqH
+
+            if (level == KingSafetyLevel.SAFE) {
+                // Ultra-clean subtle emerald corner shield dot (never obscures the King piece!)
+                val r = (sqSize * 0.135f).coerceIn(7.5f, 13f)
+                val cx = sqRight - r - 2.5f
+                val cy = sqTop + r + 2.5f
+                kingBadgeBgPaint.color = Color.argb(215, 16, 185, 129)
+                canvas.drawCircle(cx, cy, r, kingBadgeBgPaint)
+                kingBadgeBorderPaint.color = Color.argb(220, 255, 255, 255)
+                kingBadgeBorderPaint.strokeWidth = 1.4f
+                canvas.drawCircle(cx, cy, r, kingBadgeBorderPaint)
+                kingBadgeTextPaint.textSize = (r * 1.25f).coerceIn(9f, 15f)
+                val fm = kingBadgeTextPaint.fontMetrics
+                canvas.drawText("✓", cx, cy - (fm.ascent + fm.descent) / 2f, kingBadgeTextPaint)
+            } else {
+                // Exposed (Amber) or Danger (Crimson) — clear corner pill + subtle danger halo
+                val isDanger = level == KingSafetyLevel.DANGER
+                if (isDanger) {
+                    val pad = (sqSize * 0.04f).coerceIn(2f, 4f)
+                    kingBadgeBorderPaint.color = Color.argb((150 + 90 * dangerPulsePhase).toInt().coerceIn(0, 255), 239, 68, 68)
+                    kingBadgeBorderPaint.strokeWidth = (sqSize * 0.05f).coerceIn(2.2f, 4.5f)
+                    canvas.drawRoundRect(
+                        sqLeft + pad, sqTop + pad, sqRight - pad, sqBottom - pad,
+                        sqSize * 0.12f, sqSize * 0.12f, kingBadgeBorderPaint
+                    )
+                }
+                val label = if (isDanger) "🔥 Risk" else "⚠ Open"
+                kingBadgeTextPaint.textSize = (sqSize * 0.165f).coerceIn(10f, 15.5f)
+                val tw = kingBadgeTextPaint.measureText(label)
+                val pillW = tw + 11f
+                val pillH = (sqSize * 0.25f).coerceIn(16f, 23f)
+                val pRight = (sqRight - 2f).coerceAtMost(boardRect.right - 2f)
+                val pLeft = (pRight - pillW).coerceAtLeast(boardRect.left + 2f)
+                val pTop = (sqTop + 2f).coerceAtLeast(boardRect.top + 2f)
+                val pBottom = pTop + pillH
+                kingBadgeBgPaint.color = if (isDanger) Color.argb(238, 220, 38, 38) else Color.argb(235, 217, 119, 6)
+                canvas.drawRoundRect(pLeft, pTop, pRight, pBottom, pillH / 2f, pillH / 2f, kingBadgeBgPaint)
+                kingBadgeBorderPaint.color = Color.argb(200, 255, 255, 255)
+                kingBadgeBorderPaint.strokeWidth = 1.2f
+                canvas.drawRoundRect(pLeft, pTop, pRight, pBottom, pillH / 2f, pillH / 2f, kingBadgeBorderPaint)
+                val fm = kingBadgeTextPaint.fontMetrics
+                canvas.drawText(label, (pLeft + pRight) / 2f, (pTop + pBottom) / 2f - (fm.ascent + fm.descent) / 2f, kingBadgeTextPaint)
+            }
         }
     }
 
@@ -5470,7 +5367,8 @@ private class WebBoardArrowView(context: Context) : View(context) {
         lateralOffset: Float,
         sqSize: Float,
         alphaScale: Float,
-        widthScale: Float
+        widthScale: Float,
+        dashed: Boolean = false
     ) {
         val (fx, fy) = squareCenter(move.from)
         val (tx, ty) = squareCenter(move.to)
@@ -5574,6 +5472,21 @@ private class WebBoardArrowView(context: Context) : View(context) {
             gradEndX = tipX; gradEndY = tipY
         }
 
+        if (dashed) {
+            // v20.3: Dimmed translucent fill + crisp dashed red outline for "Don't Play" blunder arrows
+            unifiedArrowFillPaint.shader = null
+            unifiedArrowFillPaint.color = Color.argb((alpha * 0.36f).toInt().coerceIn(28, 110), r, g, b)
+            canvas.drawPath(arrowPath, unifiedArrowFillPaint)
+            dashedArrowStrokePaint.color = Color.argb((alpha * 0.92f).toInt().coerceIn(90, 220), r, g, b)
+            dashedArrowStrokePaint.strokeWidth = (sqSize * 0.042f).coerceIn(2.2f, 4.0f)
+            val dashOn = (sqSize * 0.14f).coerceIn(8f, 16f)
+            val dashOff = (sqSize * 0.10f).coerceIn(6f, 12f)
+            dashedArrowStrokePaint.pathEffect = DashPathEffect(floatArrayOf(dashOn, dashOff), 0f)
+            canvas.drawPath(arrowPath, dashedArrowStrokePaint)
+            dashedArrowStrokePaint.pathEffect = null
+            return
+        }
+
         // 1. Subtle soft drop shadow beneath the unified polygon
         unifiedArrowShadowPaint.color = Color.argb((alpha * 0.30f).toInt(), 0, 0, 0)
         canvas.save()
@@ -5603,16 +5516,6 @@ private class WebBoardArrowView(context: Context) : View(context) {
         unifiedArrowRimPaint.color = Color.argb((alpha * 0.34f).toInt(), 255, 255, 255)
         unifiedArrowRimPaint.strokeWidth = 1.4f
         canvas.drawPath(arrowPath, unifiedArrowRimPaint)
-
-        // Keep the exact drawn polygon (in draw order) for precise arrow hit-testing.
-        val poolIndex = renderedArrows.size
-        val savedPath = if (poolIndex < savedArrowPaths.size) {
-            savedArrowPaths[poolIndex]
-        } else {
-            Path().also { savedArrowPaths.add(it) }
-        }
-        savedPath.set(arrowPath)
-        renderedArrows.add(RenderedArrow(move, savedPath))
     }
 
     private fun drawStyledPath(canvas: Canvas, path: Path, shaftW: Float, mainColor: Int, glowColor: Int) {

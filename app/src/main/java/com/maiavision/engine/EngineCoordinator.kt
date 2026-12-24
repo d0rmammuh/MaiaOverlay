@@ -282,12 +282,21 @@ class EngineCoordinator(
                 }
             }
 
-            // Stage 1.75 (Maia-Only Human Continuation Line: e4 → c5 (48%) → Nf3)
-            val maiaContLine = if (maiaActive && refinedMaia1 != null) {
+            // Stage 1.75 (v20.3 Blunder-Free Maia-Only Human Continuation Line: e4 → c5 (48%) → Nf3)
+            val initialContRoot = if (maiaActive && refinedTop.isNotEmpty()) {
+                refinedTop.firstOrNull { cand ->
+                    val after = try { board.applyMove(cand.move) } catch (_: Exception) { null }
+                    after == null || TacticalScanner.computeStaticExchangeGain(after, cand.move.to, after.sideToMove) < 3
+                } ?: refinedTop.first()
+            } else {
+                refinedMaia1
+            }
+            var maiaContRootMove = initialContRoot?.move
+            var maiaContLine = if (maiaActive && maiaContRootMove != null) {
                 maiaEngine.predictMaiaContinuationLine(
                     board = board,
                     history = history,
-                    topMove = refinedMaia1.move,
+                    topMove = maiaContRootMove,
                     selfElo = prefs.maiaElo1,
                     oppoElo = opponentRating
                 )
@@ -329,10 +338,28 @@ class EngineCoordinator(
                 isAnalyzing = false,
                 timestampMs = System.currentTimeMillis()
             )
-            val finalRes = if (prefs.blunderShieldEnabled) {
+            var finalRes = if (prefs.blunderShieldEnabled) {
                 applyHybridBlunderShield(board, rawRes)
             } else {
                 rawRes
+            }
+            // v20.3: If the Stage 1.75 continuation root was flagged as a blunder, recompute from the #1 Safe Human move!
+            if (maiaActive && finalRes.blunderMoves.isNotEmpty() && maiaContRootMove != null && maiaContRootMove in finalRes.blunderMoves) {
+                val safeHumanRoot = finalRes.maiaTopMoves.firstOrNull { it.move !in finalRes.blunderMoves }
+                if (safeHumanRoot != null && safeHumanRoot.move != maiaContRootMove) {
+                    val safeLine = maiaEngine.predictMaiaContinuationLine(
+                        board = board,
+                        history = history,
+                        topMove = safeHumanRoot.move,
+                        selfElo = prefs.maiaElo1,
+                        oppoElo = opponentRating
+                    )
+                    if (!safeLine.isNullOrBlank()) {
+                        finalRes = finalRes.copy(maiaContinuationLine = safeLine)
+                    }
+                } else if (safeHumanRoot == null) {
+                    finalRes = finalRes.copy(maiaContinuationLine = null)
+                }
             }
             ponderCache.put(key, finalRes)
             _analysisResult.value = finalRes

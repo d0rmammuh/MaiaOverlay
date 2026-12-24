@@ -1,6 +1,7 @@
 package com.maiavision
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -1326,7 +1328,8 @@ internal data class ProMoveRowUi(
     val isBlunder: Boolean = false,
     val blunderReason: String? = null,
     val isConsensus: Boolean = false,
-    val matchesSf: Boolean = false
+    val matchesSf: Boolean = false,
+    val isRecommendedSafe: Boolean = false
 )
 
 /**
@@ -1372,13 +1375,18 @@ internal fun VerticalProMoveCard(
                         .background(
                             when {
                                 row.isBlunder -> Color(0x33EF4444)
+                                row.isRecommendedSafe -> Color(0x2A10B981)
                                 row.isStockfish -> Color(0x2238BDF8)
                                 else -> Color.White.copy(alpha = 0.04f)
                             }
                         )
                         .border(
-                            width = if (row.isStockfish || row.isBlunder) 1.dp else 0.5.dp,
-                            color = if (row.isStockfish || row.isBlunder) rowAccent.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.07f),
+                            width = if (row.isRecommendedSafe || row.isStockfish || row.isBlunder) 1.1.dp else 0.5.dp,
+                            color = when {
+                                row.isRecommendedSafe -> Color(0xFF10B981).copy(alpha = 0.80f)
+                                row.isStockfish || row.isBlunder -> rowAccent.copy(alpha = 0.65f)
+                                else -> Color.White.copy(alpha = 0.07f)
+                            },
                             shape = RoundedCornerShape(8.dp)
                         )
                         .padding(horizontal = 7.dp, vertical = 4.dp),
@@ -1453,19 +1461,137 @@ internal fun VerticalProMoveCard(
                             )
                         }
                         val mark = when {
+                            row.isRecommendedSafe -> " ✓ Safe"
                             row.matchesSf -> " ★"
                             row.isConsensus -> " ✓"
                             else -> ""
                         }
                         Text(
                             text = "${row.evalLabel}$mark",
-                            color = if (row.matchesSf) Color(0xFF67E8F9) else Color(0xFFE2E8F0),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
+                            color = when {
+                                row.isRecommendedSafe -> Color(0xFF34D399)
+                                row.matchesSf -> Color(0xFF67E8F9)
+                                else -> Color(0xFFE2E8F0)
+                            },
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
                             maxLines = 1
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+
+/**
+ * Maia Vision v20.3 — Double-Width Jetpack Compose Glass Evaluation Bar.
+ * Smoothly animated white/dark-obsidian gradient fill, crisp 0.0 center tick,
+ * large bold Eval score (+3.2 / M3), and compact Win% sub-label.
+ */
+@Composable
+internal fun ComposeGlassEvalBar(
+    whiteWinPct: Int,
+    evalScore: String,
+    isFlipped: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val targetWhiteFrac = (whiteWinPct.coerceIn(4, 96) / 100f)
+    val animWhiteFrac by animateFloatAsState(
+        targetValue = targetWhiteFrac,
+        animationSpec = tween(durationMillis = 320),
+        label = "evalBarFill"
+    )
+    val whiteWinning = whiteWinPct >= 50
+    val displayWinPct = if (whiteWinning) whiteWinPct else (100 - whiteWinPct)
+    val barShape = RoundedCornerShape(10.dp)
+
+    // White occupies bottom when not flipped (normal White-bottom), top when flipped
+    val topIsWhite = isFlipped
+    val topFrac = if (topIsWhite) animWhiteFrac else (1f - animWhiteFrac)
+    val scoreAtTop = (whiteWinning && topIsWhite) || (!whiteWinning && !topIsWhite)
+    val scoreColor = if (whiteWinning) Color(0xFF0F172A) else Color(0xFFF8FAFC)
+    val pctColor = if (whiteWinning) Color(0xFF334155) else Color(0xFFCBD5E1)
+
+    Surface(
+        shape = barShape,
+        color = Color(0xFF0F172A),
+        border = BorderStroke(
+            1.2.dp,
+            Brush.verticalGradient(
+                listOf(
+                    Color(0xFF38BDF8).copy(alpha = 0.55f),
+                    Color(0xFF94A3B8).copy(alpha = 0.35f),
+                    Color(0xFF8B5CF6).copy(alpha = 0.55f)
+                )
+            )
+        ),
+        shadowElevation = 8.dp,
+        modifier = modifier.width(34.dp)
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                val topWeight = topFrac.coerceIn(0.03f, 0.97f)
+                val botWeight = (1f - topWeight).coerceAtLeast(0.03f)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(topWeight)
+                        .background(
+                            if (topIsWhite) {
+                                Brush.verticalGradient(listOf(Color(0xFFFFFFFF), Color(0xFFE2E8F0)))
+                            } else {
+                                Brush.verticalGradient(listOf(Color(0xFF090F1E), Color(0xFF1E293B)))
+                            }
+                        )
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(botWeight)
+                        .background(
+                            if (topIsWhite) {
+                                Brush.verticalGradient(listOf(Color(0xFF1E293B), Color(0xFF090F1E)))
+                            } else {
+                                Brush.verticalGradient(listOf(Color(0xFFE2E8F0), Color(0xFFFFFFFF)))
+                            }
+                        )
+                )
+            }
+
+            // Crisp 0.0 center balance tick line
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .fillMaxWidth()
+                    .height(1.5.dp)
+                    .background(Color(0xFF00D4FF).copy(alpha = 0.65f))
+            )
+
+            // Large, bold Eval score + compact Win% anchored at the winning side's end
+            Column(
+                modifier = Modifier
+                    .align(if (scoreAtTop) Alignment.TopCenter else Alignment.BottomCenter)
+                    .padding(vertical = 6.dp, horizontal = 1.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = evalScore,
+                    color = scoreColor,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Text(
+                    text = "${displayWinPct}%",
+                    color = pctColor,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
         }
     }
