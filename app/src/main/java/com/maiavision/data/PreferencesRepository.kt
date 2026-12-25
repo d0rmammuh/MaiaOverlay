@@ -110,6 +110,8 @@ data class OverlayPreferences(
     val bulletTurboMode: Boolean = false,
     val botHumanEnhance: Boolean = true,
     val botInstantMoveAnim: Boolean = false,
+    val botOpeningBookEnabled: Boolean = true,
+    val botHumanTimeManagement: Boolean = true,
     // Non-persisted runtime hints computed from live game/bot state
     val botActiveForEngine: Boolean = false,
     val bulletBotFastPath: Boolean = false
@@ -162,6 +164,8 @@ class PreferencesRepository(private val context: Context) {
         val BULLET_TURBO_MODE = booleanPreferencesKey("bullet_turbo_mode")
         val BOT_HUMAN_ENHANCE = booleanPreferencesKey("bot_human_enhance")
         val BOT_INSTANT_MOVE_ANIM = booleanPreferencesKey("bot_instant_move_anim")
+        val BOT_OPENING_BOOK = booleanPreferencesKey("bot_opening_book")
+        val BOT_HUMAN_TIME_MANAGEMENT = booleanPreferencesKey("bot_human_time_management")
     }
 
     val preferencesFlow: Flow<OverlayPreferences> = context.dataStore.data.map { prefs ->
@@ -207,7 +211,9 @@ class PreferencesRepository(private val context: Context) {
             botAutoStartNewGame = prefs[Keys.BOT_AUTO_START_NEW_GAME] ?: false,
             bulletTurboMode = prefs[Keys.BULLET_TURBO_MODE] ?: false,
             botHumanEnhance = prefs[Keys.BOT_HUMAN_ENHANCE] ?: true,
-            botInstantMoveAnim = prefs[Keys.BOT_INSTANT_MOVE_ANIM] ?: false
+            botInstantMoveAnim = prefs[Keys.BOT_INSTANT_MOVE_ANIM] ?: false,
+            botOpeningBookEnabled = prefs[Keys.BOT_OPENING_BOOK] ?: true,
+            botHumanTimeManagement = prefs[Keys.BOT_HUMAN_TIME_MANAGEMENT] ?: true
         )
     }
 
@@ -311,7 +317,9 @@ class PreferencesRepository(private val context: Context) {
         botAutoStartNewGame: Boolean? = null,
         bulletTurboMode: Boolean? = null,
         botHumanEnhance: Boolean? = null,
-        botInstantMoveAnim: Boolean? = null
+        botInstantMoveAnim: Boolean? = null,
+        botOpeningBookEnabled: Boolean? = null,
+        botHumanTimeManagement: Boolean? = null
     ) {
         context.dataStore.edit { prefs ->
             botPlayMode?.let { prefs[Keys.BOT_PLAY_MODE] = it.name }
@@ -323,13 +331,40 @@ class PreferencesRepository(private val context: Context) {
             bulletTurboMode?.let { prefs[Keys.BULLET_TURBO_MODE] = it }
             botHumanEnhance?.let { prefs[Keys.BOT_HUMAN_ENHANCE] = it }
             botInstantMoveAnim?.let { prefs[Keys.BOT_INSTANT_MOVE_ANIM] = it }
+            botOpeningBookEnabled?.let { prefs[Keys.BOT_OPENING_BOOK] = it }
+            botHumanTimeManagement?.let { prefs[Keys.BOT_HUMAN_TIME_MANAGEMENT] = it }
         }
     }
 
+    suspend fun applyFullBotConfig(config: OverlayPreferences) {
+        setBotConfig(
+            botPlayMode = config.botPlayMode,
+            botEngineStyle = config.botEngineStyle,
+            botMoveDelayMs = config.botMoveDelayMs,
+            botBlunderGuard = config.botBlunderGuard,
+            botHumanVariation = config.botHumanVariation,
+            botAutoStartNewGame = config.botAutoStartNewGame,
+            bulletTurboMode = config.bulletTurboMode,
+            botHumanEnhance = config.botHumanEnhance,
+            botInstantMoveAnim = config.botInstantMoveAnim,
+            botOpeningBookEnabled = config.botOpeningBookEnabled,
+            botHumanTimeManagement = config.botHumanTimeManagement
+        )
+    }
+
     suspend fun setDownloadUrls(maiaUrl: String, classifierUrl: String) {
+        fun cleanHttps(value: String): String {
+            val trimmed = value.trim()
+            require(trimmed.isEmpty() || trimmed.startsWith("https://", ignoreCase = true)) {
+                "Model download URLs must use HTTPS"
+            }
+            return trimmed
+        }
+        val cleanMaia = cleanHttps(maiaUrl)
+        val cleanClassifier = cleanHttps(classifierUrl)
         context.dataStore.edit { prefs ->
-            prefs[Keys.MAIA_DOWNLOAD_URL] = maiaUrl.trim()
-            prefs[Keys.CLASSIFIER_DOWNLOAD_URL] = classifierUrl.trim()
+            prefs[Keys.MAIA_DOWNLOAD_URL] = cleanMaia
+            prefs[Keys.CLASSIFIER_DOWNLOAD_URL] = cleanClassifier
         }
     }
 }

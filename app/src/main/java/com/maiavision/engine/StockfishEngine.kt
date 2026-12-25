@@ -13,6 +13,7 @@ import java.io.File
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 data class StockfishOutput(
@@ -131,13 +132,17 @@ class StockfishEngine : AutoCloseable {
         mutex.withLock {
             val br = reader ?: return@withLock null
             val bw = writer ?: return@withLock null
-            if (process?.isAlive != true) return@withLock null
+            if (process?.isAlive != true) {
+                stopProcessInternal()
+                return@withLock null
+            }
 
             try {
                 // UCI Barrier: drain any leftover lines from a cancelled previous search
                 sendLine(bw, "isready")
                 if (!waitForToken(br, "readyok", 1_200L)) {
-                    Log.w(TAG, "Stockfish readyok timeout before search; aborting stale read")
+                    Log.w(TAG, "Stockfish readyok timeout before search; restarting process on next request")
+                    stopProcessInternal()
                     return@withLock null
                 }
 
@@ -162,7 +167,10 @@ class StockfishEngine : AutoCloseable {
                 }
                 if (optionsDirty) {
                     sendLine(bw, "isready")
-                    if (!waitForToken(br, "readyok", 1_200L)) return@withLock null
+                    if (!waitForToken(br, "readyok", 1_200L)) {
+                        stopProcessInternal()
+                        return@withLock null
+                    }
                 }
 
                 isSearching.set(true)
@@ -178,8 +186,10 @@ class StockfishEngine : AutoCloseable {
                 var bestMoveUci: String? = null
                 var ponderUci: String? = null
 
+                var hitEof = false
                 while (true) {
-                    val line = br.readLine() ?: break
+                    val line = br.readLine()
+                    if (line == null) { hitEof = true; break }
                     if (line.startsWith("info ") && line.contains(" pv ")) {
                         parseInfoPvLine(line)?.let { (pvIdx, data) ->
                             pvMap[pvIdx] = data
@@ -191,6 +201,12 @@ class StockfishEngine : AutoCloseable {
                         if (ponderIdx >= 0) ponderUci = tokens.getOrNull(ponderIdx + 1)
                         break
                     }
+                }
+
+                if (hitEof) {
+                    Log.w(TAG, "Stockfish process exited during search; cleaned up for auto-restart")
+                    stopProcessInternal()
+                    return@withLock null
                 }
 
                 val perspectiveSign = if (sideToMove == Color.WHITE) 1 else -1
@@ -240,6 +256,7 @@ class StockfishEngine : AutoCloseable {
                 )
             } catch (e: Exception) {
                 Log.e(TAG, "Stockfish UCI analysis error", e)
+                stopProcessInternal()
                 null
             } finally {
                 isSearching.set(false)
@@ -330,9 +347,18 @@ class StockfishEngine : AutoCloseable {
             reader?.close()
         } catch (_: Exception) {
         }
+        val proc = process
         try {
-            process?.destroy()
+            proc?.destroy()
         } catch (_: Exception) {
+        }
+        try {
+            if (proc != null && !proc.waitFor(1200L, TimeUnit.MILLISECONDS)) {
+                proc.destroyForcibly()
+                proc.waitFor(800L, TimeUnit.MILLISECONDS)
+            }
+        } catch (_: Exception) {
+            try { proc?.destroyForcibly() } catch (_: Exception) {}
         }
         process = null
         reader = null

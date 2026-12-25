@@ -12,6 +12,9 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import kotlin.coroutines.coroutineContext
 
 enum class ModelType(val fileName: String, val displayName: String) {
@@ -32,6 +35,7 @@ enum class MaiaModelSlot(
     val badgeEmoji: String,
     val fileName: String,
     val downloadUrl: String,
+    val sha256: String,
     val approxSizeMb: Int,
     val recommendedTc: String,
     val recommendedThreads: Int,
@@ -43,7 +47,8 @@ enum class MaiaModelSlot(
         shortTag = "5M",
         badgeEmoji = "⚡",
         fileName = "maia3-5m.fp32.onnx",
-        downloadUrl = "https://huggingface.co/bqrio/maia3-onnx/resolve/main/maia3-5m.fp32.onnx",
+        downloadUrl = "https://huggingface.co/bqrio/maia3-onnx/resolve/{commit}/maia3-5m.fp32.onnx",
+        sha256 = "02944645ab2454f628aa814887e5d4bdcd1b4f58b1aed6cfdbd1bbfbc55b7e4a",
         approxSizeMb = 21,
         recommendedTc = "Bullet",
         recommendedThreads = 4
@@ -54,7 +59,8 @@ enum class MaiaModelSlot(
         shortTag = "23M",
         badgeEmoji = "⚖️",
         fileName = "maia3-23m.fp16.onnx",
-        downloadUrl = "https://huggingface.co/bqrio/maia3-onnx/resolve/main/maia3-23m.fp16.onnx",
+        downloadUrl = "https://huggingface.co/bqrio/maia3-onnx/resolve/{commit}/maia3-23m.fp16.onnx",
+        sha256 = "c093e4c54ead1ca51a4a52135c0f21f64b8639a0469d128fea0d0cdeb6fac1c7",
         approxSizeMb = 46,
         recommendedTc = "Blitz",
         recommendedThreads = 4,
@@ -66,7 +72,8 @@ enum class MaiaModelSlot(
         shortTag = "79M-H",
         badgeEmoji = "🧠",
         fileName = "maia3-79m.fp16.history.onnx",
-        downloadUrl = "https://huggingface.co/bqrio/maia3-onnx/resolve/main/maia3-79m.fp16.history.onnx",
+        downloadUrl = "https://huggingface.co/bqrio/maia3-onnx/resolve/{commit}/maia3-79m.fp16.history.onnx",
+        sha256 = "7cbad622698119e446a86ba9be8b50c0164c1755c8ac8a3a8fea478859f1df51",
         approxSizeMb = 156,
         recommendedTc = "Rapid",
         recommendedThreads = 6,
@@ -266,18 +273,14 @@ class ModelManager(private val context: Context) {
                     error("Imported file is too small to be a valid ONNX model")
                 }
 
-                if (targetFile.exists()) targetFile.delete()
-                if (!tempFile.renameTo(targetFile)) {
-                    tempFile.copyTo(targetFile, overwrite = true)
-                    tempFile.delete()
-                }
+                atomicReplace(tempFile, targetFile)
                 refreshStatus()
                 targetFile
             }
         }
 
     /**
-     * Atomic cancellable download into `.part` file from HuggingFace (bqrio/maia3-onnx).
+     * Atomic cancellable download into `.part`, SHA-256 verified before final rename.
      */
     suspend fun downloadSlotFromHuggingFace(
         slot: MaiaModelSlot,
@@ -286,54 +289,21 @@ class ModelManager(private val context: Context) {
         val targetFile = File(modelsDir, slot.fileName)
         val partFile = File(modelsDir, "${slot.fileName}.part")
         runCatching {
-            val connection = (URL(slot.downloadUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 20_000
-                readTimeout = 45_000
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "MaiaVision-Android/19.0")
+            val totalHint = slot.approxSizeMb.toLong() * 1024L * 1024L
+            val fetched = fetchHttpsToFile(
+                urlString = slot.downloadUrl,
+                destination = partFile,
+                connectTimeoutMs = 20_000,
+                readTimeoutMs = 45_000,
+                minBytes = 1024L * 1024L,
+                userAgent = "MaiaVision-Android/23.0",
+                onBytes = { downloaded, total -> onProgress(downloaded, if (total > 0L) total else totalHint) }
+            )
+            require(fetched.sha256.equals(slot.sha256, ignoreCase = true)) {
+                "SHA-256 mismatch for ${slot.title}: expected ${slot.sha256}, got ${fetched.sha256}"
             }
-            try {
-                val code = connection.responseCode
-                if (code !in 200..299) {
-                    error("HTTP $code while downloading ${slot.fileName}")
-                }
-                val totalBytes = connection.contentLengthLong.takeIf { it > 0L }
-                    ?: (slot.approxSizeMb.toLong() * 1024L * 1024L)
-                var downloaded = 0L
-                var lastReportMs = 0L
-
-                connection.inputStream.use { input ->
-                    FileOutputStream(partFile).use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        while (true) {
-                            coroutineContext.ensureActive()
-                            val read = input.read(buffer)
-                            if (read <= 0) break
-                            output.write(buffer, 0, read)
-                            downloaded += read
-                            val now = System.currentTimeMillis()
-                            if (now - lastReportMs >= 120L) {
-                                lastReportMs = now
-                                onProgress(downloaded, totalBytes)
-                            }
-                        }
-                    }
-                }
-                onProgress(downloaded, totalBytes)
-            } finally {
-                connection.disconnect()
-            }
-
-            if (partFile.length() < 1024L * 1024L) {
-                partFile.delete()
-                error("Downloaded file is incomplete or invalid")
-            }
-
-            if (targetFile.exists()) targetFile.delete()
-            if (!partFile.renameTo(targetFile)) {
-                partFile.copyTo(targetFile, overwrite = true)
-                partFile.delete()
-            }
+            onProgress(fetched.bytes, fetched.bytes)
+            atomicReplace(partFile, targetFile)
             refreshStatus()
             targetFile
         }.onFailure {
@@ -348,86 +318,152 @@ class ModelManager(private val context: Context) {
                 runCatching {
                     val targetFile = File(modelsDir, type.fileName)
                     val tempFile = File(modelsDir, "${type.fileName}.tmp")
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        FileOutputStream(tempFile).use { output ->
-                            input.copyTo(output, bufferSize = 64 * 1024)
-                        }
-                    } ?: error("Unable to open selected file stream")
-
-                    if (tempFile.length() < 1024L) {
-                        tempFile.delete()
-                        error("Imported file is too small to be a valid ONNX model")
+                    try {
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            FileOutputStream(tempFile).use { output ->
+                                input.copyTo(output, bufferSize = 64 * 1024)
+                            }
+                        } ?: error("Unable to open selected file stream")
+                        require(tempFile.length() >= 1024L) { "Imported file is too small to be a valid ONNX model" }
+                        atomicReplace(tempFile, targetFile)
+                        refreshStatus()
+                        targetFile
+                    } catch (t: Throwable) {
+                        if (tempFile.exists()) tempFile.delete()
+                        throw t
                     }
-
-                    if (targetFile.exists()) targetFile.delete()
-                    if (!tempFile.renameTo(targetFile)) {
-                        tempFile.copyTo(targetFile, overwrite = true)
-                        tempFile.delete()
-                    }
-                    refreshStatus()
-                    targetFile
                 }
             }
         }
 
+    /**
+     * Custom model downloads require HTTPS for every redirect hop and a pinned SHA-256.
+     * Official slot URLs automatically use their known SHA-256; other URLs must pass expectedSha256.
+     */
     suspend fun downloadModelFromUrl(
         urlString: String,
         type: ModelType,
-        onProgress: (Float) -> Unit = {}
+        onProgress: (Float) -> Unit = {},
+        expectedSha256: String? = null
     ): Result<File> = withContext(Dispatchers.IO) {
+        val targetName = if (type == ModelType.MAIA3) MaiaModelSlot.BALANCED.fileName else type.fileName
+        val tempFile = File(modelsDir, "$targetName.download")
         runCatching {
-            require(urlString.startsWith("https://") || urlString.startsWith("http://")) {
-                "URL must start with http:// or https://"
+            val normalizedUrl = urlString.trim()
+            val officialSlot = MaiaModelSlot.entries.firstOrNull { it.downloadUrl.equals(normalizedUrl, ignoreCase = true) }
+            val expected = (expectedSha256?.trim()?.takeIf { it.isNotEmpty() } ?: officialSlot?.sha256)?.lowercase()
+            require(expected != null && SHA256_REGEX.matches(expected)) {
+                "Custom HTTPS model URL requires a 64-character expected SHA-256"
             }
-            val targetName = if (type == ModelType.MAIA3) MaiaModelSlot.BALANCED.fileName else type.fileName
             val targetFile = File(modelsDir, targetName)
-            val tempFile = File(modelsDir, "$targetName.download")
-
-            val connection = (URL(urlString).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 15_000
-                readTimeout = 30_000
-                instanceFollowRedirects = true
-            }
-
-            try {
-                val code = connection.responseCode
-                if (code !in 200..299) {
-                    error("HTTP $code while downloading ${type.displayName}")
+            val fetched = fetchHttpsToFile(
+                urlString = normalizedUrl,
+                destination = tempFile,
+                connectTimeoutMs = 15_000,
+                readTimeoutMs = 30_000,
+                minBytes = 1024L,
+                userAgent = "MaiaVision-Android/23.0",
+                onBytes = { downloaded, total ->
+                    if (total > 0L) onProgress((downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f))
                 }
-                val totalBytes = connection.contentLengthLong
-                var downloaded = 0L
-
-                connection.inputStream.use { input ->
-                    FileOutputStream(tempFile).use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read <= 0) break
-                            output.write(buffer, 0, read)
-                            downloaded += read
-                            if (totalBytes > 0L) {
-                                onProgress((downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f))
-                            }
-                        }
-                    }
-                }
-            } finally {
-                connection.disconnect()
+            )
+            require(fetched.sha256 == expected) {
+                "SHA-256 mismatch for ${type.displayName}: expected $expected, got ${fetched.sha256}"
             }
-
-            if (tempFile.length() < 1024L) {
-                tempFile.delete()
-                error("Downloaded file is invalid or empty")
-            }
-
-            if (targetFile.exists()) targetFile.delete()
-            if (!tempFile.renameTo(targetFile)) {
-                tempFile.copyTo(targetFile, overwrite = true)
-                tempFile.delete()
-            }
+            atomicReplace(tempFile, targetFile)
             onProgress(1f)
             refreshStatus()
             targetFile
+        }.onFailure {
+            if (tempFile.exists()) tempFile.delete()
+        }
+    }
+
+    private data class FetchedFile(val sha256: String, val bytes: Long)
+
+    private fun openHttpsConnection(urlString: String, connectTimeoutMs: Int, readTimeoutMs: Int, userAgent: String): HttpURLConnection {
+        var current = URL(urlString)
+        repeat(6) {
+            require(current.protocol.equals("https", ignoreCase = true)) { "Only HTTPS model URLs are allowed" }
+            val conn = (current.openConnection() as HttpURLConnection).apply {
+                connectTimeout = connectTimeoutMs
+                readTimeout = readTimeoutMs
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", userAgent)
+            }
+            val code = conn.responseCode
+            if (code in listOf(301, 302, 303, 307, 308)) {
+                val location = conn.getHeaderField("Location")
+                conn.disconnect()
+                require(!location.isNullOrBlank()) { "Redirect without Location" }
+                current = URL(current, location)
+            } else {
+                return conn
+            }
+        }
+        error("Too many redirects while downloading model")
+    }
+
+    private suspend fun fetchHttpsToFile(
+        urlString: String,
+        destination: File,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+        minBytes: Long,
+        userAgent: String,
+        onBytes: (Long, Long) -> Unit
+    ): FetchedFile {
+        val digest = MessageDigest.getInstance("SHA-256")
+        var downloaded = 0L
+        var lastReportMs = 0L
+        val connection = openHttpsConnection(urlString, connectTimeoutMs, readTimeoutMs, userAgent)
+        try {
+            require(connection.url.protocol.equals("https", ignoreCase = true)) { "Refusing non-HTTPS final URL" }
+            val code = connection.responseCode
+            if (code !in 200..299) error("HTTP $code while downloading model")
+            val totalBytes = connection.contentLengthLong
+            connection.inputStream.use { input ->
+                FileOutputStream(destination).use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        coroutineContext.ensureActive()
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        output.write(buffer, 0, read)
+                        digest.update(buffer, 0, read)
+                        downloaded += read
+                        val now = System.currentTimeMillis()
+                        if (now - lastReportMs >= 120L) {
+                            lastReportMs = now
+                            onBytes(downloaded, totalBytes)
+                        }
+                    }
+                    output.fd.sync()
+                }
+            }
+        } finally {
+            connection.disconnect()
+        }
+        require(downloaded >= minBytes && destination.length() == downloaded) { "Downloaded file is incomplete" }
+        val hex = digest.digest().joinToString("") { b -> "%02x".format(b) }
+        return FetchedFile(hex, downloaded)
+    }
+
+    private fun atomicReplace(source: File, target: File) {
+        try {
+            Files.move(
+                source.toPath(),
+                target.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+                StandardCopyOption.ATOMIC_MOVE
+            )
+        } catch (_: Exception) {
+            try {
+                Files.move(source.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: Exception) {
+                source.copyTo(target, overwrite = true)
+                source.delete()
+            }
         }
     }
 
@@ -484,6 +520,10 @@ class ModelManager(private val context: Context) {
                 }
             )
         )
+    }
+
+    companion object {
+        private val SHA256_REGEX = Regex("^[0-9a-f]{64}$")
     }
 
     private fun formatMb(bytes: Long): String {

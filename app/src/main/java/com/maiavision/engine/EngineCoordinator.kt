@@ -635,6 +635,15 @@ class EngineCoordinator(
 
         val canCloud = !bulletCap && allowCloudRace && prefs.engineMode != EngineMode.OFFLINE_ONLY && cloudStockfish.isNetworkAvailable()
 
+        // Auto-restart a crashed/exited local Stockfish process before using it on the next position.
+        if (!localStockfish.isRunning) {
+            val binary = modelManager.getStockfishBinaryFile()
+            if (binary != null) {
+                val restarted = localStockfish.start(binary)
+                if (!restarted) android.util.Log.w("EngineCoordinator", "Local Stockfish auto-restart failed; using fallback")
+            }
+        }
+
         // Local-First Stockfish (MultiPV=3 across Bullet, Blitz & Rapid!)
         // In Blitz/Rapid, race Lichess Cloud Eval (500ms budget) in parallel so we NEVER stall 3-5s on novel positions.
         if (localStockfish.isRunning) {

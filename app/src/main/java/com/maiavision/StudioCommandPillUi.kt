@@ -59,6 +59,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -519,16 +521,20 @@ internal fun BotQuickBar(
     status: String,
     detail: String,
     configLabel: String,
-    progress: Float,
+    clockFlow: StateFlow<BotClockUiState>,
+    delayProgressFlow: StateFlow<Float>,
+    uiLanguageBn: Boolean = false,
     onToggleBot: () -> Unit,
     onTogglePause: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
-    clockMs: Long = -1L,
     lastMoveMs: Long = -1L
 ) {
     // v22.3 Compact collapsible Bot pill: tiny one-row tab by default (like the
     // adjacent move cards) so ON/OFF is one tap. Tap the chevron to expand details.
+    val clockState by clockFlow.collectAsState()
+    val progress by delayProgressFlow.collectAsState()
+    val clockMs = clockState.ownMs
     var expanded by rememberSaveable { mutableStateOf(false) }
     val accent = when {
         !enabled -> Color(0xFF64748B)
@@ -553,7 +559,7 @@ internal fun BotQuickBar(
         ) {
             Row(
                 modifier = Modifier
-                    .widthIn(max = if (expanded) 210.dp else 190.dp)
+                    .weight(1f)
                     .clip(RoundedCornerShape(10.dp))
                     .clickable { onToggleBot() }
                     .padding(vertical = 3.dp),
@@ -568,9 +574,17 @@ internal fun BotQuickBar(
                 )
                 Text(
                     text = when {
-                        !enabled -> "BOT OFF"
-                        paused -> "BOT PAUSED"
-                        else -> "BOT ON  \u2022  $status"
+                        !enabled -> if (uiLanguageBn) "বট বন্ধ" else "BOT OFF"
+                        paused -> if (uiLanguageBn) "বট বিরতি" else "BOT PAUSED"
+                        else -> {
+                            val phaseLabel = when (status) {
+                                "ANALYZING" -> if (uiLanguageBn) "বিশ্লেষণ" else "ANALYZING"
+                                "READY" -> if (uiLanguageBn) "প্রস্তুত" else "READY"
+                                "MOVING" -> if (uiLanguageBn) "চাল পাঠাচ্ছে" else "MOVING"
+                                else -> status
+                            }
+                            if (uiLanguageBn) "বট চালু • $phaseLabel" else "BOT ON  \u2022  $phaseLabel"
+                        }
                     },
                     color = if (enabled) Color(0xFFF8FAFC) else Color(0xFFCBD5E1),
                     fontSize = 11.sp,
@@ -598,12 +612,12 @@ internal fun BotQuickBar(
                 )
             }
 
-            Spacer(modifier = Modifier.weight(1f))
+            Spacer(modifier = Modifier.width(4.dp))
 
             if (enabled) {
                 Box(
                     modifier = Modifier
-                        .size(30.dp)
+                        .size(40.dp)
                         .clip(RoundedCornerShape(9.dp))
                         .background(Color(0xFFF59E0B).copy(alpha = 0.14f))
                         .clickable { onTogglePause() },
@@ -613,14 +627,14 @@ internal fun BotQuickBar(
                         imageVector = if (paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
                         contentDescription = if (paused) "Resume bot" else "Pause bot",
                         tint = Color(0xFFFBBF24),
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
 
             Box(
                 modifier = Modifier
-                    .size(30.dp)
+                    .size(40.dp)
                     .clip(RoundedCornerShape(9.dp))
                     .background(Color(0xFF1A2438))
                     .clickable { onOpenSettings() },
@@ -630,13 +644,13 @@ internal fun BotQuickBar(
                     imageVector = Icons.Rounded.Settings,
                     contentDescription = "Bot settings",
                     tint = Color(0xFF24C5DE),
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
 
             Box(
                 modifier = Modifier
-                    .size(30.dp)
+                    .size(40.dp)
                     .clip(RoundedCornerShape(9.dp))
                     .background(Color(0xFF1A2438))
                     .clickable { expanded = !expanded },
@@ -646,7 +660,7 @@ internal fun BotQuickBar(
                     imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
                     contentDescription = if (expanded) "Collapse bot panel" else "Expand bot panel",
                     tint = Color(0xFF94A3B8),
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }
@@ -655,7 +669,7 @@ internal fun BotQuickBar(
             Text(
                 text = detail,
                 color = Color(0xFF94A3B8),
-                fontSize = 10.sp,
+                fontSize = 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -663,7 +677,7 @@ internal fun BotQuickBar(
                 Text(
                     text = "Last response: ${lastMoveMs} ms",
                     color = Color(0xFF24C5DE),
-                    fontSize = 9.5.sp,
+                    fontSize = 10.5.sp,
                     maxLines = 1
                 )
             }
@@ -675,15 +689,15 @@ internal fun BotQuickBar(
                 Text(
                     text = configLabel,
                     color = Color(0xFF94A3B8),
-                    fontSize = 9.5.sp,
+                    fontSize = 10.5.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
                 Text(
-                    text = if (enabled) "Tap BOT ON to stop" else "Tap BOT OFF to start",
+                    text = if (uiLanguageBn) { if (enabled) "বন্ধ করতে বট চাপুন" else "চালু করতে বট চাপুন" } else if (enabled) "Tap BOT ON to stop" else "Tap BOT OFF to start",
                     color = if (enabled) accent else Color(0xFF64748B),
-                    fontSize = 9.5.sp,
+                    fontSize = 10.5.sp,
                     maxLines = 1,
                     modifier = Modifier.padding(start = 8.dp)
                 )
@@ -741,7 +755,7 @@ private fun CommandActionPill(
                 shape = shape
             )
             .clickable { onClick() }
-            .padding(horizontal = 2.dp, vertical = 6.dp),
+            .padding(horizontal = 1.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
     ) {
@@ -754,7 +768,7 @@ private fun CommandActionPill(
         Text(
             text = label,
             color = if (active) Color(0xFFF8FAFC) else Color(0xFF94A3B8),
-            fontSize = 10.sp,
+            fontSize = if (label.length >= 8) 9.2.sp else 10.sp,
             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
             softWrap = false
