@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -85,6 +84,9 @@ import com.maiavision.chess.BoardInsightsAnalyzer
 import com.maiavision.chess.KingSafetyLevel
 import com.maiavision.chess.WdlProbs
 import com.maiavision.engine.MaiaDiagnosticsSnapshot
+
+// Shared dock card width so BotQuickBar and MaiaCommandPillV2 always align 1:1.
+internal val CommandDockCardWidth = 366.dp
 
 /**
  * Maia Vision v19.0 — Neon Glass Floating Command Bar (Command Pill v2).
@@ -236,7 +238,7 @@ internal fun MaiaCommandPillV2(
             ) {
                 Column(
                     modifier = Modifier
-                        .width(366.dp)
+                        .width(CommandDockCardWidth)
                         .background(Color(0xF60B1020))
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(9.dp)
@@ -535,6 +537,7 @@ internal fun BotQuickBar(
     val shape = if (expanded) RoundedCornerShape(15.dp) else RoundedCornerShape(50)
     Column(
         modifier = modifier
+            .width(CommandDockCardWidth)
             .clip(shape)
             .background(Color(0xF2141D2E))
             .border(1.dp, accent.copy(alpha = if (enabled) 0.65f else 0.35f), shape)
@@ -542,13 +545,13 @@ internal fun BotQuickBar(
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Row(
-            modifier = Modifier.wrapContentWidth(),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             Row(
                 modifier = Modifier
-                    .widthIn(max = if (expanded) 260.dp else 200.dp)
+                    .widthIn(max = if (expanded) 210.dp else 190.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .clickable { onToggleBot() }
                     .padding(vertical = 3.dp),
@@ -582,6 +585,8 @@ internal fun BotQuickBar(
                     )
                 }
             }
+
+            Spacer(modifier = Modifier.weight(1f))
 
             if (enabled) {
                 Box(
@@ -652,13 +657,15 @@ internal fun BotQuickBar(
                     color = Color(0xFF94A3B8),
                     fontSize = 9.5.sp,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
                 Text(
                     text = if (enabled) "Tap BOT ON to stop" else "Tap BOT OFF to start",
                     color = if (enabled) accent else Color(0xFF64748B),
                     fontSize = 9.5.sp,
-                    maxLines = 1
+                    maxLines = 1,
+                    modifier = Modifier.padding(start = 8.dp)
                 )
             }
             if (enabled && progress in 0.001f..0.999f) {
