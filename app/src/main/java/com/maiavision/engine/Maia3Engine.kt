@@ -1063,6 +1063,55 @@ class Maia3Engine : AutoCloseable {
     }
 
     /**
+     * v22.4 Bullet Human Enhance: one lightweight batched Value-head pass over Maia's top candidates.
+     * Returns OUR win probability after playing each candidate (zero Stockfish involvement).
+     */
+    suspend fun scoreCandidateWinProbs(
+        board: ChessBoard,
+        history: List<ChessBoard>,
+        candidates: List<EngineMoveRecommendation>,
+        selfElo: Int,
+        oppoElo: Int? = null,
+        maxCandidates: Int = 4
+    ): Map<Move, Float> = mutex.withLock {
+        val activeSession = session ?: return@withLock emptyMap()
+        val env = ortEnv ?: return@withLock emptyMap()
+        if (valueOutputName == null || candidates.isEmpty()) return@withLock emptyMap()
+
+        val toEval = candidates.take(maxCandidates.coerceIn(1, 5))
+        val cSelf = selfElo.coerceIn(600, 2600)
+        val cOpp = (oppoElo ?: cSelf).coerceIn(600, 2600)
+        val tokens = ArrayList<FloatArray>(toEval.size)
+        val validMoves = ArrayList<Move>(toEval.size)
+
+        for (cand in toEval) {
+            val nextBoard = try {
+                board.applyMove(cand.move)
+            } catch (_: Exception) {
+                continue
+            }
+            val nextHist = ArrayList<ChessBoard>(history.size + 1).apply {
+                addAll(history)
+                add(nextBoard)
+            }
+            val mirrorForOpp = nextBoard.sideToMove == Color.BLACK
+            tokens.add(encodeTokens(nextBoard, nextHist, tokenChannels, mirrorForOpp))
+            validMoves.add(cand.move)
+        }
+        if (tokens.isEmpty()) return@withLock emptyMap()
+
+        // On child boards it is opponent's turn; runBatchWinProbs returns side-to-move (opponent) win prob.
+        val oppWinProbs = runBatchWinProbs(env, activeSession, tokens, cOpp, cSelf) ?: return@withLock emptyMap()
+        val out = HashMap<Move, Float>(validMoves.size)
+        for (i in validMoves.indices) {
+            if (i < oppWinProbs.size) {
+                out[validMoves[i]] = (1.0f - oppWinProbs[i]).coerceIn(0f, 1f)
+            }
+        }
+        out
+    }
+
+    /**
      * Maia Vision v20.2 — Maia-Only Human 3-Ply Continuation Line:
      * Predicts Opponent's most likely human reply (at opponent's ELO) + our natural human follow-up,
      * formatted in clean SAN (e.g. "e4 → c5 (48%) → Nf3") with zero Stockfish dependency.

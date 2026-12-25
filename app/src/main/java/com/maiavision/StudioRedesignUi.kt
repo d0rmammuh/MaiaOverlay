@@ -211,7 +211,10 @@ internal fun ProSettingsDrawer(
     onToggleBotBlunderGuard: () -> Unit,
     onToggleBotHumanVariation: () -> Unit,
     onToggleBotAutoStartNewGame: () -> Unit,
-    onPlayBestMoveNow: () -> Unit
+    onPlayBestMoveNow: () -> Unit,
+    onToggleBulletTurbo: () -> Unit,
+    onToggleBotHumanEnhance: () -> Unit,
+    onToggleBotInstantAnim: () -> Unit
 ) {
     var activeSubScreen by remember { mutableStateOf(ProSubScreen.MAIN) }
     LaunchedEffect(selectedTab) {
@@ -431,6 +434,9 @@ internal fun ProSettingsDrawer(
                                                 onToggleBotHumanVariation = onToggleBotHumanVariation,
                                                 onToggleBotAutoStartNewGame = onToggleBotAutoStartNewGame,
                                                 onPlayBestMoveNow = onPlayBestMoveNow,
+                                                onToggleBulletTurbo = onToggleBulletTurbo,
+                                                onToggleBotHumanEnhance = onToggleBotHumanEnhance,
+                                                onToggleBotInstantAnim = onToggleBotInstantAnim,
                                                 onElo1Change = onElo1Change,
                                                 onEloCommit = onEloCommit
                                             )
@@ -1691,6 +1697,13 @@ private fun ProDisplayTab(
     }
 }
 
+private fun formatBotClockMs(ms: Long): String {
+    if (ms <= 0L) return "—"
+    if (ms < 10000L) return String.format(java.util.Locale.US, "%.1fs", ms / 1000.0)
+    val totalSec = (ms + 500L) / 1000L
+    return "${totalSec / 60}:${(totalSec % 60).toString().padStart(2, '0')}"
+}
+
 @Composable
 private fun ProBotTab(
     state: WebHudUiState,
@@ -1704,6 +1717,9 @@ private fun ProBotTab(
     onToggleBotHumanVariation: () -> Unit,
     onToggleBotAutoStartNewGame: () -> Unit,
     onPlayBestMoveNow: () -> Unit,
+    onToggleBulletTurbo: () -> Unit,
+    onToggleBotHumanEnhance: () -> Unit,
+    onToggleBotInstantAnim: () -> Unit,
     onElo1Change: (Int) -> Unit,
     onEloCommit: () -> Unit
 ) {
@@ -1764,6 +1780,42 @@ private fun ProBotTab(
                 color = ProColors.PrimaryCyan,
                 trackColor = ProColors.ElevatedSurface
             )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(ProColors.ElevatedSurface)
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
+            ) {
+                Text(
+                    text = "⏱ Clock: " + formatBotClockMs(state.myClockMs),
+                    color = if (state.myClockMs in 1..15000L) ProColors.WarningYellow else ProColors.TextSecondary,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(ProColors.ElevatedSurface)
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
+            ) {
+                Text(
+                    text = "⚡ Move: " + if (state.botLastResponseMs >= 0L) "${state.botLastResponseMs} ms" else "—",
+                    color = ProColors.PrimaryCyan,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
         }
 
         Box(
@@ -1886,18 +1938,45 @@ private fun ProBotTab(
             checked = state.prefs.botHumanVariation,
             onToggle = onToggleBotHumanVariation
         )
+        HorizontalDivider(color = ProColors.Divider, thickness = 1.dp)
+        ProSettingRow(
+            title = "Maia Human Enhance",
+            description = "Maia Policy + Value-head picks human plans. Stockfish blocks real blunders only — no robotic takeovers.",
+            icon = Icons.Rounded.AutoAwesome,
+            iconTint = ProColors.PrimaryCyan,
+            checked = state.prefs.botHumanEnhance,
+            onToggle = onToggleBotHumanEnhance
+        )
     }
 
     // 4. Move pacing + lifecycle preference
     ProSectionCard(heading = "Pace & Session Safety") {
+        ProSettingRow(
+            title = "Bullet Turbo Mode",
+            description = "1-tap Bullet profile: instant Maia-first moves, ~100ms delay, no slide animation, 120ms Stockfish cap.",
+            icon = Icons.Rounded.Bolt,
+            iconTint = ProColors.WarningYellow,
+            checked = state.prefs.bulletTurboMode,
+            onToggle = onToggleBulletTurbo
+        )
+        HorizontalDivider(color = ProColors.Divider, thickness = 1.dp)
+        ProSettingRow(
+            title = "No-Animation Instant Move",
+            description = "Send moves without piece slide animation to save 150–200ms per move in Bullet.",
+            icon = Icons.Rounded.Speed,
+            iconTint = ProColors.PrimaryCyan,
+            checked = state.prefs.botInstantMoveAnim,
+            onToggle = onToggleBotInstantAnim
+        )
+        HorizontalDivider(color = ProColors.Divider, thickness = 1.dp)
         ProCompactSlider(
             label = "Base Move Delay",
             value = state.prefs.botMoveDelayMs,
-            minValue = 300,
+            minValue = 50,
             maxValue = 5000,
-            step = 100,
+            step = 50,
             valueSuffix = " ms",
-            infoNote = "Base pause after analysis finishes. Human Variation adds ±random timing around this value.",
+            infoNote = "Base pause after move ready. Automatically scales down when your own clock is low (<45s).",
             onValueChange = onBotDelayChange,
             onFinished = onBotDelayCommit
         )

@@ -523,7 +523,9 @@ internal fun BotQuickBar(
     onToggleBot: () -> Unit,
     onTogglePause: () -> Unit,
     onOpenSettings: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    clockMs: Long = -1L,
+    lastMoveMs: Long = -1L
 ) {
     // v22.3 Compact collapsible Bot pill: tiny one-row tab by default (like the
     // adjacent move cards) so ON/OFF is one tap. Tap the chevron to expand details.
@@ -584,6 +586,16 @@ internal fun BotQuickBar(
                         trackColor = Color(0xFF1E293B)
                     )
                 }
+            }
+
+            if (clockMs > 0L) {
+                Text(
+                    text = formatPillClockMs(clockMs),
+                    color = if (clockMs < 15000L) Color(0xFFF87171) else Color(0xFF24C5DE),
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
             }
 
             Spacer(modifier = Modifier.weight(1f))
@@ -647,6 +659,14 @@ internal fun BotQuickBar(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            if (lastMoveMs >= 0L) {
+                Text(
+                    text = "Last response: ${lastMoveMs} ms",
+                    color = Color(0xFF24C5DE),
+                    fontSize = 9.5.sp,
+                    maxLines = 1
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -678,6 +698,13 @@ internal fun BotQuickBar(
             }
         }
     }
+}
+
+private fun formatPillClockMs(ms: Long): String {
+    if (ms <= 0L) return "--"
+    if (ms < 10000L) return String.format(java.util.Locale.US, "%.1f", ms / 1000.0)
+    val totalSec = (ms + 500L) / 1000L
+    return "${totalSec / 60}:${(totalSec % 60).toString().padStart(2, '0')}"
 }
 
 @Composable

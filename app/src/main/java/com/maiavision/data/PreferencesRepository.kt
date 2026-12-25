@@ -106,7 +106,13 @@ data class OverlayPreferences(
     val botMoveDelayMs: Int = 1200,
     val botBlunderGuard: Boolean = true,
     val botHumanVariation: Boolean = true,
-    val botAutoStartNewGame: Boolean = false
+    val botAutoStartNewGame: Boolean = false,
+    val bulletTurboMode: Boolean = false,
+    val botHumanEnhance: Boolean = true,
+    val botInstantMoveAnim: Boolean = false,
+    // Non-persisted runtime hints computed from live game/bot state
+    val botActiveForEngine: Boolean = false,
+    val bulletBotFastPath: Boolean = false
 ) {
     fun boardRect(): Rect = Rect(boardLeft, boardTop, boardRight, boardBottom)
 }
@@ -153,6 +159,9 @@ class PreferencesRepository(private val context: Context) {
         val BOT_BLUNDER_GUARD = booleanPreferencesKey("bot_blunder_guard")
         val BOT_HUMAN_VARIATION = booleanPreferencesKey("bot_human_variation")
         val BOT_AUTO_START_NEW_GAME = booleanPreferencesKey("bot_auto_start_new_game")
+        val BULLET_TURBO_MODE = booleanPreferencesKey("bullet_turbo_mode")
+        val BOT_HUMAN_ENHANCE = booleanPreferencesKey("bot_human_enhance")
+        val BOT_INSTANT_MOVE_ANIM = booleanPreferencesKey("bot_instant_move_anim")
     }
 
     val preferencesFlow: Flow<OverlayPreferences> = context.dataStore.data.map { prefs ->
@@ -192,10 +201,13 @@ class PreferencesRepository(private val context: Context) {
             classifierModelDownloadUrl = prefs[Keys.CLASSIFIER_DOWNLOAD_URL] ?: "",
             botPlayMode = BotPlayMode.fromString(prefs[Keys.BOT_PLAY_MODE]),
             botEngineStyle = BotEngineStyle.fromString(prefs[Keys.BOT_ENGINE_STYLE]),
-            botMoveDelayMs = (prefs[Keys.BOT_MOVE_DELAY_MS] ?: 1200).coerceIn(300, 5000),
+            botMoveDelayMs = (prefs[Keys.BOT_MOVE_DELAY_MS] ?: 1200).coerceIn(50, 5000),
             botBlunderGuard = prefs[Keys.BOT_BLUNDER_GUARD] ?: true,
             botHumanVariation = prefs[Keys.BOT_HUMAN_VARIATION] ?: true,
-            botAutoStartNewGame = prefs[Keys.BOT_AUTO_START_NEW_GAME] ?: false
+            botAutoStartNewGame = prefs[Keys.BOT_AUTO_START_NEW_GAME] ?: false,
+            bulletTurboMode = prefs[Keys.BULLET_TURBO_MODE] ?: false,
+            botHumanEnhance = prefs[Keys.BOT_HUMAN_ENHANCE] ?: true,
+            botInstantMoveAnim = prefs[Keys.BOT_INSTANT_MOVE_ANIM] ?: false
         )
     }
 
@@ -296,15 +308,21 @@ class PreferencesRepository(private val context: Context) {
         botMoveDelayMs: Int? = null,
         botBlunderGuard: Boolean? = null,
         botHumanVariation: Boolean? = null,
-        botAutoStartNewGame: Boolean? = null
+        botAutoStartNewGame: Boolean? = null,
+        bulletTurboMode: Boolean? = null,
+        botHumanEnhance: Boolean? = null,
+        botInstantMoveAnim: Boolean? = null
     ) {
         context.dataStore.edit { prefs ->
             botPlayMode?.let { prefs[Keys.BOT_PLAY_MODE] = it.name }
             botEngineStyle?.let { prefs[Keys.BOT_ENGINE_STYLE] = it.name }
-            botMoveDelayMs?.let { prefs[Keys.BOT_MOVE_DELAY_MS] = it.coerceIn(300, 5000) }
+            botMoveDelayMs?.let { prefs[Keys.BOT_MOVE_DELAY_MS] = it.coerceIn(50, 5000) }
             botBlunderGuard?.let { prefs[Keys.BOT_BLUNDER_GUARD] = it }
             botHumanVariation?.let { prefs[Keys.BOT_HUMAN_VARIATION] = it }
             botAutoStartNewGame?.let { prefs[Keys.BOT_AUTO_START_NEW_GAME] = it }
+            bulletTurboMode?.let { prefs[Keys.BULLET_TURBO_MODE] = it }
+            botHumanEnhance?.let { prefs[Keys.BOT_HUMAN_ENHANCE] = it }
+            botInstantMoveAnim?.let { prefs[Keys.BOT_INSTANT_MOVE_ANIM] = it }
         }
     }
 
