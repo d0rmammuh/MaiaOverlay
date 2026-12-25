@@ -167,9 +167,9 @@ object BoardInsightsAnalyzer {
         var shieldPawns = 0
         if (shieldRank in 0..7) {
             for (df in -1..1) {
-                val sf = kf + df
-                if (sf in 0..7) {
-                    val p = board.pieceAt(sf, shieldRank)
+                val shieldFile = kf + df
+                if (shieldFile in 0..7) {
+                    val p = board.pieceAt(shieldFile, shieldRank)
                     if (p != null && p.color == color && p.type == PieceType.PAWN) {
                         shieldPawns++
                     }

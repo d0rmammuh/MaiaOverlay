@@ -1,48 +1,58 @@
-# ♟️ Maia Vision — Android Chess AI Studio
+# Maia Vision — Android Chess AI Studio
 
-**Maia Vision** (`com.maiavision`) is a native Android (Kotlin + Jetpack Compose) Chess AI Studio for **Chess.com** and **Lichess.org**, combining **Maia-3 ONNX** human-like move modeling with **Stockfish** tactical verification inside a sleek Liquid Glass interface.
+**Maia Vision** (`com.maiavision`) is a native Android (Kotlin + Jetpack Compose) Chess AI Studio for **Chess.com** and **Lichess.org** powered exclusively by **Maia-3 ONNX** inside a Liquid Glass interface.
 
-> **Latest Release:** `v20.5` • **Made by @Dormammuh**
+> **Latest Release:** `v23.1.0` • **Author:** `@Dormammuh`
 
----
+## Key Features
 
-## ✨ Key Features
+- **Maia-Only Neural Engine (`v23.1.0`)**
+  - A single local ONNX engine handles every engine task: candidate policy, Value-head candidate scoring, 2-ply opponent-reply lookahead, evaluation bar/WDL, predicted continuation line, threat fallback and move review evaluations.
+  - No external chess binary, background engine process or cloud evaluation service is bundled or started.
+  - Exact chess rule checks (legal move generation, immediate checkmate and static exchange loss) support the optional Blunder Guard without a second engine.
+- **Human Settings That Apply Immediately**
+  - Human Lookahead ON/OFF, Candidate count (2–5) and Policy Intuition % (55–85%) immediately re-analyze the current position. Policy and Value scores are normalized before blending so the Policy slider has a clear, predictable effect.
+  - Human Lookahead works in normal Bullet time controls and skips only during low-clock scramble (`<20s`); Turbo mode caps lookahead to 3 candidates.
+  - Maia Human Enhance, Blunder Guard, Human Variation, Smart Human Timing, Opening Book and Base Delay changes cancel stale pending bot timers and apply to the current turn.
+  - Smart Human Timing OFF respects the configured Base Delay directly. Human Variation OFF is deterministic; ON samples among top safe Maia candidates.
+  - Bot move selection only picks Maia candidates and never stalls indefinitely when every candidate is flagged.
+- **Three Maia Bot Styles & Four Presets**
+  - Styles: **Maia Balanced**, **Maia Human** and **Maia Value**.
+  - Presets: **Bullet Human**, **Bullet Turbo**, **Blitz Safe** and **Maia Pure** (pure policy, no guard).
+  - Built-in weighted ECO Opening Book for the first 12 plies and custom profile save/apply.
+- **Modernized Mobile UI**
+  - 78% portrait bottom sheet with navigation-bar and keyboard insets, sticky header and tab bar, larger touch targets, visible slider notes, two-line setting titles and clearer contrast.
+  - Clean Maia-only Engine, Bot and Display panels; ELO badge candidate cards show Maia Value evaluation (or policy % when Value scoring is disabled).
+  - Dual-ELO batched ONNX (`[2, 64, C]`), predictive Maia ponder cache, model slot manager and Root Turbo performance toggles.
 
-- **Maia-First Ultra-Fast Pipeline (`v18.3+`)**
-  - **Batched Dual-ELO ONNX (`[2, 64, C]`)**: Evaluates Normal ELO (`#1`) and Higher ELO (`#2`) in a single forward pass.
-  - **Predictive Ponder Cache**: Pre-analyzes top expected opponent replies in RAM while your opponent thinks for ~1–4ms instant arrows.
-  - **100% Offline Bullet Fast-Path**: Skips cloud latency in Bullet mode and streams local Stockfish at your configured depth.
-- **Chess.com-Style Evaluation Bar & Live Board Intelligence (`v20.5`)**
-  - Wide, zero-flicker **Evaluation Bar** with smooth easing, full-fill on forced mate (`♔ Mate N` / `⚠ -Mate N`), and persistent eval hold between moves.
-  - **Live Win / Draw / Loss (WDL %) Bar** (`White % • Draw % • Black %`).
-  - **Live Material & Captured Pieces Counter** with `+N` advantage display.
-  - **King Safety Indicator** (`🟢 Safe` / `🟡 Exposed` / `🔴 Risk`) for both sides.
-  - **Maia vs. Stockfish Split Badge** highlighting positions where human intuition diverges from engine tactics.
-  - **Passed Pawn Highlight** directly on the board.
-  - **Smart Haptic & Micro-Sound Alerts** (toggleable) for opponent blunders, danger pieces, and forced mates.
-- **Tactical & Opening Intelligence**
-  - **Opening Trap Guide** (26 FEN-verified opening traps with attack/defense hints).
-  - **SEE Hanging & Danger Scanner**, dashed crimson **Immediate Threat Arrows** with crosshair, and **Pin Laser Lines**.
-- **Responsive Scrollable Neon Game Review (`v18.2`)**
-  - Independent scrollable glass modal with pinned header/footer, interactive **Eval Graph** (tap/scrub + turning point dot), White vs. Black accuracy rings + Est. Rating, phase breakdown, tap-to-filter Move Quality accordion, and **In-Modal Mini Chessboard Replay**.
-- **Tablet & Phone Ergonomics**
-  - **Tablet Docked Side-Panel Mode** for side-by-side landscape play.
-  - **Pixel-Verified Auto-Orientation** + **1-Tap Floating Dock Flip Lock (`⇅`)**.
-  - **Liquid Glass Neon Themes**, custom arrow color palettes, Zen Mode, Built-in Ad Blocker, and In-App **What's New** Changelog.
-
----
-
-## 🛠️ Tech Stack & Build
+## Tech Stack & Build
 
 - **Language:** Kotlin (JVM 17), Jetpack Compose (Material 3), Custom 2D Android Canvas
-- **AI Engines:** ONNX Runtime Android (Maia-3 `.onnx`) + Bundled Stockfish ARM64 (`libstockfish.so`)
-- **SDK:** `compileSdk = 35`, `minSdk = 26`, `targetSdk = 35`, Gradle 8.9
-- **CI/CD:** Automated unit tests (`gradle testDebugUnitTest`) and direct APK releases via GitHub Actions (`.github/workflows/build-apk.yml`).
+- **AI Runtime:** ONNX Runtime Android (`com.microsoft.onnxruntime:onnxruntime-android:1.20.0`) running Maia-3 `.onnx` models
+- **SDK:** `compileSdk = 35`, `minSdk = 26`, `targetSdk = 35`, Gradle 8.9, `arm64-v8a`
 
 ```bash
 # Run unit tests
-gradle testDebugUnitTest
+./gradlew testDebugUnitTest
 
-# Build debug APK
-gradle assembleDebug
+# Build debug APK (stable bundled debug signing for in-place updates)
+./gradlew assembleDebug
+
+# R8-minimized, resource-shrunk release (unsigned without release credentials)
+./gradlew assembleRelease
 ```
+
+### Release signing
+
+Public `release` builds never use `maia_debug.keystore`. Supply all four values via Gradle properties or environment variables to produce a signed release; otherwise `assembleRelease` outputs an unsigned APK:
+
+- `RELEASE_STORE_FILE`
+- `RELEASE_STORE_PASSWORD`
+- `RELEASE_KEY_ALIAS`
+- `RELEASE_KEY_PASSWORD`
+
+The GitHub Actions `Build & Release APK` workflow runs unit tests, builds the debug APK without downloading native engine binaries, and publishes dynamic `v${versionName}-r<run>` tags/APK filenames from `BuildConfig.VERSION_NAME`.
+
+### Model download integrity
+
+Official `MaiaModelSlot` downloads are pinned to Hugging Face commit `923df9a2e9396b54a09b168bb858ebbd5e5b76bc` with SHA-256 digests. Custom HTTPS URLs via `ModelManager.downloadModelFromUrl(...)` must either be one of those exact official URLs or pass a 64-hex `expectedSha256`. Downloads write to a temporary `.part` file and only replace the active model after byte-count and SHA-256 checks pass.

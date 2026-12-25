@@ -40,7 +40,10 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DragIndicator
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
@@ -56,9 +59,12 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,6 +87,9 @@ import com.maiavision.chess.KingSafetyLevel
 import com.maiavision.chess.WdlProbs
 import com.maiavision.engine.MaiaDiagnosticsSnapshot
 
+// Shared dock card width so BotQuickBar and MaiaCommandPillV2 always align 1:1.
+internal val CommandDockCardWidth = 366.dp
+
 /**
  * Maia Vision v19.0 — Neon Glass Floating Command Bar (Command Pill v2).
  *
@@ -94,7 +103,6 @@ internal fun MaiaCommandPillV2(
     evalScore: String,
     detectedTimeControl: String,
     isPuzzleMode: Boolean,
-    pureStockfishMode: Boolean,
     maiaElo1: Int,
     activeSlot: MaiaModelSlot?,
     maiaDiagnostics: MaiaDiagnosticsSnapshot,
@@ -106,7 +114,7 @@ internal fun MaiaCommandPillV2(
     theme: StudioNeonTheme,
     onWakeDock: () -> Unit,
     onCycleSlot: () -> Unit,
-    onTogglePureStockfish: () -> Unit,
+    onOpenEngineSettings: () -> Unit,
     onToggleArrows: () -> Unit,
     onToggleFlip: () -> Unit,
     onForceSync: () -> Unit,
@@ -127,21 +135,18 @@ internal fun MaiaCommandPillV2(
     val onnxLoaded = maiaDiagnostics.isLoaded
     val liveDotColor = when {
         isSwitchingModel -> Color(0xFFFBBF24)
-        pureStockfishMode -> Color(0xFF38BDF8)
         onnxLoaded -> Color(0xFF10F58A)
         else -> Color(0xFFEF4444)
     }
 
-    val engineTitle = if (pureStockfishMode) "Stockfish" else "Maia $maiaElo1"
+    val engineTitle = "Maia $maiaElo1"
     val engineSub = when {
         isSwitchingModel -> "⚡ Switching..."
-        pureStockfishMode -> "⚡ SF Active"
         onnxLoaded -> "⚡ Engine Active"
         else -> "⚠ No ONNX"
     }
     val engineSubColor = when {
         isSwitchingModel -> Color(0xFFFBBF24)
-        pureStockfishMode -> Color(0xFF38BDF8)
         onnxLoaded -> Color(0xFF10F58A)
         else -> Color(0xFFF87171)
     }
@@ -199,7 +204,7 @@ internal fun MaiaCommandPillV2(
                             .background(liveDotColor)
                     )
                     Text(
-                        text = if (pureStockfishMode) "SF" else (activeSlot?.shortTag ?: "Maia"),
+                        text = activeSlot?.shortTag ?: "Maia",
                         color = Color.White,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.ExtraBold
@@ -231,7 +236,7 @@ internal fun MaiaCommandPillV2(
             ) {
                 Column(
                     modifier = Modifier
-                        .width(366.dp)
+                        .width(CommandDockCardWidth)
                         .background(Color(0xF60B1020))
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(9.dp)
@@ -297,7 +302,7 @@ internal fun MaiaCommandPillV2(
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable {
                                     onWakeDock()
-                                    onTogglePureStockfish()
+                                    onOpenEngineSettings()
                                 }
                                 .padding(vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -320,7 +325,7 @@ internal fun MaiaCommandPillV2(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = if (pureStockfishMode) "Stockfish Engine" else "Primary Engine",
+                                    text = "Maia Neural Engine",
                                     color = Color(0xFF94A3B8),
                                     fontSize = 10.5.sp,
                                     fontWeight = FontWeight.Medium,
@@ -504,6 +509,214 @@ internal fun MaiaCommandPillV2(
     }
 }
 
+
+@Composable
+internal fun BotQuickBar(
+    enabled: Boolean,
+    paused: Boolean,
+    status: String,
+    detail: String,
+    configLabel: String,
+    clockFlow: StateFlow<BotClockUiState>,
+    delayProgressFlow: StateFlow<Float>,
+    uiLanguageBn: Boolean = false,
+    onToggleBot: () -> Unit,
+    onTogglePause: () -> Unit,
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+    lastMoveMs: Long = -1L
+) {
+    // v22.3 Compact collapsible Bot pill: tiny one-row tab by default (like the
+    // adjacent move cards) so ON/OFF is one tap. Tap the chevron to expand details.
+    val clockState by clockFlow.collectAsState()
+    val progress by delayProgressFlow.collectAsState()
+    val clockMs = clockState.ownMs
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val accent = when {
+        !enabled -> Color(0xFF64748B)
+        paused -> Color(0xFFF59E0B)
+        status == "ERROR" -> Color(0xFFEF4444)
+        else -> Color(0xFF10B981)
+    }
+    val shape = if (expanded) RoundedCornerShape(15.dp) else RoundedCornerShape(50)
+    Column(
+        modifier = modifier
+            .width(CommandDockCardWidth)
+            .clip(shape)
+            .background(Color(0xF2141D2E))
+            .border(1.dp, accent.copy(alpha = if (enabled) 0.65f else 0.35f), shape)
+            .padding(horizontal = if (expanded) 10.dp else 8.dp, vertical = if (expanded) 6.dp else 4.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { onToggleBot() }
+                    .padding(vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(9.dp)
+                        .clip(CircleShape)
+                        .background(accent)
+                )
+                Text(
+                    text = when {
+                        !enabled -> if (uiLanguageBn) "বট বন্ধ" else "BOT OFF"
+                        paused -> if (uiLanguageBn) "বট বিরতি" else "BOT PAUSED"
+                        else -> {
+                            val phaseLabel = when (status) {
+                                "ANALYZING" -> if (uiLanguageBn) "বিশ্লেষণ" else "ANALYZING"
+                                "READY" -> if (uiLanguageBn) "প্রস্তুত" else "READY"
+                                "MOVING" -> if (uiLanguageBn) "চাল পাঠাচ্ছে" else "MOVING"
+                                else -> status
+                            }
+                            if (uiLanguageBn) "বট চালু • $phaseLabel" else "BOT ON  \u2022  $phaseLabel"
+                        }
+                    },
+                    color = if (enabled) Color(0xFFF8FAFC) else Color(0xFFCBD5E1),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!expanded && enabled && progress in 0.001f..0.999f) {
+                    LinearProgressIndicator(
+                        progress = { progress.coerceIn(0f, 1f) },
+                        modifier = Modifier.width(28.dp).height(3.dp).clip(RoundedCornerShape(2.dp)),
+                        color = Color(0xFF24C5DE),
+                        trackColor = Color(0xFF1E293B)
+                    )
+                }
+            }
+
+            if (clockMs > 0L) {
+                Text(
+                    text = formatPillClockMs(clockMs),
+                    color = if (clockMs < 15000L) Color(0xFFF87171) else Color(0xFF24C5DE),
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+            }
+
+            Spacer(modifier = Modifier.width(4.dp))
+
+            if (enabled) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(Color(0xFFF59E0B).copy(alpha = 0.14f))
+                        .clickable { onTogglePause() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                        contentDescription = if (paused) "Resume bot" else "Pause bot",
+                        tint = Color(0xFFFBBF24),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(Color(0xFF1A2438))
+                    .clickable { onOpenSettings() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Settings,
+                    contentDescription = "Bot settings",
+                    tint = Color(0xFF24C5DE),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(Color(0xFF1A2438))
+                    .clickable { expanded = !expanded },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = if (expanded) "Collapse bot panel" else "Expand bot panel",
+                    tint = Color(0xFF94A3B8),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+
+        if (expanded) {
+            Text(
+                text = detail,
+                color = Color(0xFF94A3B8),
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (lastMoveMs >= 0L) {
+                Text(
+                    text = "Last response: ${lastMoveMs} ms",
+                    color = Color(0xFF24C5DE),
+                    fontSize = 10.5.sp,
+                    maxLines = 1
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = configLabel,
+                    color = Color(0xFF94A3B8),
+                    fontSize = 10.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = if (uiLanguageBn) { if (enabled) "বন্ধ করতে বট চাপুন" else "চালু করতে বট চাপুন" } else if (enabled) "Tap BOT ON to stop" else "Tap BOT OFF to start",
+                    color = if (enabled) accent else Color(0xFF64748B),
+                    fontSize = 10.5.sp,
+                    maxLines = 1,
+                    modifier = Modifier.padding(start = 8.dp)
+                )
+            }
+            if (enabled && progress in 0.001f..0.999f) {
+                LinearProgressIndicator(
+                    progress = { progress.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
+                    color = Color(0xFF24C5DE),
+                    trackColor = Color(0xFF1E293B)
+                )
+            }
+        }
+    }
+}
+
+private fun formatPillClockMs(ms: Long): String {
+    if (ms <= 0L) return "--"
+    if (ms < 10000L) return String.format(java.util.Locale.US, "%.1f", ms / 1000.0)
+    val totalSec = (ms + 500L) / 1000L
+    return "${totalSec / 60}:${(totalSec % 60).toString().padStart(2, '0')}"
+}
+
 @Composable
 private fun PillVerticalDivider(heightDp: Int) {
     Box(
@@ -538,7 +751,7 @@ private fun CommandActionPill(
                 shape = shape
             )
             .clickable { onClick() }
-            .padding(horizontal = 2.dp, vertical = 6.dp),
+            .padding(horizontal = 1.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
     ) {
@@ -551,7 +764,7 @@ private fun CommandActionPill(
         Text(
             text = label,
             color = if (active) Color(0xFFF8FAFC) else Color(0xFF94A3B8),
-            fontSize = 10.sp,
+            fontSize = if (label.length >= 8) 9.2.sp else 10.sp,
             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
             softWrap = false
@@ -1260,21 +1473,15 @@ internal data class ProMoveRowUi(
     val evalLabel: String,
     val probFraction: Float,
     val accentColor: Color,
-    val isStockfish: Boolean = false,
     val isBlunder: Boolean = false,
     val blunderReason: String? = null,
     val isConsensus: Boolean = false,
-    val matchesSf: Boolean = false,
+    val isTopChoice: Boolean = false,
     val isRecommendedSafe: Boolean = false
 )
 
 /**
- * Maia Vision v20.0 — Compact Vertical Pro Move Card.
- * Replaces the wide cluttered horizontal pill strip with crisp rating-badged rows:
- *   [2300]  Qxf4   ████░░  51% ✓
- *   [2550]  Be6    ███░░░  38%
- *   [Alt]   Qc5    ⛔ Don't Play (-3.2)
- *   [⚡SF]  Qxf4           +0.4
+ * Compact Maia Candidate Card with ELO badge, SAN, Value label and guard status.
  */
 @Composable
 internal fun VerticalProMoveCard(
@@ -1296,7 +1503,7 @@ internal fun VerticalProMoveCard(
             )
         ),
         shadowElevation = 10.dp,
-        modifier = modifier.width(268.dp)
+        modifier = modifier.width(276.dp)
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
@@ -1312,15 +1519,14 @@ internal fun VerticalProMoveCard(
                             when {
                                 row.isBlunder -> Color(0x33EF4444)
                                 row.isRecommendedSafe -> Color(0x2A10B981)
-                                row.isStockfish -> Color(0x2238BDF8)
                                 else -> Color.White.copy(alpha = 0.04f)
                             }
                         )
                         .border(
-                            width = if (row.isRecommendedSafe || row.isStockfish || row.isBlunder) 1.1.dp else 0.5.dp,
+                            width = if (row.isRecommendedSafe || row.isBlunder) 1.1.dp else 0.5.dp,
                             color = when {
                                 row.isRecommendedSafe -> Color(0xFF10B981).copy(alpha = 0.80f)
-                                row.isStockfish || row.isBlunder -> rowAccent.copy(alpha = 0.65f)
+                                row.isBlunder -> rowAccent.copy(alpha = 0.65f)
                                 else -> Color.White.copy(alpha = 0.07f)
                             },
                             shape = RoundedCornerShape(8.dp)
@@ -1329,7 +1535,7 @@ internal fun VerticalProMoveCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
-                    // Clean Rating / Engine Micro-Badge ([2300] / [2550] / [Alt] / [⚡SF])
+                    // Maia ELO micro-badge
                     Box(
                         modifier = Modifier
                             .width(46.dp)
@@ -1363,21 +1569,12 @@ internal fun VerticalProMoveCard(
                         // Unmistakable "Don't Play" red blunder warning
                         Spacer(Modifier.weight(1f))
                         Text(
-                            text = "⛔ Don't Play${if (!row.blunderReason.isNullOrBlank()) " (${row.blunderReason})" else ""}",
+                            text = "⛔ ${row.blunderReason ?: "Avoid"}",
                             color = Color(0xFFF87171),
                             fontSize = 9.5.sp,
                             fontWeight = FontWeight.ExtraBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
-                        )
-                    } else if (row.isStockfish) {
-                        Spacer(Modifier.weight(1f))
-                        Text(
-                            text = row.evalLabel,
-                            color = Color(0xFF7DD3FC),
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            maxLines = 1
                         )
                     } else {
                         // Subtle probability bar + percentage + agreement mark
@@ -1398,7 +1595,7 @@ internal fun VerticalProMoveCard(
                         }
                         val mark = when {
                             row.isRecommendedSafe -> " ✓ Safe"
-                            row.matchesSf -> " ★"
+                            row.isTopChoice -> " ★"
                             row.isConsensus -> " ✓"
                             else -> ""
                         }
@@ -1406,7 +1603,7 @@ internal fun VerticalProMoveCard(
                             text = "${row.evalLabel}$mark",
                             color = when {
                                 row.isRecommendedSafe -> Color(0xFF34D399)
-                                row.matchesSf -> Color(0xFF67E8F9)
+                                row.isTopChoice -> Color(0xFF67E8F9)
                                 else -> Color(0xFFE2E8F0)
                             },
                             fontSize = 10.5.sp,

@@ -11,7 +11,6 @@ import com.maiavision.engine.EngineSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.random.Random
@@ -22,18 +21,15 @@ class SmartBotFeaturesTest {
     )
 
     @Test
-    fun selectorRefusesEmptyEnginePoolAndMaiaPureNeverUsesStockfish() {
+    fun smartTimingOffRespectsExactBaseDelayRegardlessOfClock() {
         val board = ChessBoard.startingPosition()
-        val empty = AnalysisResult(fen = board.toFen())
-        for (style in BotEngineStyle.entries) {
-            assertNull(BotMoveSelector.selectMove(board, empty, style, true, false))
-        }
-        val onlySf = AnalysisResult(
-            fen = board.toFen(),
-            stockfish = rec("d2d4", 0.5f).copy(source = EngineSource.STOCKFISH)
-        )
-        assertNull(BotMoveSelector.selectMove(board, onlySf, BotEngineStyle.MAIA_HUMAN, true, false, humanEnhance = true))
-        assertEquals("d2d4", BotMoveSelector.selectMove(board, onlySf, BotEngineStyle.HYBRID, true, false, humanEnhance = true)?.toUci())
+        val move = Move.fromUci("e2e4")!!
+        val res = AnalysisResult(fen = board.toFen(), maiaTopMoves = listOf(rec("e2e4", 0.7f)))
+        val lowClockFixed = BotHumanTiming.compute(1200, 3000L, false, false, false, board, move, res, 20, null, Random(1))
+        assertEquals(1200L, lowClockFixed.delayMs)
+
+        val variedFixed = BotHumanTiming.compute(1200, 60000L, false, true, false, board, move, res, 20, null, Random(4))
+        assertTrue(variedFixed.delayMs in 1000L..1400L)
     }
 
     @Test
@@ -62,20 +58,56 @@ class SmartBotFeaturesTest {
         assertTrue(MoveGenerator.generateLegalMoves(start).contains(root!!.move))
 
         val afterE4 = start.applyMove(Move.fromUci("e2e4")!!)
-        // Empty history on a non-start board must not pretend it is opening move 1.
-        assertNull(OpeningBook.selectBookMove(emptyList(), afterE4, MoveGenerator.generateLegalMoves(afterE4), false))
+        assertEquals(null, OpeningBook.selectBookMove(emptyList(), afterE4, MoveGenerator.generateLegalMoves(afterE4), false))
         val withHistory = OpeningBook.selectBookMove(listOf("e2e4"), afterE4, MoveGenerator.generateLegalMoves(afterE4), false)
         assertNotNull(withHistory)
         assertTrue(MoveGenerator.generateLegalMoves(afterE4).contains(withHistory!!.move))
     }
 
     @Test
-    fun builtInProfilesContainRequiredFourPresets() {
+    fun builtInProfilesAreFourMaiaPresets() {
         assertEquals(4, BotProfiles.builtIns.size)
         val titles = BotProfiles.builtIns.map { it.title }.toSet()
-        assertTrue(titles.containsAll(setOf("Bullet Human", "Bullet Turbo", "Blitz Safe", "Maia Pure (No Stockfish)")))
+        assertTrue(titles.containsAll(setOf("Bullet Human", "Bullet Turbo", "Blitz Safe", "Maia Pure")))
         val pure = BotProfiles.builtIns.first { it.id == "maia_pure" }
         assertEquals(BotEngineStyle.MAIA_HUMAN, pure.engineStyle)
-        assertFalse(pure.useStockfish)
+        assertFalse(pure.humanEnhance)
+        assertFalse(pure.blunderGuard)
+        assertTrue(BotProfiles.builtIns.all { it.engineStyle in BotEngineStyle.entries })
+    }
+
+    @Test
+    fun customProfilesRoundTripAllHumanFlagsAndMigrateLegacyStyle() {
+        val custom = BotProfileSpec(
+            id = "custom_1",
+            title = "My Human",
+            engineStyle = BotEngineStyle.MAIA_VALUE,
+            moveDelayMs = 850,
+            blunderGuard = false,
+            humanVariation = true,
+            bulletTurbo = false,
+            humanEnhance = true,
+            instantAnim = true,
+            openingBook = false,
+            humanTimeManagement = false,
+            isCustom = true
+        )
+        val decoded = BotProfiles.decode(BotProfiles.encode(listOf(custom))).single()
+        assertEquals(custom, decoded)
+
+        val legacy = """[{"title":"Old","engineStyle":"HYBRID","moveDelayMs":400}]"""
+        assertEquals(BotEngineStyle.MAIA_BALANCED, BotProfiles.decode(legacy).single().engineStyle)
+        assertEquals(BotEngineStyle.MAIA_BALANCED, BotEngineStyle.fromString("LEGACY_UNKNOWN"))
+    }
+
+    @Test
+    fun policyIntuitionSliderChangesLookaheadTradeoffMonotonically() {
+        // A is the natural policy favorite; B is the safer Maia Value choice.
+        val policyHeavyA = com.maiavision.engine.MaiaScoringPolicy.blendCandidate(0.42f, 0.42f, 0.42f, 0.42f, 0.62f, 85)
+        val policyHeavyB = com.maiavision.engine.MaiaScoringPolicy.blendCandidate(0.24f, 0.62f, 0.42f, 0.42f, 0.62f, 85)
+        val valueOpenA = com.maiavision.engine.MaiaScoringPolicy.blendCandidate(0.42f, 0.42f, 0.42f, 0.42f, 0.62f, 55)
+        val valueOpenB = com.maiavision.engine.MaiaScoringPolicy.blendCandidate(0.24f, 0.62f, 0.42f, 0.42f, 0.62f, 55)
+        assertTrue(policyHeavyA > policyHeavyB)
+        assertTrue(valueOpenB > valueOpenA)
     }
 }

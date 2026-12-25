@@ -10,7 +10,7 @@ internal data class BotProfileSpec(
     val id: String,
     val title: String,
     val playMode: BotPlayMode = BotPlayMode.MY_SIDE,
-    val engineStyle: BotEngineStyle = BotEngineStyle.HYBRID,
+    val engineStyle: BotEngineStyle = BotEngineStyle.MAIA_BALANCED,
     val moveDelayMs: Int = 300,
     val blunderGuard: Boolean = true,
     val humanVariation: Boolean = true,
@@ -19,7 +19,6 @@ internal data class BotProfileSpec(
     val instantAnim: Boolean = false,
     val openingBook: Boolean = true,
     val humanTimeManagement: Boolean = true,
-    val useStockfish: Boolean = true,
     val isCustom: Boolean = false
 )
 
@@ -28,7 +27,7 @@ internal object BotProfiles {
         BotProfileSpec(
             id = "bullet_human",
             title = "Bullet Human",
-            engineStyle = BotEngineStyle.HYBRID,
+            engineStyle = BotEngineStyle.MAIA_HUMAN,
             moveDelayMs = 160,
             blunderGuard = true,
             humanVariation = true,
@@ -41,7 +40,7 @@ internal object BotProfiles {
         BotProfileSpec(
             id = "bullet_turbo",
             title = "Bullet Turbo",
-            engineStyle = BotEngineStyle.HYBRID,
+            engineStyle = BotEngineStyle.MAIA_BALANCED,
             moveDelayMs = 75,
             blunderGuard = true,
             humanVariation = false,
@@ -54,7 +53,7 @@ internal object BotProfiles {
         BotProfileSpec(
             id = "blitz_safe",
             title = "Blitz Safe",
-            engineStyle = BotEngineStyle.HYBRID,
+            engineStyle = BotEngineStyle.MAIA_BALANCED,
             moveDelayMs = 700,
             blunderGuard = true,
             humanVariation = false,
@@ -66,17 +65,16 @@ internal object BotProfiles {
         ),
         BotProfileSpec(
             id = "maia_pure",
-            title = "Maia Pure (No Stockfish)",
+            title = "Maia Pure",
             engineStyle = BotEngineStyle.MAIA_HUMAN,
             moveDelayMs = 320,
-            blunderGuard = true,
+            blunderGuard = false,
             humanVariation = true,
             bulletTurbo = false,
-            humanEnhance = true,
+            humanEnhance = false,
             instantAnim = true,
             openingBook = true,
-            humanTimeManagement = true,
-            useStockfish = false
+            humanTimeManagement = true
         )
     )
 
@@ -108,7 +106,6 @@ internal object BotProfiles {
                     .put("instantAnim", p.instantAnim)
                     .put("openingBook", p.openingBook)
                     .put("humanTimeManagement", p.humanTimeManagement)
-                    .put("useStockfish", p.useStockfish)
             )
         }
         return arr.toString()
@@ -125,8 +122,8 @@ internal object BotProfiles {
                     BotProfileSpec(
                         id = o.optString("id", "custom_$i").take(48),
                         title = title,
-                        playMode = runCatching { BotPlayMode.valueOf(o.optString("playMode")) }.getOrDefault(BotPlayMode.MY_SIDE),
-                        engineStyle = runCatching { BotEngineStyle.valueOf(o.optString("engineStyle")) }.getOrDefault(BotEngineStyle.HYBRID),
+                        playMode = BotPlayMode.fromString(o.optString("playMode")),
+                        engineStyle = BotEngineStyle.fromString(o.optString("engineStyle")),
                         moveDelayMs = o.optInt("moveDelayMs", 300).coerceIn(50, 5000),
                         blunderGuard = o.optBoolean("blunderGuard", true),
                         humanVariation = o.optBoolean("humanVariation", true),
@@ -135,7 +132,6 @@ internal object BotProfiles {
                         instantAnim = o.optBoolean("instantAnim", false),
                         openingBook = o.optBoolean("openingBook", true),
                         humanTimeManagement = o.optBoolean("humanTimeManagement", true),
-                        useStockfish = o.optBoolean("useStockfish", true),
                         isCustom = true
                     )
                 )

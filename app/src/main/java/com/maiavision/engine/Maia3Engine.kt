@@ -79,6 +79,38 @@ data class MaiaDualResult(
     val maiaEvalWhiteCp: Int? = null
 )
 
+/** Maia Value-head expected score (including half draw credit) and predicted opponent reply. */
+data class MaiaCandidateEvaluation(
+    val move: Move,
+    val expectedScore: Float,
+    val opponentReply: Move?
+)
+
+/** Pure policy/value blend used by Human Lookahead; kept separate for direct unit testing. */
+internal object MaiaScoringPolicy {
+    fun blendCandidate(
+        policyProbability: Float,
+        valueScore: Float,
+        maxPolicy: Float,
+        minValue: Float,
+        maxValue: Float,
+        policyWeightPct: Int,
+        isEndgame: Boolean = false
+    ): Float {
+        val userPolicy = policyWeightPct.coerceIn(55, 85) / 100f
+        val policyWeight = if (isEndgame) minOf(userPolicy, 0.60f) else userPolicy
+        val valueWeight = 1f - policyWeight
+        val polNorm = (policyProbability.coerceAtLeast(0.01f) / maxPolicy.coerceAtLeast(0.01f)).coerceIn(0f, 1f)
+        val spread = maxValue - minValue
+        val valNorm = if (spread >= 0.03f) {
+            ((valueScore - minValue) / spread).coerceIn(0f, 1f)
+        } else {
+            (valueScore / maxValue.coerceAtLeast(0.01f)).coerceIn(0f, 1f)
+        }
+        return policyWeight * polNorm + valueWeight * valNorm
+    }
+}
+
 class Maia3Engine : AutoCloseable {
 
     private val mutex = Mutex()
@@ -855,19 +887,25 @@ class Maia3Engine : AutoCloseable {
             }
         }
 
-        // v21.0 Relative Value-Drop Penalty: keeps Maia Policy intuition as the anchor so noisy 0-search
-        // win% cannot promote weird low-policy moves, while penalizing candidates that drop sharply in 1-2 plies.
-        val userPolicy = (policyWeightPct.coerceIn(55, 85) / 100f)
-        val policyWeight = if (isEndgame) minOf(userPolicy, 0.60f) else userPolicy
-        val valueWeight = 1.0f - policyWeight
-        val bestValue = ourFinalValue.maxOrNull() ?: 0.5f
+        // Normalize both signals relative to the best candidate so Policy Intuition % has a
+        // predictable, monotonic effect across positions (raw policy probabilities are often <0.25).
+        val maxPolicy = toEval.maxOf { (it.probability ?: 0.01f).coerceAtLeast(0.01f) }.coerceAtLeast(0.01f)
+        val maxValue = ourFinalValue.maxOrNull() ?: 0.5f
+        val minValue = ourFinalValue.minOrNull() ?: 0.5f
 
         val scored = toEval.mapIndexed { idx, rec ->
-            val policyP = (rec.probability ?: 0.1f).coerceIn(0.01f, 0.99f)
-            val valueDrop = (bestValue - ourFinalValue[idx]).coerceAtLeast(0f)
-            val combined = (policyWeight * policyP) - (valueWeight * valueDrop * 1.15f)
-            rec to combined
-        }.sortedByDescending { it.second }
+            val combined = MaiaScoringPolicy.blendCandidate(
+                policyProbability = rec.probability ?: 0.01f,
+                valueScore = ourFinalValue[idx],
+                maxPolicy = maxPolicy,
+                minValue = minValue,
+                maxValue = maxValue,
+                policyWeightPct = policyWeightPct,
+                isEndgame = isEndgame
+            )
+            Triple(rec, combined, ourFinalValue[idx])
+        }.sortedWith(compareByDescending<Triple<EngineMoveRecommendation, Float, Float>> { it.second }
+            .thenByDescending { it.third })
 
         scored.map { it.first }
     }
@@ -936,8 +974,23 @@ class Maia3Engine : AutoCloseable {
             }
         }
         // Fallback for batch=1 models
-        val singleVals = runBatchWinProbs(env, session, tokenList, selfElo, oppoElo) ?: return null
-        return List(batch) { i -> singleVals[i] to null }
+        val singleVals = runBatchWinProbs(env, session, tokenList, selfElo, opponentElo = oppoElo) ?: return null
+        return List(batch) { i ->
+            val b = boards[i]
+            val legal = MoveGenerator.generateLegalMoves(b)
+            val reply = OnnxTensor.createTensor(
+                env,
+                FloatBuffer.wrap(tokenList[i]),
+                longArrayOf(1L, 64L, tokenChannels.toLong())
+            ).use { tensor ->
+                runSingleEloTopK(
+                    env, session, tensor, legal, b.sideToMove == Color.BLACK,
+                    elo = selfElo, oppoElo = oppoElo,
+                    source = EngineSource.MAIA_ELO_1, k = 1
+                ).firstOrNull()?.move
+            }
+            singleVals[i] to reply
+        }
     }
 
     private fun valueLogitsToWinProb(v: FloatArray): Float {
@@ -1063,9 +1116,63 @@ class Maia3Engine : AutoCloseable {
     }
 
     /**
+     * Evaluates candidate moves with Maia's Value head and predicts the opponent's most likely reply
+     * in one batched pass. Runs entirely on Maia's neural network.
+     */
+    suspend fun evaluateMaiaCandidates(
+        board: ChessBoard,
+        history: List<ChessBoard>,
+        candidates: List<EngineMoveRecommendation>,
+        selfElo: Int,
+        oppoElo: Int? = null,
+        maxCandidates: Int = 5
+    ): List<MaiaCandidateEvaluation> = mutex.withLock {
+        val activeSession = session ?: return@withLock emptyList()
+        val env = ortEnv ?: return@withLock emptyList()
+        if (valueOutputName == null || candidates.isEmpty()) return@withLock emptyList()
+
+        val toEval = candidates.take(maxCandidates.coerceIn(1, 8))
+        val cSelf = selfElo.coerceIn(600, 2600)
+        val cOpp = (oppoElo ?: cSelf).coerceIn(600, 2600)
+        val tokens = ArrayList<FloatArray>(toEval.size)
+        val validMoves = ArrayList<Move>(toEval.size)
+        val childBoards = ArrayList<ChessBoard>(toEval.size)
+
+        for (cand in toEval) {
+            val nextBoard = try {
+                board.applyMove(cand.move)
+            } catch (_: Exception) {
+                continue
+            }
+            val nextHist = ArrayList<ChessBoard>(history.size + 1).apply {
+                addAll(history)
+                add(nextBoard)
+            }
+            val mirrorForOpp = nextBoard.sideToMove == Color.BLACK
+            tokens.add(encodeTokens(nextBoard, nextHist, tokenChannels, mirrorForOpp))
+            validMoves.add(cand.move)
+            childBoards.add(nextBoard)
+        }
+        if (tokens.isEmpty()) return@withLock emptyList()
+
+        // On child boards it is the opponent's turn; 1 - opponentExpectedScore is our expected score.
+        val pass = runBatchPolicyAndValue(env, activeSession, tokens, childBoards, cOpp, cSelf)
+            ?: return@withLock emptyList()
+        validMoves.indices.mapNotNull { i ->
+            pass.getOrNull(i)?.let { item ->
+                MaiaCandidateEvaluation(
+                    move = validMoves[i],
+                    expectedScore = (1.0f - item.first).coerceIn(0f, 1f),
+                    opponentReply = item.second
+                )
+            }
+        }
+    }
+
+    /**
      * Maia Vision v20.2 — Maia-Only Human 3-Ply Continuation Line:
      * Predicts Opponent's most likely human reply (at opponent's ELO) + our natural human follow-up,
-     * formatted in clean SAN (e.g. "e4 → c5 (48%) → Nf3") with zero Stockfish dependency.
+     * formatted in clean SAN (e.g. "e4 → c5 (48%) → Nf3") using Maia Policy and Value only.
      */
     suspend fun predictMaiaContinuationLine(
         board: ChessBoard,

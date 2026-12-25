@@ -209,10 +209,10 @@ private fun KingSafetyPill(level: KingSafetyLevel) {
 }
 
 /**
- * Highlights when Maia-3 (Human intuition) and Stockfish (Engine tactics) disagree on the best move.
+ * Displays a Maia Guard or Dual-ELO insight note.
  */
 @Composable
-internal fun HumanEngineSplitBanner(
+internal fun MaiaInsightBanner(
     splitNote: String,
     theme: StudioNeonTheme
 ) {
@@ -295,11 +295,11 @@ internal fun ChangelogModal(
                     ) {
                         Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = theme.primary, modifier = Modifier.size(20.dp))
                         Column {
-                            Text("What's New in v20.5", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+                            Text("What's New in v${BuildConfig.VERSION_NAME}", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
                             Text("Maia Vision • Made by @Dormammuh", color = Color(0xFF94A3B8), fontSize = 10.5.sp)
                         }
                     }
-                    IconButton(onClick = onClose, modifier = Modifier.size(30.dp)) {
+                    IconButton(onClick = onClose, modifier = Modifier.size(40.dp)) {
                         Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color(0xFFCBD5E1), modifier = Modifier.size(18.dp))
                     }
                 }
@@ -310,13 +310,15 @@ internal fun ChangelogModal(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
-                    ChangelogEntry("v20.5", "Overlap-Free Badges, Instant Blunder Shield & Expandable Guides: Larger tablet-scaled King Safety & Arrow pills that automatically dodge move badges (zero overlap); fixed Blunder Shield so 0ms hanging-piece & Mate-in-1 Don't Play alerts fire IMMEDIATELY even without Stockfish + sharper -1.75cp threshold; removed truncated subtitles and added tap-to-expand (i) guide cards with Best/Avoid tips & red warning notes.")
-                    ChangelogEntry("v20.4", "Maia-First Full Potential & Custom Controls: Added Maia Pro Opponent Lock (always feeds self=oppo so Maia never plays sloppy vs lower-rated foes); full manual controls for Maia-3 Human Lookahead (ON/OFF, 2–5 Candidates slider, Policy vs Value % balance slider); background MultiPV=2 blunder check keeps Maia #1 while catching subtle tactical mistakes; Custom Stockfish Full Strength (~3650+) toggle, UCI_Elo slider (1320–3190), Depth slider (6–24), and clear one-line explanations under every control.")
+                    ChangelogEntry("v23.1", "Maia-Only Engine & Human Settings Fix: All engine roles now run on Maia Policy + Value — analysis, candidate evaluation, lookahead, threat/continuation line, eval bar and game review. Fixed Human Lookahead live refresh, Policy % balance, Human Enhance cache invalidation, live timer restart on Variation/Timing/Delay changes, fixed Base Delay when Smart Timing is OFF and non-stalling guard fallback. Cleaner Maia-only panels, larger touch targets, always-visible slider notes and taller safe-area bottom sheet.")
+                    ChangelogEntry("v23.0", "Stability, Security & Human Bot: Best Move Now waits for complete matching-FEN analysis; exact en-passant/castling FEN reconciliation and main-thread bridge state; BotGameSession state machine; weighted ECO Opening Book fast-path and position-aware human timing; HTTPS-only + SHA-256 model downloads, domain-whitelisted bridge, backup disabled and R8 release builds; compact phone bottom sheet, collapsible groups, Bangla/English toggle and bot-move ring highlight.")
+                    ChangelogEntry("v20.5", "Overlap-Free Badges, Instant Blunder Shield & Expandable Guides: Larger tablet-scaled King Safety & Arrow pills that avoid move badges; Mate-in-1 and hanging-piece Don't Play alerts; tap-to-expand guide cards with Best/Avoid tips.")
+                    ChangelogEntry("v20.4", "Maia Human Controls & Pro Opponent Lock: Added Maia Pro Opponent Lock, full manual Maia-3 Human Lookahead controls (ON/OFF, 2–5 Candidates, Policy vs Value balance) and clear explanations under every control.")
                     ChangelogEntry("v20.3", "Clean Board UX & Safe Human Promotion: Auto-promotes the #1 Safe Human move above blunders with bright emerald ✓ Safe badges & blunder-free 3-ply Maia Continuation Line; dashed red ⛔ Don't Play blunder arrows; Double-Width Jetpack Compose Glass Eval Bar (34dp) with larger bold score & Win%; removed cluttered bottom telemetry bar and moved Smart King Safety badges (✓ / ⚠ Open / 🔥 Risk) directly onto the King squares.")
-                    ChangelogEntry("v20.2", "Maia-First Turbo & Root Su Engine: ONNX XNNPACK ARM64 acceleration + silent model pre-warmup (zero move-1 cold lag); Maia-First CPU priority with Stockfish MultiPV=1 in Maia mode (-65% SF CPU); instant 0ms Maia-3 Value Head WDL & Eval Bar updates; Maia-only 3-ply Human Continuation Line (Maia: e4 → c5 (48%) → Nf3); fixed Maia-only Dual-ELO Ponder Cache; Mid-Drag phantom FEN flicker filter; optional Root Turbo (Su) toggles for Anti-Kill RAM Lock, Prime-Core CPU Boost & auto-restoring 144Hz Refresh Lock.")
+                    ChangelogEntry("v20.2", "Maia Turbo & Root Performance: ONNX XNNPACK ARM64 acceleration, silent model pre-warmup, instant Maia Value-head WDL & Eval Bar updates, Maia 3-ply continuation line, Dual-ELO ponder cache and optional Root Turbo controls.")
                     ChangelogEntry("v20.1", "UI & Arrow Restoration Polish: Pixel-faithful Maia-3 Model Manager redesign (glowing icon tiles, active left cyan-emerald bar, dedicated size pill row with zero text squeezing, sleek neon glass Self-Test button); restored Full Board Arrows & Top-3 Candidate toggles in Display tab; fixed Command Pill Eval (+0.2) clipping; auto-hide Move Card when Side Panel is open for zero overlap.")
                     ChangelogEntry("v20.0", "2-Ply Maia-3 Human Lookahead + Endgame Precision; Rating-Separated Vertical Pro Move Card with SAN notation & red strikethrough Don't Play blunder alerts; FP16 23M & 8-Move History 79M model support; decluttered Display Tab with 1-Tap Presets.")
-                    ChangelogEntry("v19.2", "Pro Engine Overhaul for Bullet, Blitz & Rapid: Smart Hybrid Blunder-Shield auto-guards Maia-3 against forced mates, hanging pieces & sharp tactics; thread-safe Stockfish UCI with mandatory isready/readyok barrier & 64MB Hash; exact Maia-3 4352-class promotion index & 8-history ordering fix; Local-First MultiPV-3 with non-blocking 500ms Lichess Cloud race (zero 3-5s stalls); safe ponderCache; latched Auto Time-Control + <30s Low-Time Scramble mode.")
+                    ChangelogEntry("v19.2", "Maia Pipeline Overhaul for Bullet, Blitz & Rapid: Blunder Shield guards Maia-3 against tactical drops; exact Maia-3 4352-class promotion index & 8-history ordering fix; predictive ponder cache and Auto Time-Control detection.")
                     ChangelogEntry("v19.1", "Unified Large Bottom Telemetry Bar (density-scaled for high-PPI tablets/phones) combining Live WDL %, White & Black Material + King Safety right below the board; Pro Neon Cyan-to-Purple Side Panel polish with compact sliders, zero duplicate cards/buttons, higher Floating Pill readability (86% dim alpha), and instant startup ONNX auto-activation.")
                     ChangelogEntry("v19.0", "3-Slot Multi-Model Engine (5M Bullet / 23M Blitz / 79M Rapid) with 1-Tap HuggingFace downloads, Mutex single-session swap & Auto-Switch by Time Control; Redesigned 2-Row Floating Command Pill v2 showing live Game Mode, Engine Mode & active ONNX filename without opening Settings; On-Board touch-through Live WDL % Bar + King Safety & Material HUD anchored around the chessboard.")
                     ChangelogEntry("v18.5", "Wider Chess.com-style Eval Bar (zero 50/50 flicker), Live WDL % bar, Material & Captured Pieces counter, King Safety badges, Human vs Engine Split banner, Passed Pawn glow, Micro-Sound + Haptic alerts, Tablet Docked Side-Panel & refreshed README.")

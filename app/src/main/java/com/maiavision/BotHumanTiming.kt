@@ -25,6 +25,16 @@ internal object BotHumanTiming {
         random: Random = Random.Default
     ): Decision {
         val base = baseDelayMs.coerceIn(50, 5000).toDouble()
+
+        // OFF means the configured Base Delay is respected directly; Smart Timing must not still scale it.
+        if (!smartTiming) {
+            val minJ = if (fastBullet) 0.92 else 0.85
+            val maxJ = if (fastBullet) 1.08 else 1.15
+            val jitter = if (humanVariation) minJ + random.nextDouble() * (maxJ - minJ) else 1.0
+            val floor = if (clockMs in 1 until 3000L) 10L else 20L
+            return Decision((base * jitter).toLong().coerceIn(floor, 5000L), "fixed-delay")
+        }
+
         val clockFactor = when {
             clockMs <= 0L -> 1.0
             clockMs < 4000L -> 0.08
@@ -34,13 +44,6 @@ internal object BotHumanTiming {
             else -> 1.0
         }
         val scaled = base * clockFactor
-        if (!smartTiming) {
-            val minJ = if (fastBullet) 0.85 else 0.78
-            val maxJ = if (fastBullet) 1.15 else 1.28
-            val jitter = if (humanVariation) minJ + random.nextDouble() * (maxJ - minJ) else 1.0
-            val minFloor = if (clockMs in 1 until 5000L) 10L else 25L
-            return Decision((scaled * jitter).toLong().coerceAtLeast(minFloor), "standard")
-        }
 
         val top = analysis.maiaTopMoves.firstOrNull()
         val second = analysis.maiaTopMoves.getOrNull(1)
