@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Icon
@@ -198,17 +199,20 @@ internal fun MaterialAndKingSafetyCard(
 @Composable
 private fun KingSafetyPill(level: KingSafetyLevel) {
     val col = Color(AndroidColor.parseColor(level.colorHex))
-    Box(
+    Row(
         modifier = Modifier
             .width(84.dp)
-            .height(22.dp)
-            .clip(RoundedCornerShape(MvDimens.ChipRadius))
-            .background(col.copy(alpha = 0.16f)),
-        contentAlignment = Alignment.Center
+            .height(24.dp)
+            .clip(RoundedCornerShape(50))
+            .background(col.copy(alpha = 0.13f))
+            .border(1.dp, col.copy(alpha = 0.26f), RoundedCornerShape(50)),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)
     ) {
+        Box(Modifier.size(6.dp).clip(CircleShape).background(col))
         Text(
-            text = "${level.emoji} ${level.label}",
-            color = Color.White,
+            text = level.label,
+            color = Color(0xFFF8FAFC),
             fontSize = 10.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
@@ -310,7 +314,7 @@ internal fun ChangelogModal(
                             Text("Maia Vision • Made by @Dormammuh", color = Color(0xFF94A3B8), fontSize = 10.5.sp)
                         }
                     }
-                    IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
+                    IconButton(onClick = onClose, modifier = Modifier.size(40.dp)) {
                         Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color(0xFFCBD5E1), modifier = Modifier.size(18.dp))
                     }
                 }
@@ -341,14 +345,17 @@ internal fun ChangelogModal(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(MvDimens.ControlHeight)
+                        .height(44.dp)
                         .clip(RoundedCornerShape(MvDimens.ControlRadius))
                         .background(theme.primary.copy(alpha = 0.24f))
                         .border(1.dp, theme.primary.copy(alpha = 0.65f), RoundedCornerShape(MvDimens.ControlRadius))
                         .clickable { onClose() },
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("Got it", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        Text("Got it", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }

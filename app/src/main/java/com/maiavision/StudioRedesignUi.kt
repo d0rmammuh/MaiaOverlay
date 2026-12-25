@@ -2083,10 +2083,10 @@ private fun ProTabBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(MvDimens.ControlHeight)
-            .clip(RoundedCornerShape(12.dp))
+            .height(44.dp)
+            .clip(RoundedCornerShape(14.dp))
             .background(MvColors.CardSurface)
-            .border(1.dp, MvColors.SubtleBorder, RoundedCornerShape(12.dp))
+            .border(1.dp, MvColors.SubtleBorder, RoundedCornerShape(14.dp))
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
@@ -2118,7 +2118,7 @@ private fun ProTabBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center
             ) {
-                Icon(icon, contentDescription = null, tint = contentCol, modifier = Modifier.size(14.dp))
+                Icon(icon, contentDescription = null, tint = contentCol, modifier = Modifier.size(15.dp))
                 Spacer(Modifier.width(4.dp))
                 Text(
                     text = label,
@@ -2213,12 +2213,14 @@ private fun ProIconAction(
 ) {
     Box(
         modifier = Modifier
-            .size(32.dp)
-            .clip(RoundedCornerShape(MvDimens.ControlRadius))
+            .size(38.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .background(MvColors.CardSurface)
+            .border(1.dp, MvColors.SubtleBorder.copy(alpha = 0.75f), RoundedCornerShape(11.dp))
             .clickable { onClick() },
         contentAlignment = Alignment.Center
     ) {
-        Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(18.dp))
+        Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(17.dp))
     }
 }
 
@@ -2233,22 +2235,22 @@ private fun ProButton(
     height: Dp = MvDimens.ControlHeight,
     onClick: () -> Unit
 ) {
-    val shape = RoundedCornerShape(MvDimens.ControlRadius)
+    val shape = RoundedCornerShape(12.dp)
     val fg = if (solid) ComposeColor.White else accent
     Row(
         modifier = modifier
             .height(height)
             .alpha(if (enabled) 1f else 0.45f)
             .clip(shape)
-            .background(if (solid) accent else accent.copy(alpha = 0.10f))
-            .border(1.dp, accent.copy(alpha = if (solid) 1f else 0.30f), shape)
+            .background(if (solid) accent else accent.copy(alpha = 0.12f))
+            .border(1.dp, accent.copy(alpha = if (solid) 0.9f else 0.34f), shape)
             .clickable(enabled = enabled) { onClick() }
-            .padding(horizontal = 8.dp),
+            .padding(horizontal = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
     ) {
-        if (icon != null) Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
-        Text(label, color = fg, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (icon != null) Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(15.dp))
+        Text(label, color = fg, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -2605,13 +2607,13 @@ private fun ProTogglePill(
     icon: ImageVector? = null,
     onClick: () -> Unit
 ) {
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(12.dp)
     val tint = if (active) MvColors.PrimaryCyan else MvColors.TextSecondary
     Box(
         modifier = modifier
-            .height(MvDimens.ControlHeight)
+            .height(42.dp)
             .clip(shape)
-            .background(if (active) MvColors.PrimaryCyan.copy(alpha = 0.18f) else MvColors.Background)
+            .background(if (active) MvColors.PrimaryCyan.copy(alpha = 0.16f) else MvColors.Background)
             .border(
                 1.dp,
                 if (active) MvColors.PrimaryCyan.copy(alpha = 0.7f) else MvColors.SubtleBorder,
