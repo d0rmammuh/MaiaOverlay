@@ -33,6 +33,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,7 +61,7 @@ internal fun LiveWdlBarCard(
     wdl: WdlProbs,
     theme: StudioNeonTheme
 ) {
-    NeonGlassCard(theme = theme) {
+    MvCard {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -65,19 +70,19 @@ internal fun LiveWdlBarCard(
             Text(
                 text = "W ${wdl.whitePct}%",
                 color = Color(0xFFF8FAFC),
-                fontSize = 10.5.sp,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.Bold
             )
             Text(
                 text = "Draw ${wdl.drawPct}%",
                 color = Color(0xFF94A3B8),
-                fontSize = 10.sp,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold
             )
             Text(
                 text = "B ${wdl.blackPct}%",
                 color = Color(0xFF7DD3FC),
-                fontSize = 10.5.sp,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.Bold
             )
         }
@@ -87,7 +92,7 @@ internal fun LiveWdlBarCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(8.dp)
+                .height(6.dp)
                 .clip(RoundedCornerShape(99.dp))
                 .border(0.8.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(99.dp))
         ) {
@@ -125,19 +130,19 @@ internal fun MaterialAndKingSafetyCard(
     val wCapStr = mat.whiteCaptured.take(10).joinToString("") { BoardInsightsAnalyzer.pieceGlyph(it, isWhite = false) }
     val bCapStr = mat.blackCaptured.take(10).joinToString("") { BoardInsightsAnalyzer.pieceGlyph(it, isWhite = true) }
 
-    NeonGlassCard(theme = theme) {
+    MvCard {
         // White Row
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().height(24.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                Text("♔", color = Color.White, fontSize = 13.sp)
+                Text("♔", color = Color.White, fontSize = 13.sp, textAlign = TextAlign.Center, modifier = Modifier.width(16.dp))
                 Text(
                     text = if (wCapStr.isNotEmpty()) wCapStr else "—",
                     color = Color(0xFFCBD5E1),
@@ -159,16 +164,16 @@ internal fun MaterialAndKingSafetyCard(
 
         // Black Row
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().height(24.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                Text("♚", color = Color(0xFF94A3B8), fontSize = 13.sp)
+                Text("♚", color = Color(0xFF94A3B8), fontSize = 13.sp, textAlign = TextAlign.Center, modifier = Modifier.width(16.dp))
                 Text(
                     text = if (bCapStr.isNotEmpty()) bCapStr else "—",
                     color = Color(0xFF94A3B8),
@@ -193,17 +198,21 @@ internal fun MaterialAndKingSafetyCard(
 @Composable
 private fun KingSafetyPill(level: KingSafetyLevel) {
     val col = Color(AndroidColor.parseColor(level.colorHex))
-    Surface(
-        shape = RoundedCornerShape(99.dp),
-        color = col.copy(alpha = 0.14f),
-        border = BorderStroke(0.8.dp, col.copy(alpha = 0.48f))
+    Box(
+        modifier = Modifier
+            .width(84.dp)
+            .height(22.dp)
+            .clip(RoundedCornerShape(MvDimens.ChipRadius))
+            .background(col.copy(alpha = 0.16f)),
+        contentAlignment = Alignment.Center
     ) {
         Text(
             text = "${level.emoji} ${level.label}",
             color = Color.White,
-            fontSize = 9.5.sp,
+            fontSize = 10.sp,
             fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -217,13 +226,13 @@ internal fun MaiaInsightBanner(
     theme: StudioNeonTheme
 ) {
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(MvDimens.ControlRadius),
         color = Color(0x22F59E0B),
         border = BorderStroke(1.dp, Color(0x88F59E0B)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
@@ -236,9 +245,10 @@ internal fun MaiaInsightBanner(
             Text(
                 text = splitNote,
                 color = Color(0xFFFEF3C7),
-                fontSize = 10.5.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
+                fontSize = 11.sp,
+                lineHeight = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -253,7 +263,7 @@ internal fun ChangelogModal(
     theme: StudioNeonTheme,
     onClose: () -> Unit
 ) {
-    val shape = RoundedCornerShape(24.dp)
+    val shape = RoundedCornerShape(16.dp)
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -265,13 +275,14 @@ internal fun ChangelogModal(
             shape = shape,
             color = Color.Transparent,
             border = BorderStroke(
-                1.4.dp,
+                1.dp,
                 Brush.linearGradient(listOf(theme.primary.copy(alpha = 0.85f), theme.secondary.copy(alpha = 0.85f)))
             ),
             shadowElevation = 24.dp,
             modifier = Modifier
-                .widthIn(min = 310.dp, max = 440.dp)
-                .padding(horizontal = 16.dp, vertical = 20.dp)
+                .padding(horizontal = 16.dp, vertical = 24.dp)
+                .widthIn(max = 420.dp)
+                .fillMaxWidth()
                 .pointerInput(Unit) { detectTapGestures { } }
         ) {
             Column(
@@ -295,11 +306,11 @@ internal fun ChangelogModal(
                     ) {
                         Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = theme.primary, modifier = Modifier.size(20.dp))
                         Column {
-                            Text("What's New in v${BuildConfig.VERSION_NAME}", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+                            Text("What's New in v${BuildConfig.VERSION_NAME}", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                             Text("Maia Vision • Made by @Dormammuh", color = Color(0xFF94A3B8), fontSize = 10.5.sp)
                         }
                     }
-                    IconButton(onClick = onClose, modifier = Modifier.size(40.dp)) {
+                    IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
                         Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color(0xFFCBD5E1), modifier = Modifier.size(18.dp))
                     }
                 }
@@ -308,9 +319,9 @@ internal fun ChangelogModal(
                     modifier = Modifier
                         .weight(1f, fill = false)
                         .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    ChangelogEntry("v23.1", "Maia-Only Engine & Human Settings Fix: All engine roles now run on Maia Policy + Value — analysis, candidate evaluation, lookahead, threat/continuation line, eval bar and game review. Fixed Human Lookahead live refresh, Policy % balance, Human Enhance cache invalidation, live timer restart on Variation/Timing/Delay changes, fixed Base Delay when Smart Timing is OFF and non-stalling guard fallback. Cleaner Maia-only panels, larger touch targets, always-visible slider notes and taller safe-area bottom sheet.")
+                    ChangelogEntry("v23.1", initiallyOpen = true, details = "Maia-Only Engine & Human Settings Fix: All engine roles now run on Maia Policy + Value — analysis, candidate evaluation, lookahead, threat/continuation line, eval bar and game review. Fixed Human Lookahead live refresh, Policy % balance, Human Enhance cache invalidation, live timer restart on Variation/Timing/Delay changes, fixed Base Delay when Smart Timing is OFF and non-stalling guard fallback. Cleaner Maia-only panels, larger touch targets, always-visible slider notes and taller safe-area bottom sheet.")
                     ChangelogEntry("v23.0", "Stability, Security & Human Bot: Best Move Now waits for complete matching-FEN analysis; exact en-passant/castling FEN reconciliation and main-thread bridge state; BotGameSession state machine; weighted ECO Opening Book fast-path and position-aware human timing; HTTPS-only + SHA-256 model downloads, domain-whitelisted bridge, backup disabled and R8 release builds; compact phone bottom sheet, collapsible groups, Bangla/English toggle and bot-move ring highlight.")
                     ChangelogEntry("v20.5", "Overlap-Free Badges, Instant Blunder Shield & Expandable Guides: Larger tablet-scaled King Safety & Arrow pills that avoid move badges; Mate-in-1 and hanging-piece Don't Play alerts; tap-to-expand guide cards with Best/Avoid tips.")
                     ChangelogEntry("v20.4", "Maia Human Controls & Pro Opponent Lock: Added Maia Pro Opponent Lock, full manual Maia-3 Human Lookahead controls (ON/OFF, 2–5 Candidates, Policy vs Value balance) and clear explanations under every control.")
@@ -327,19 +338,17 @@ internal fun ChangelogModal(
                     ChangelogEntry("v18.1", "Pixel-verified auto board orientation & 1-tap Floating Dock Flip Lock.")
                 }
 
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = theme.primary.copy(alpha = 0.24f),
-                    border = BorderStroke(1.dp, theme.primary.copy(alpha = 0.65f)),
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(38.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { onClose() }
+                        .height(MvDimens.ControlHeight)
+                        .clip(RoundedCornerShape(MvDimens.ControlRadius))
+                        .background(theme.primary.copy(alpha = 0.24f))
+                        .border(1.dp, theme.primary.copy(alpha = 0.65f), RoundedCornerShape(MvDimens.ControlRadius))
+                        .clickable { onClose() },
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("Got it", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                    }
+                    Text("Got it", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -347,19 +356,27 @@ internal fun ChangelogModal(
 }
 
 @Composable
-private fun ChangelogEntry(version: String, details: String) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = Color.White.copy(alpha = 0.045f),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
-        modifier = Modifier.fillMaxWidth()
+private fun ChangelogEntry(version: String, details: String, initiallyOpen: Boolean = false) {
+    var open by remember { mutableStateOf(initiallyOpen) }
+    val shape = RoundedCornerShape(MvDimens.ControlRadius)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Color.White.copy(alpha = 0.045f))
+            .border(1.dp, Color.White.copy(alpha = 0.10f), shape)
+            .clickable { open = !open }
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-            Text(version, color = Color(0xFF38BDF8), fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
-            Text(details, color = Color(0xFFCBD5E1), fontSize = 11.sp, lineHeight = 15.sp)
-        }
+        Text(version, color = Color(0xFF38BDF8), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Text(
+            text = details,
+            color = Color(0xFFCBD5E1),
+            fontSize = 11.sp,
+            lineHeight = 16.sp,
+            maxLines = if (open) Int.MAX_VALUE else 2,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
