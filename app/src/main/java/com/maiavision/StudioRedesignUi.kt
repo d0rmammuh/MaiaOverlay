@@ -61,11 +61,6 @@ import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
-import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
@@ -97,9 +92,6 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import kotlinx.coroutines.flow.StateFlow
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -118,8 +110,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.maiavision.assets.MaiaModelSlot
 import com.maiavision.assets.MaiaSlotStatus
-import com.maiavision.data.BotEngineStyle
-import com.maiavision.data.BotPlayMode
 import com.maiavision.data.OverlayPreferences
 import com.maiavision.data.SpeedPreset
 import com.maiavision.engine.MaiaDiagnosticsSnapshot
@@ -144,7 +134,7 @@ private object ProColors {
     val DangerRed = ComposeColor(0xFFEF4444)
     val TextPrimary = ComposeColor(0xFFF8FAFC)
     val TextSecondary = ComposeColor(0xFF94A3B8)
-    val TextMuted = ComposeColor(0xFF94A3B8)
+    val TextMuted = ComposeColor(0xFF64748B)
 }
 
 private enum class ProSubScreen {
@@ -163,11 +153,6 @@ private data class ColorPickerTarget(
 internal fun ProSettingsDrawer(
     state: WebHudUiState,
     isDockedPanel: Boolean,
-    isCompactSheet: Boolean,
-    clockFlow: StateFlow<BotClockUiState>,
-    delayProgressFlow: StateFlow<Float>,
-    onToggleLanguage: () -> Unit,
-    onResetDockOffset: () -> Unit,
     onBack: () -> Unit,
     onTogglePanel: () -> Unit,
     onOpenChangelog: () -> Unit,
@@ -211,54 +196,27 @@ internal fun ProSettingsDrawer(
     onToggleRootRefresh144: () -> Unit,
     onSelectNeonTheme: (StudioNeonTheme) -> Unit,
     onUpdatePalette: (ArrowColorPalette) -> Unit,
-    onCheckAppUpdate: () -> Unit,
-    selectedTab: Int,
-    onSelectTab: (Int) -> Unit,
-    onToggleBot: () -> Unit,
-    onToggleBotPause: () -> Unit,
-    onSelectBotPlayMode: (BotPlayMode) -> Unit,
-    onSelectBotEngineStyle: (BotEngineStyle) -> Unit,
-    onBotDelayChange: (Int) -> Unit,
-    onBotDelayCommit: () -> Unit,
-    onToggleBotBlunderGuard: () -> Unit,
-    onToggleBotHumanVariation: () -> Unit,
-    onToggleBotAutoStartNewGame: () -> Unit,
-    onPlayBestMoveNow: () -> Unit,
-    onToggleBulletTurbo: () -> Unit,
-    onToggleBotHumanEnhance: () -> Unit,
-    onToggleBotInstantAnim: () -> Unit,
-    onToggleBotOpeningBook: () -> Unit,
-    onToggleBotHumanTimeManagement: () -> Unit,
-    onApplyBotPreset: (String) -> Unit,
-    onSaveCustomBotPreset: (String) -> Unit,
-    onDeleteCustomBotPreset: (String) -> Unit,
-    onResetBotSettings: () -> Unit
+    onCheckAppUpdate: () -> Unit
 ) {
+    var selectedTab by remember { mutableStateOf(0) }
     var activeSubScreen by remember { mutableStateOf(ProSubScreen.MAIN) }
-    LaunchedEffect(selectedTab) {
-        if (selectedTab == 2 && activeSubScreen != ProSubScreen.MAIN) {
-            activeSubScreen = ProSubScreen.MAIN
-        }
-    }
     var activeColorPicker by remember { mutableStateOf<ColorPickerTarget?>(null) }
     var pendingDeleteSlot by remember { mutableStateOf<MaiaModelSlot?>(null) }
 
-    val drawerShape = when {
-        isCompactSheet -> RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
-        isDockedPanel -> RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp)
-        else -> RoundedCornerShape(16.dp)
+    val drawerShape = if (isDockedPanel) {
+        RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp)
+    } else {
+        RoundedCornerShape(16.dp)
     }
 
     BoxWithConstraints {
-        val isWideTabletSheet = !isCompactSheet && !isDockedPanel && maxWidth >= 620.dp
-        val drawerBaseMod = when {
-            isCompactSheet -> Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.68f)
-            isDockedPanel -> Modifier
+        val isWideTabletSheet = !isDockedPanel && maxWidth >= 620.dp
+        val drawerBaseMod = if (isDockedPanel) {
+            Modifier
                 .width(348.dp)
                 .fillMaxHeight()
-            else -> Modifier
+        } else {
+            Modifier
                 .widthIn(min = 304.dp, max = if (isWideTabletSheet) 680.dp else 368.dp)
                 .padding(bottom = 58.dp)
         }
@@ -270,22 +228,6 @@ internal fun ProSettingsDrawer(
                 .border(1.dp, ProColors.SubtleBorder, drawerShape)
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                if (isCompactSheet) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(ProColors.Background)
-                            .padding(top = 7.dp, bottom = 2.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(width = 38.dp, height = 4.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(ProColors.TextMuted)
-                        )
-                    }
-                }
                 // ── STICKY HEADER & TABS ──
                 AnimatedContent(
                     targetState = activeSubScreen,
@@ -307,7 +249,7 @@ internal fun ProSettingsDrawer(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) {
+                                    IconButton(onClick = onBack, modifier = Modifier.size(32.dp)) {
                                         Icon(
                                             Icons.AutoMirrored.Rounded.ArrowBack,
                                             contentDescription = "Back",
@@ -336,32 +278,14 @@ internal fun ProSettingsDrawer(
                                         )
                                         val tc = if (state.detectedTimeControl.isNotEmpty()) " · ${state.detectedTimeControl}" else ""
                                         Text(
-                                            text = "v${BuildConfig.VERSION_NAME} · ${state.site} · ${state.turnLabel}$tc",
+                                            text = "v22.0 · ${state.site} · ${state.turnLabel}$tc",
                                             color = ProColors.TextSecondary,
                                             fontSize = 11.sp,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    Box(
-                                        modifier = Modifier
-                                            .height(40.dp)
-                                            .widthIn(min = 48.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(ProColors.CardSurface)
-                                            .clickable { onToggleLanguage() }
-                                            .padding(horizontal = 7.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = if (state.uiLanguageBn) "EN" else "বাংলা",
-                                            color = ProColors.PrimaryCyan,
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1
-                                        )
-                                    }
-                                    IconButton(onClick = onTogglePanel, modifier = Modifier.size(40.dp)) {
+                                    IconButton(onClick = onTogglePanel, modifier = Modifier.size(32.dp)) {
                                         Icon(
                                             Icons.Rounded.Close,
                                             contentDescription = "Close",
@@ -374,8 +298,7 @@ internal fun ProSettingsDrawer(
                                 // Sticky 3-Tab Bar (44dp height, Cyan active state)
                                 ProTabBar(
                                     selectedTab = selectedTab,
-                                    onSelect = { onSelectTab(it) },
-                                    botTabBadge = state.prefs.bulletTurboMode || state.botEnabled
+                                    onSelect = { selectedTab = it }
                                 )
                             }
                         }
@@ -435,8 +358,7 @@ internal fun ProSettingsDrawer(
                         modifier = Modifier
                             .fillMaxWidth()
                             .verticalScroll(scrollState)
-                            .padding(horizontal = 14.dp, vertical = 12.dp)
-                            .padding(bottom = if (isCompactSheet) 24.dp else 0.dp),
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         when (sub) {
@@ -478,33 +400,6 @@ internal fun ProSettingsDrawer(
                                                 onOpenRootTurbo = { activeSubScreen = ProSubScreen.ROOT_TURBO }
                                             )
 
-                                            2 -> ProBotTab(
-                                                state = state,
-                                                clockFlow = clockFlow,
-                                                delayProgressFlow = delayProgressFlow,
-                                                onToggleBot = onToggleBot,
-                                                onToggleBotPause = onToggleBotPause,
-                                                onSelectBotPlayMode = onSelectBotPlayMode,
-                                                onSelectBotEngineStyle = onSelectBotEngineStyle,
-                                                onBotDelayChange = onBotDelayChange,
-                                                onBotDelayCommit = onBotDelayCommit,
-                                                onToggleBotBlunderGuard = onToggleBotBlunderGuard,
-                                                onToggleBotHumanVariation = onToggleBotHumanVariation,
-                                                onToggleBotAutoStartNewGame = onToggleBotAutoStartNewGame,
-                                                onPlayBestMoveNow = onPlayBestMoveNow,
-                                                onToggleBulletTurbo = onToggleBulletTurbo,
-                                                onToggleBotHumanEnhance = onToggleBotHumanEnhance,
-                                                onToggleBotInstantAnim = onToggleBotInstantAnim,
-                                                onToggleBotOpeningBook = onToggleBotOpeningBook,
-                                                onToggleBotHumanTimeManagement = onToggleBotHumanTimeManagement,
-                                                onApplyBotPreset = onApplyBotPreset,
-                                                onSaveCustomBotPreset = onSaveCustomBotPreset,
-                                                onDeleteCustomBotPreset = onDeleteCustomBotPreset,
-                                                onResetBotSettings = onResetBotSettings,
-                                                onElo1Change = onElo1Change,
-                                                onEloCommit = onEloCommit
-                                            )
-
                                             else -> ProDisplayTab(
                                                 state = state,
                                                 useTwoColumns = isWideTabletSheet,
@@ -524,8 +419,7 @@ internal fun ProSettingsDrawer(
                                                 onSelectNeonTheme = onSelectNeonTheme,
                                                 onPickArrowColor = { activeColorPicker = it },
                                                 onUpdatePalette = onUpdatePalette,
-                                                onCheckAppUpdate = onCheckAppUpdate,
-                                                onResetDockOffset = onResetDockOffset
+                                                onCheckAppUpdate = onCheckAppUpdate
                                             )
                                         }
                                     }
@@ -575,9 +469,9 @@ internal fun ProSettingsDrawer(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "Maia Vision v${BuildConfig.VERSION_NAME} · Made by @Dormammuh · What's New",
+                                text = "Maia Vision v22.0 · Made by @Dormammuh · What's New",
                                 color = ProColors.TextMuted,
-                                fontSize = 11.sp
+                                fontSize = 10.5.sp
                             )
                         }
                     }
@@ -1482,8 +1376,7 @@ private fun ProDisplayTab(
     onSelectNeonTheme: (StudioNeonTheme) -> Unit,
     onPickArrowColor: (ColorPickerTarget) -> Unit,
     onUpdatePalette: (ArrowColorPalette) -> Unit,
-    onCheckAppUpdate: () -> Unit,
-    onResetDockOffset: () -> Unit
+    onCheckAppUpdate: () -> Unit
 ) {
     // A. Display Preset
     ProSectionCard(heading = "Display Preset") {
@@ -1750,24 +1643,6 @@ private fun ProDisplayTab(
         }
     )
 
-    ProSectionCard(heading = "Floating Dock Position") {
-        Text(
-            text = "Dock স্ক্রিনের বাইরে গেলে বা অবস্থান ফেরাতে চাইলে — Reset dock to bottom-right.",
-            color = ProColors.TextSecondary,
-            fontSize = 11.5.sp,
-            lineHeight = 16.sp
-        )
-        OutlinedButton(
-            onClick = onResetDockOffset,
-            modifier = Modifier.fillMaxWidth().height(44.dp),
-            shape = RoundedCornerShape(10.dp)
-        ) {
-            Icon(Icons.Rounded.Refresh, contentDescription = null, tint = ProColors.PrimaryCyan, modifier = Modifier.size(17.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Reset Dock Position", color = ProColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-        }
-    }
-
     // Compact Update Check Button
     OutlinedButton(
         onClick = onCheckAppUpdate,
@@ -1781,493 +1656,6 @@ private fun ProDisplayTab(
     }
 }
 
-private fun formatBotClockMs(ms: Long): String {
-    if (ms <= 0L) return "—"
-    if (ms < 10000L) return String.format(java.util.Locale.US, "%.1fs", ms / 1000.0)
-    val totalSec = (ms + 500L) / 1000L
-    return "${totalSec / 60}:${(totalSec % 60).toString().padStart(2, '0')}"
-}
-
-@Composable
-private fun CollapsibleProSection(
-    heading: String,
-    icon: ImageVector,
-    expanded: Boolean,
-    onExpandedChange: (Boolean) -> Unit,
-    content: @Composable ColumnScope.() -> Unit
-) {
-    val shape = RoundedCornerShape(14.dp)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(ProColors.CardSurface)
-            .border(1.dp, ProColors.SubtleBorder, shape)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(50.dp)
-                .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
-                .clickable { onExpandedChange(!expanded) }
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Icon(icon, contentDescription = null, tint = ProColors.PrimaryCyan, modifier = Modifier.size(18.dp))
-            Text(heading, color = ProColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            Icon(
-                imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
-                contentDescription = if (expanded) "Collapse" else "Expand",
-                tint = ProColors.TextSecondary,
-                modifier = Modifier.size(20.dp)
-            )
-        }
-        if (expanded) {
-            HorizontalDivider(color = ProColors.Divider, thickness = 1.dp)
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(9.dp),
-                content = content
-            )
-        }
-    }
-}
-
-@Composable
-private fun ProBotTab(
-    state: WebHudUiState,
-    clockFlow: StateFlow<BotClockUiState>,
-    delayProgressFlow: StateFlow<Float>,
-    onToggleBot: () -> Unit,
-    onToggleBotPause: () -> Unit,
-    onSelectBotPlayMode: (BotPlayMode) -> Unit,
-    onSelectBotEngineStyle: (BotEngineStyle) -> Unit,
-    onBotDelayChange: (Int) -> Unit,
-    onBotDelayCommit: () -> Unit,
-    onToggleBotBlunderGuard: () -> Unit,
-    onToggleBotHumanVariation: () -> Unit,
-    onToggleBotAutoStartNewGame: () -> Unit,
-    onPlayBestMoveNow: () -> Unit,
-    onToggleBulletTurbo: () -> Unit,
-    onToggleBotHumanEnhance: () -> Unit,
-    onToggleBotInstantAnim: () -> Unit,
-    onToggleBotOpeningBook: () -> Unit,
-    onToggleBotHumanTimeManagement: () -> Unit,
-    onApplyBotPreset: (String) -> Unit,
-    onSaveCustomBotPreset: (String) -> Unit,
-    onDeleteCustomBotPreset: (String) -> Unit,
-    onResetBotSettings: () -> Unit,
-    onElo1Change: (Int) -> Unit,
-    onEloCommit: () -> Unit
-) {
-    val clockState by clockFlow.collectAsState()
-    val botProgress by delayProgressFlow.collectAsState()
-    val myClockMs = clockState.ownMs
-    val bn = state.uiLanguageBn
-    var safetyOpen by remember { mutableStateOf(false) }
-    var sessionOpen by remember { mutableStateOf(false) }
-    var activityOpen by remember { mutableStateOf(false) }
-    var customPresetName by remember { mutableStateOf("") }
-
-    val statusColor = when {
-        !state.botEnabled -> ProColors.TextMuted
-        state.botPaused || state.botStatus == "PAUSED" -> ProColors.WarningYellow
-        state.botStatus == "ERROR" -> ProColors.DangerRed
-        state.botStatus == "MOVING" -> ProColors.PrimaryCyan
-        else -> ProColors.SuccessGreen
-    }
-
-    // 1. Always-visible Quick Controls (keeps primary controls short and readable).
-    ProSectionCard(heading = if (bn) "দ্রুত নিয়ন্ত্রণ (Quick Controls)" else "Quick Controls") {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = when {
-                        !state.botEnabled -> if (bn) "বট বন্ধ" else "Bot is OFF"
-                        state.botPaused -> if (bn) "বট বিরতি দিয়েছে" else "Bot is paused"
-                        else -> if (bn) "বট চলছে" else "Bot is running"
-                    },
-                    color = ProColors.TextPrimary,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = state.botStatusDetail,
-                    color = ProColors.TextSecondary,
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Box(
-                modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(statusColor.copy(alpha = 0.15f)).padding(horizontal = 9.dp, vertical = 6.dp)
-            ) {
-                Text(
-                    text = when {
-                        state.botPaused -> "PAUSED"
-                        state.botStatus == "ANALYZING" && bn -> "বিশ্লেষণ"
-                        state.botStatus == "MOVING" && bn -> "চাল দিচ্ছে"
-                        state.botStatus == "WAITING" && bn -> "অপেক্ষা"
-                        else -> state.botStatus
-                    },
-                    color = statusColor,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-
-        if (state.botEnabled && botProgress > 0.001f) {
-            LinearProgressIndicator(
-                progress = { botProgress.coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(3.dp)),
-                color = ProColors.PrimaryCyan,
-                trackColor = ProColors.ElevatedSurface
-            )
-        }
-
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(ProColors.ElevatedSurface).padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Icon(Icons.Rounded.Schedule, contentDescription = null, tint = ProColors.TextSecondary, modifier = Modifier.size(15.dp))
-                Text(
-                    text = (if (bn) "সময় " else "Clock ") + formatBotClockMs(myClockMs),
-                    color = if (myClockMs in 1..15000L) ProColors.WarningYellow else ProColors.TextSecondary,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1
-                )
-            }
-            Row(
-                modifier = Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(ProColors.ElevatedSurface).padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Icon(Icons.Rounded.Bolt, contentDescription = null, tint = ProColors.PrimaryCyan, modifier = Modifier.size(15.dp))
-                Text(
-                    text = (if (bn) "চাল " else "Move ") + if (state.botLastResponseMs >= 0L) "${state.botLastResponseMs} ms" else "—",
-                    color = ProColors.PrimaryCyan,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1
-                )
-            }
-        }
-
-        // Human Enhance / engine mode clarity badge
-        val modeBadge = when {
-            state.prefs.botEngineStyle == BotEngineStyle.STOCKFISH -> "Engine Mode: Stockfish Max"
-            state.prefs.botEngineStyle == BotEngineStyle.MAIA_HUMAN || !state.prefs.botHumanEnhance -> "Human Mode: Maia-led (Policy + Value)"
-            else -> "Human Mode: Maia-led (Stockfish Guard)"
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(ProColors.SuccessGreen.copy(alpha = 0.10f)).padding(horizontal = 10.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp)
-        ) {
-            Icon(Icons.Rounded.Shield, contentDescription = null, tint = ProColors.SuccessGreen, modifier = Modifier.size(16.dp))
-            Text(modeBadge, color = ProColors.SuccessGreen, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-
-        Box(
-            modifier = Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(12.dp)).background(if (state.botEnabled) ProColors.DangerRed else ProColors.SuccessGreen).clickable { onToggleBot() },
-            contentAlignment = Alignment.Center
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(if (state.botEnabled) Icons.Rounded.Stop else Icons.Rounded.PlayArrow, contentDescription = null, tint = ComposeColor.White, modifier = Modifier.size(20.dp))
-                Text(
-                    text = if (state.botEnabled) { if (bn) "বট বন্ধ করুন" else "STOP BOT" } else { if (bn) "বট চালু করুন" else "START BOT" },
-                    color = ComposeColor.White,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ProTogglePill(
-                label = when {
-                    !state.botEnabled -> if (bn) "শুরু ও খেলুন" else "Start & Play"
-                    state.botPaused -> if (bn) "আবার শুরু" else "Resume"
-                    else -> if (bn) "বিরতি" else "Pause"
-                },
-                icon = if (state.botEnabled && !state.botPaused) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                active = state.botEnabled && !state.botPaused,
-                modifier = Modifier.weight(1f),
-                onClick = onToggleBotPause
-            )
-            ProTogglePill(
-                label = if (bn) "সেরা চাল দাও" else "Best Move Now",
-                icon = Icons.Rounded.Bolt,
-                active = false,
-                modifier = Modifier.weight(1f),
-                onClick = onPlayBestMoveNow
-            )
-        }
-        Text(
-            text = if (bn) "Best Move Now সম্পূর্ণ অ্যানালাইসিসের অপেক্ষা করে; অর্ধেক ফলে কোনো চাল বসায় না।" else "One-shot waits for complete, matching-position analysis and never sends a blind fallback.",
-            color = ProColors.TextMuted,
-            fontSize = 11.5.sp,
-            lineHeight = 15.sp
-        )
-
-        HorizontalDivider(color = ProColors.Divider, thickness = 1.dp)
-        Text(if (bn) "ইঞ্জিন স্টাইল" else "Engine Style", color = ProColors.TextSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
-        ProSegmentedControl(
-            options = listOf("Hybrid", "Maia", "Stockfish"),
-            selectedIndex = BotEngineStyle.entries.indexOf(state.prefs.botEngineStyle).coerceAtLeast(0),
-            onSelect = { idx -> BotEngineStyle.entries.getOrNull(idx)?.let(onSelectBotEngineStyle) }
-        )
-        Text(
-            text = when {
-                state.prefs.botEngineStyle == BotEngineStyle.MAIA_HUMAN -> if (bn) "Maia Pure: Stockfish কখনো চাল বেছে নেবে না।" else "Maia Pure: Stockfish never selects a move for this style."
-                state.prefs.botEngineStyle == BotEngineStyle.HYBRID -> if (bn) "Maia মানুষী চাল + প্রয়োজনে Stockfish/Blunder গার্ড।" else "Maia human candidates with Stockfish/Blunder safety guard."
-                else -> "Stockfish Max picks the engine's strongest move."
-            },
-            color = ProColors.TextSecondary,
-            fontSize = 11.5.sp,
-            lineHeight = 15.sp
-        )
-        Text(if (bn) "চাল চালানোর দিক" else "Bot Play Mode", color = ProColors.TextSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
-        ProSegmentedControl(
-            options = listOf("My Side", "White", "Black", "Both"),
-            selectedIndex = BotPlayMode.entries.indexOf(state.prefs.botPlayMode).coerceAtLeast(0),
-            onSelect = { idx -> BotPlayMode.entries.getOrNull(idx)?.let(onSelectBotPlayMode) }
-        )
-        ProSettingRow(
-            title = if (bn) "Bullet Turbo" else "Bullet Turbo Mode",
-            description = if (bn) "দ্রুত Maia-first চাল, ছোট বিরতি ও অ্যানিমেশনবিহীন মুভ।" else "Fast Maia-first moves, short base delay and instant move animation.",
-            icon = Icons.Rounded.Bolt,
-            iconTint = ProColors.WarningYellow,
-            checked = state.prefs.bulletTurboMode,
-            onToggle = onToggleBulletTurbo
-        )
-        ProCompactSlider(
-            label = if (bn) "মূল চাল-বিরতি (Base Delay)" else "Base Move Delay",
-            value = state.prefs.botMoveDelayMs,
-            minValue = 50,
-            maxValue = 5000,
-            step = 50,
-            valueSuffix = " ms",
-            infoNote = if (bn) "কম ঘড়িতে স্বয়ংক্রিয়ভাবে কমে; Smart Timing পজিশন অনুযায়ী বিরতি ঠিক করে।" else "Scales down automatically on low clock; Smart Timing adapts to position complexity.",
-            onValueChange = onBotDelayChange,
-            onFinished = onBotDelayCommit
-        )
-    }
-
-    // Profiles are visible immediately: one-tap built-in presets and user-saved presets.
-    ProSectionCard(heading = if (bn) "বট প্রিসেট (Profiles)" else "Bot Profiles") {
-        Text(
-            text = if (bn) "এক ট্যাপে পুরো সেটিংস বদলান; নিচের কাস্টম প্রিসেটও সেভ করতে পারেন।" else "One tap applies a full bot setup. Save your current settings as a custom profile too.",
-            color = ProColors.TextSecondary,
-            fontSize = 11.5.sp,
-            lineHeight = 16.sp
-        )
-        BotProfiles.builtIns.chunked(2).forEach { pair ->
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                pair.forEach { spec ->
-                    val active = state.activeBotPresetId == spec.id
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 44.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (active) ProColors.PrimaryCyan.copy(alpha = 0.18f) else ProColors.Background)
-                            .border(1.dp, if (active) ProColors.PrimaryCyan else ProColors.SubtleBorder, RoundedCornerShape(10.dp))
-                            .clickable { onApplyBotPreset(spec.id) }
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        Text(
-                            text = spec.title,
-                            color = if (active) ProColors.PrimaryCyan else ProColors.TextPrimary,
-                            fontSize = 11.5.sp,
-                            lineHeight = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                if (pair.size == 1) Spacer(Modifier.weight(1f))
-            }
-        }
-
-        if (state.customBotProfiles.isNotEmpty()) {
-            state.customBotProfiles.forEach { spec ->
-                Row(
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp).clip(RoundedCornerShape(8.dp)).background(ProColors.Background).padding(start = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(spec.title, color = ProColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    TextButton(onClick = { onApplyBotPreset(spec.id) }) {
-                        Text(if (bn) "বসান" else "Apply", color = ProColors.PrimaryCyan, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                    }
-                    IconButton(onClick = { onDeleteCustomBotPreset(spec.id) }, modifier = Modifier.size(40.dp)) {
-                        Icon(Icons.Rounded.Delete, contentDescription = "Delete preset", tint = ProColors.DangerRed, modifier = Modifier.size(17.dp))
-                    }
-                }
-            }
-        }
-
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = customPresetName,
-                onValueChange = { customPresetName = it.take(28) },
-                singleLine = true,
-                label = { Text(if (bn) "প্রিসেটের নাম" else "Custom name", fontSize = 11.sp) },
-                modifier = Modifier.weight(1f)
-            )
-            FilledTonalButton(
-                onClick = {
-                    if (customPresetName.isNotBlank()) {
-                        onSaveCustomBotPreset(customPresetName)
-                        customPresetName = ""
-                    }
-                },
-                modifier = Modifier.height(48.dp),
-                shape = RoundedCornerShape(10.dp)
-            ) {
-                Text(if (bn) "সেভ" else "Save", color = ProColors.PrimaryCyan, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-            }
-        }
-    }
-
-    // 2. Collapsed by default: safety & human style options.
-    CollapsibleProSection(
-        heading = if (bn) "সেফটি ও মানুষী স্টাইল (Safety & Human)" else "Safety & Human Style",
-        icon = Icons.Rounded.Shield,
-        expanded = safetyOpen,
-        onExpandedChange = { safetyOpen = it }
-    ) {
-        if (state.prefs.botEngineStyle != BotEngineStyle.STOCKFISH) {
-            ProCompactSlider(
-                label = "Maia Strength (ELO)",
-                value = state.prefs.maiaElo1,
-                minValue = 600,
-                maxValue = 2600,
-                step = 50,
-                accent = ProColors.SecondaryPurple,
-                onValueChange = onElo1Change,
-                onFinished = onEloCommit
-            )
-            HorizontalDivider(color = ProColors.Divider, thickness = 1.dp)
-        }
-        ProSettingRow(
-            title = "Blunder Guard",
-            description = if (bn) "তালিকাভুক্ত ভুল চাল বাদ দিয়ে নিরাপদ বিকল্প বেছে নেয়।" else "Rejects flagged moves when a safe engine alternative exists.",
-            icon = Icons.Rounded.Shield,
-            iconTint = ProColors.SuccessGreen,
-            checked = state.prefs.botBlunderGuard,
-            onToggle = onToggleBotBlunderGuard
-        )
-        HorizontalDivider(color = ProColors.Divider, thickness = 1.dp)
-        ProSettingRow(
-            title = "Human Variation",
-            description = if (bn) "শীর্ষ Maia ক্যান্ডিডেট থেকে সামান্য বৈচিত্র্য রাখে।" else "Varies among top Maia candidates and humanizes delay.",
-            icon = Icons.Rounded.Psychology,
-            iconTint = ProColors.SecondaryPurple,
-            checked = state.prefs.botHumanVariation,
-            onToggle = onToggleBotHumanVariation
-        )
-        HorizontalDivider(color = ProColors.Divider, thickness = 1.dp)
-        ProSettingRow(
-            title = "Maia Human Enhance",
-            description = if (bn) "Maia Policy ও Value চাল বেছে নেয়; Stockfish কেবল গার্ড।" else "Maia Policy + Value choose human plans; Stockfish acts only as guard.",
-            icon = Icons.Rounded.AutoAwesome,
-            iconTint = ProColors.PrimaryCyan,
-            checked = state.prefs.botHumanEnhance,
-            onToggle = onToggleBotHumanEnhance
-        )
-        HorizontalDivider(color = ProColors.Divider, thickness = 1.dp)
-        ProSettingRow(
-            title = if (bn) "ওপেনিং বুক (প্রথম ১২ প্লাই)" else "Opening Book Fast-Path",
-            description = if (bn) "প্রথম ১২ প্লাই <৫ms বিল্ট-ইন ECO বুক থেকে তাৎক্ষণিক চাল।" else "Preloaded ECO book picks first 12 plies in <5ms without engine wait.",
-            icon = Icons.Rounded.EmojiEvents,
-            iconTint = ProColors.WarningYellow,
-            checked = state.prefs.botOpeningBookEnabled,
-            onToggle = onToggleBotOpeningBook
-        )
-        HorizontalDivider(color = ProColors.Divider, thickness = 1.dp)
-        ProSettingRow(
-            title = if (bn) "স্মার্ট মানুষী টাইমিং" else "Smart Human Timing",
-            description = if (bn) "সহজ রিক্যাপচারে দ্রুত, জটিল বা কঠিন পজিশনে বেশি সময় ভাবে।" else "Quick recaptures in 30–60ms and more thought on complex positions.",
-            icon = Icons.Rounded.Schedule,
-            iconTint = ProColors.PrimaryCyan,
-            checked = state.prefs.botHumanTimeManagement,
-            onToggle = onToggleBotHumanTimeManagement
-        )
-        HorizontalDivider(color = ProColors.Divider, thickness = 1.dp)
-        ProSettingRow(
-            title = "No-Animation Instant Move",
-            description = if (bn) "চাল পাঠানোর সময় ১৫০–২০০ms বাঁচায়।" else "Saves 150–200ms per move by skipping slide animation.",
-            icon = Icons.Rounded.Speed,
-            iconTint = ProColors.PrimaryCyan,
-            checked = state.prefs.botInstantMoveAnim,
-            onToggle = onToggleBotInstantAnim
-        )
-    }
-
-    // 3. Collapsed session safety + default reset.
-    CollapsibleProSection(
-        heading = if (bn) "সেশন সেফটি (Session Safety)" else "Session Safety",
-        icon = Icons.Rounded.VerifiedUser,
-        expanded = sessionOpen,
-        onExpandedChange = { sessionOpen = it }
-    ) {
-        ProSettingRow(
-            title = "Auto-Play Next Game",
-            description = if (bn) "নতুন গেমে বট স্বয়ংক্রিয়ভাবে না চালিয়ে বিরতি দেয়।" else "Off by default: pauses on a new game until you press Resume.",
-            icon = Icons.Rounded.Refresh,
-            iconTint = ProColors.WarningYellow,
-            checked = state.prefs.botAutoStartNewGame,
-            onToggle = onToggleBotAutoStartNewGame
-        )
-        HorizontalDivider(color = ProColors.Divider, thickness = 1.dp)
-        OutlinedButton(
-            onClick = onResetBotSettings,
-            modifier = Modifier.fillMaxWidth().height(44.dp),
-            shape = RoundedCornerShape(10.dp)
-        ) {
-            Icon(Icons.Rounded.Refresh, contentDescription = null, tint = ProColors.PrimaryCyan, modifier = Modifier.size(17.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(if (bn) "বট সেটিংস ডিফল্টে ফেরান" else "Reset Bot Settings to Default", color = ProColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-        }
-    }
-
-    // 4. Activity feed hidden inside a collapsed section on phones.
-    CollapsibleProSection(
-        heading = if (bn) "সাম্প্রতিক বট কার্যক্রম" else "Recent Bot Activity",
-        icon = Icons.Rounded.BarChart,
-        expanded = activityOpen,
-        onExpandedChange = { activityOpen = it }
-    ) {
-        if (state.botRecentMoves.isEmpty()) {
-            Text(
-                text = if (bn) "এই সেশনে এখনো কোনো চাল দেওয়া হয়নি।" else "No bot moves executed yet in this session.",
-                color = ProColors.TextMuted,
-                fontSize = 11.5.sp
-            )
-        } else {
-            state.botRecentMoves.asReversed().forEach { entry ->
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(ProColors.PrimaryCyan))
-                    Text(entry, color = ProColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                }
-            }
-        }
-    }
-}
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // GLOBAL REUSABLE COMPONENT SYSTEM (Section 8 Rules)
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -2275,14 +1663,12 @@ private fun ProBotTab(
 @Composable
 private fun ProTabBar(
     selectedTab: Int,
-    onSelect: (Int) -> Unit,
-    botTabBadge: Boolean = false
+    onSelect: (Int) -> Unit
 ) {
     val tabs = listOf(
         Triple("Play", Icons.Rounded.PlayArrow, 0),
         Triple("Engine", Icons.Rounded.Settings, 1),
-        Triple("Bot", Icons.Rounded.Psychology, 2),
-        Triple("Display", Icons.Rounded.Tv, 3)
+        Triple("Display", Icons.Rounded.Tv, 2)
     )
     Row(
         modifier = Modifier
@@ -2322,18 +1708,14 @@ private fun ProTabBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center
             ) {
-                Icon(icon, contentDescription = null, tint = contentCol, modifier = Modifier.size(14.dp))
-                Spacer(Modifier.width(4.dp))
+                Icon(icon, contentDescription = null, tint = contentCol, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(5.dp))
                 Text(
                     text = label,
                     color = if (selected) ProColors.TextPrimary else contentCol,
-                    fontSize = 11.5.sp,
+                    fontSize = 12.5.sp,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                 )
-                if (idx == 2 && botTabBadge) {
-                    Spacer(Modifier.width(3.dp))
-                    Box(modifier = Modifier.size(5.dp).clip(CircleShape).background(ProColors.WarningYellow))
-                }
             }
         }
     }
@@ -2694,7 +2076,7 @@ private fun ProSegmentedControl(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(40.dp)
+            .height(36.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(ProColors.Background)
             .border(1.dp, ProColors.SubtleBorder, RoundedCornerShape(10.dp))
@@ -2735,14 +2117,12 @@ private fun ProTogglePill(
     label: String,
     active: Boolean,
     modifier: Modifier = Modifier,
-    icon: ImageVector? = null,
     onClick: () -> Unit
 ) {
     val shape = RoundedCornerShape(10.dp)
-    val tint = if (active) ProColors.PrimaryCyan else ProColors.TextSecondary
     Box(
         modifier = modifier
-            .height(42.dp)
+            .height(36.dp)
             .clip(shape)
             .background(if (active) ProColors.PrimaryCyan.copy(alpha = 0.18f) else ProColors.Background)
             .border(
@@ -2750,21 +2130,16 @@ private fun ProTogglePill(
                 if (active) ProColors.PrimaryCyan.copy(alpha = 0.7f) else ProColors.SubtleBorder,
                 shape
             )
-            .clickable { onClick() }
-            .padding(horizontal = 6.dp),
+            .clickable { onClick() },
         contentAlignment = Alignment.Center
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            if (icon != null) Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
-            Text(
-                text = label,
-                color = tint,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+        Text(
+            text = label,
+            color = if (active) ProColors.PrimaryCyan else ProColors.TextSecondary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
     }
 }
 

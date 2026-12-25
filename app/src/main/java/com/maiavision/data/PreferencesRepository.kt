@@ -26,29 +26,6 @@ enum class EngineMode(val label: String) {
     }
 }
 
-enum class BotPlayMode(val label: String) {
-    MY_SIDE("My Side"),
-    WHITE("White Only"),
-    BLACK("Black Only"),
-    BOTH("Bot vs Bot");
-
-    companion object {
-        fun fromString(value: String?): BotPlayMode =
-            entries.firstOrNull { it.name == value } ?: MY_SIDE
-    }
-}
-
-enum class BotEngineStyle(val label: String) {
-    HYBRID("Maia + Guard"),
-    MAIA_HUMAN("Maia Human"),
-    STOCKFISH("Stockfish Max");
-
-    companion object {
-        fun fromString(value: String?): BotEngineStyle =
-            entries.firstOrNull { it.name == value } ?: HYBRID
-    }
-}
-
 enum class SpeedPreset(
     val shortLabel: String,
     val pollingMs: Int,
@@ -100,21 +77,7 @@ data class OverlayPreferences(
     val stockfishFullStrength: Boolean = true,
     val stockfishCustomElo: Int = 3190,
     val maiaModelDownloadUrl: String = "",
-    val classifierModelDownloadUrl: String = "",
-    val botPlayMode: BotPlayMode = BotPlayMode.MY_SIDE,
-    val botEngineStyle: BotEngineStyle = BotEngineStyle.HYBRID,
-    val botMoveDelayMs: Int = 1200,
-    val botBlunderGuard: Boolean = true,
-    val botHumanVariation: Boolean = true,
-    val botAutoStartNewGame: Boolean = false,
-    val bulletTurboMode: Boolean = false,
-    val botHumanEnhance: Boolean = true,
-    val botInstantMoveAnim: Boolean = false,
-    val botOpeningBookEnabled: Boolean = true,
-    val botHumanTimeManagement: Boolean = true,
-    // Non-persisted runtime hints computed from live game/bot state
-    val botActiveForEngine: Boolean = false,
-    val bulletBotFastPath: Boolean = false
+    val classifierModelDownloadUrl: String = ""
 ) {
     fun boardRect(): Rect = Rect(boardLeft, boardTop, boardRight, boardBottom)
 }
@@ -155,17 +118,6 @@ class PreferencesRepository(private val context: Context) {
         val SF_CUSTOM_ELO = intPreferencesKey("sf_custom_elo")
         val MAIA_DOWNLOAD_URL = stringPreferencesKey("maia_download_url")
         val CLASSIFIER_DOWNLOAD_URL = stringPreferencesKey("classifier_download_url")
-        val BOT_PLAY_MODE = stringPreferencesKey("bot_play_mode")
-        val BOT_ENGINE_STYLE = stringPreferencesKey("bot_engine_style")
-        val BOT_MOVE_DELAY_MS = intPreferencesKey("bot_move_delay_ms")
-        val BOT_BLUNDER_GUARD = booleanPreferencesKey("bot_blunder_guard")
-        val BOT_HUMAN_VARIATION = booleanPreferencesKey("bot_human_variation")
-        val BOT_AUTO_START_NEW_GAME = booleanPreferencesKey("bot_auto_start_new_game")
-        val BULLET_TURBO_MODE = booleanPreferencesKey("bullet_turbo_mode")
-        val BOT_HUMAN_ENHANCE = booleanPreferencesKey("bot_human_enhance")
-        val BOT_INSTANT_MOVE_ANIM = booleanPreferencesKey("bot_instant_move_anim")
-        val BOT_OPENING_BOOK = booleanPreferencesKey("bot_opening_book")
-        val BOT_HUMAN_TIME_MANAGEMENT = booleanPreferencesKey("bot_human_time_management")
     }
 
     val preferencesFlow: Flow<OverlayPreferences> = context.dataStore.data.map { prefs ->
@@ -202,18 +154,7 @@ class PreferencesRepository(private val context: Context) {
             stockfishFullStrength = prefs[Keys.SF_FULL_STRENGTH] ?: true,
             stockfishCustomElo = (prefs[Keys.SF_CUSTOM_ELO] ?: 3190).coerceIn(1320, 3190),
             maiaModelDownloadUrl = prefs[Keys.MAIA_DOWNLOAD_URL] ?: "",
-            classifierModelDownloadUrl = prefs[Keys.CLASSIFIER_DOWNLOAD_URL] ?: "",
-            botPlayMode = BotPlayMode.fromString(prefs[Keys.BOT_PLAY_MODE]),
-            botEngineStyle = BotEngineStyle.fromString(prefs[Keys.BOT_ENGINE_STYLE]),
-            botMoveDelayMs = (prefs[Keys.BOT_MOVE_DELAY_MS] ?: 1200).coerceIn(50, 5000),
-            botBlunderGuard = prefs[Keys.BOT_BLUNDER_GUARD] ?: true,
-            botHumanVariation = prefs[Keys.BOT_HUMAN_VARIATION] ?: true,
-            botAutoStartNewGame = prefs[Keys.BOT_AUTO_START_NEW_GAME] ?: false,
-            bulletTurboMode = prefs[Keys.BULLET_TURBO_MODE] ?: false,
-            botHumanEnhance = prefs[Keys.BOT_HUMAN_ENHANCE] ?: true,
-            botInstantMoveAnim = prefs[Keys.BOT_INSTANT_MOVE_ANIM] ?: false,
-            botOpeningBookEnabled = prefs[Keys.BOT_OPENING_BOOK] ?: true,
-            botHumanTimeManagement = prefs[Keys.BOT_HUMAN_TIME_MANAGEMENT] ?: true
+            classifierModelDownloadUrl = prefs[Keys.CLASSIFIER_DOWNLOAD_URL] ?: ""
         )
     }
 
@@ -308,64 +249,10 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun setBotConfig(
-        botPlayMode: BotPlayMode? = null,
-        botEngineStyle: BotEngineStyle? = null,
-        botMoveDelayMs: Int? = null,
-        botBlunderGuard: Boolean? = null,
-        botHumanVariation: Boolean? = null,
-        botAutoStartNewGame: Boolean? = null,
-        bulletTurboMode: Boolean? = null,
-        botHumanEnhance: Boolean? = null,
-        botInstantMoveAnim: Boolean? = null,
-        botOpeningBookEnabled: Boolean? = null,
-        botHumanTimeManagement: Boolean? = null
-    ) {
-        context.dataStore.edit { prefs ->
-            botPlayMode?.let { prefs[Keys.BOT_PLAY_MODE] = it.name }
-            botEngineStyle?.let { prefs[Keys.BOT_ENGINE_STYLE] = it.name }
-            botMoveDelayMs?.let { prefs[Keys.BOT_MOVE_DELAY_MS] = it.coerceIn(50, 5000) }
-            botBlunderGuard?.let { prefs[Keys.BOT_BLUNDER_GUARD] = it }
-            botHumanVariation?.let { prefs[Keys.BOT_HUMAN_VARIATION] = it }
-            botAutoStartNewGame?.let { prefs[Keys.BOT_AUTO_START_NEW_GAME] = it }
-            bulletTurboMode?.let { prefs[Keys.BULLET_TURBO_MODE] = it }
-            botHumanEnhance?.let { prefs[Keys.BOT_HUMAN_ENHANCE] = it }
-            botInstantMoveAnim?.let { prefs[Keys.BOT_INSTANT_MOVE_ANIM] = it }
-            botOpeningBookEnabled?.let { prefs[Keys.BOT_OPENING_BOOK] = it }
-            botHumanTimeManagement?.let { prefs[Keys.BOT_HUMAN_TIME_MANAGEMENT] = it }
-        }
-    }
-
-    suspend fun applyFullBotConfig(config: OverlayPreferences) {
-        setBotConfig(
-            botPlayMode = config.botPlayMode,
-            botEngineStyle = config.botEngineStyle,
-            botMoveDelayMs = config.botMoveDelayMs,
-            botBlunderGuard = config.botBlunderGuard,
-            botHumanVariation = config.botHumanVariation,
-            botAutoStartNewGame = config.botAutoStartNewGame,
-            bulletTurboMode = config.bulletTurboMode,
-            botHumanEnhance = config.botHumanEnhance,
-            botInstantMoveAnim = config.botInstantMoveAnim,
-            botOpeningBookEnabled = config.botOpeningBookEnabled,
-            botHumanTimeManagement = config.botHumanTimeManagement
-        )
-    }
-
     suspend fun setDownloadUrls(maiaUrl: String, classifierUrl: String) {
-        fun cleanHttps(value: String): String {
-            val trimmed = value.trim()
-            require(trimmed.isEmpty() || trimmed.startsWith("https://", ignoreCase = true)) {
-                "Model download URLs must use HTTPS"
-            }
-            return trimmed
-        }
-        val cleanMaia = cleanHttps(maiaUrl)
-        val cleanClassifier = cleanHttps(classifierUrl)
         context.dataStore.edit { prefs ->
-            prefs[Keys.MAIA_DOWNLOAD_URL] = cleanMaia
-            prefs[Keys.CLASSIFIER_DOWNLOAD_URL] = cleanClassifier
+            prefs[Keys.MAIA_DOWNLOAD_URL] = maiaUrl.trim()
+            prefs[Keys.CLASSIFIER_DOWNLOAD_URL] = classifierUrl.trim()
         }
     }
 }
-

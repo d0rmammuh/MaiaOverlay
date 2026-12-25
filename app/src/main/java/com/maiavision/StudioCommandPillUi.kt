@@ -40,10 +40,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DragIndicator
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Memory
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
@@ -59,12 +56,9 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,9 +80,6 @@ import com.maiavision.chess.BoardInsightsAnalyzer
 import com.maiavision.chess.KingSafetyLevel
 import com.maiavision.chess.WdlProbs
 import com.maiavision.engine.MaiaDiagnosticsSnapshot
-
-// Shared dock card width so BotQuickBar and MaiaCommandPillV2 always align 1:1.
-internal val CommandDockCardWidth = 366.dp
 
 /**
  * Maia Vision v19.0 — Neon Glass Floating Command Bar (Command Pill v2).
@@ -240,7 +231,7 @@ internal fun MaiaCommandPillV2(
             ) {
                 Column(
                     modifier = Modifier
-                        .width(CommandDockCardWidth)
+                        .width(366.dp)
                         .background(Color(0xF60B1020))
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(9.dp)
@@ -513,214 +504,6 @@ internal fun MaiaCommandPillV2(
     }
 }
 
-
-@Composable
-internal fun BotQuickBar(
-    enabled: Boolean,
-    paused: Boolean,
-    status: String,
-    detail: String,
-    configLabel: String,
-    clockFlow: StateFlow<BotClockUiState>,
-    delayProgressFlow: StateFlow<Float>,
-    uiLanguageBn: Boolean = false,
-    onToggleBot: () -> Unit,
-    onTogglePause: () -> Unit,
-    onOpenSettings: () -> Unit,
-    modifier: Modifier = Modifier,
-    lastMoveMs: Long = -1L
-) {
-    // v22.3 Compact collapsible Bot pill: tiny one-row tab by default (like the
-    // adjacent move cards) so ON/OFF is one tap. Tap the chevron to expand details.
-    val clockState by clockFlow.collectAsState()
-    val progress by delayProgressFlow.collectAsState()
-    val clockMs = clockState.ownMs
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    val accent = when {
-        !enabled -> Color(0xFF64748B)
-        paused -> Color(0xFFF59E0B)
-        status == "ERROR" -> Color(0xFFEF4444)
-        else -> Color(0xFF10B981)
-    }
-    val shape = if (expanded) RoundedCornerShape(15.dp) else RoundedCornerShape(50)
-    Column(
-        modifier = modifier
-            .width(CommandDockCardWidth)
-            .clip(shape)
-            .background(Color(0xF2141D2E))
-            .border(1.dp, accent.copy(alpha = if (enabled) 0.65f else 0.35f), shape)
-            .padding(horizontal = if (expanded) 10.dp else 8.dp, vertical = if (expanded) 6.dp else 4.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp)
-        ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable { onToggleBot() }
-                    .padding(vertical = 3.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(9.dp)
-                        .clip(CircleShape)
-                        .background(accent)
-                )
-                Text(
-                    text = when {
-                        !enabled -> if (uiLanguageBn) "বট বন্ধ" else "BOT OFF"
-                        paused -> if (uiLanguageBn) "বট বিরতি" else "BOT PAUSED"
-                        else -> {
-                            val phaseLabel = when (status) {
-                                "ANALYZING" -> if (uiLanguageBn) "বিশ্লেষণ" else "ANALYZING"
-                                "READY" -> if (uiLanguageBn) "প্রস্তুত" else "READY"
-                                "MOVING" -> if (uiLanguageBn) "চাল পাঠাচ্ছে" else "MOVING"
-                                else -> status
-                            }
-                            if (uiLanguageBn) "বট চালু • $phaseLabel" else "BOT ON  \u2022  $phaseLabel"
-                        }
-                    },
-                    color = if (enabled) Color(0xFFF8FAFC) else Color(0xFFCBD5E1),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (!expanded && enabled && progress in 0.001f..0.999f) {
-                    LinearProgressIndicator(
-                        progress = { progress.coerceIn(0f, 1f) },
-                        modifier = Modifier.width(28.dp).height(3.dp).clip(RoundedCornerShape(2.dp)),
-                        color = Color(0xFF24C5DE),
-                        trackColor = Color(0xFF1E293B)
-                    )
-                }
-            }
-
-            if (clockMs > 0L) {
-                Text(
-                    text = formatPillClockMs(clockMs),
-                    color = if (clockMs < 15000L) Color(0xFFF87171) else Color(0xFF24C5DE),
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1
-                )
-            }
-
-            Spacer(modifier = Modifier.width(4.dp))
-
-            if (enabled) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(Color(0xFFF59E0B).copy(alpha = 0.14f))
-                        .clickable { onTogglePause() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                        contentDescription = if (paused) "Resume bot" else "Pause bot",
-                        tint = Color(0xFFFBBF24),
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(Color(0xFF1A2438))
-                    .clickable { onOpenSettings() },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Settings,
-                    contentDescription = "Bot settings",
-                    tint = Color(0xFF24C5DE),
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(Color(0xFF1A2438))
-                    .clickable { expanded = !expanded },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = if (expanded) "Collapse bot panel" else "Expand bot panel",
-                    tint = Color(0xFF94A3B8),
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        }
-
-        if (expanded) {
-            Text(
-                text = detail,
-                color = Color(0xFF94A3B8),
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (lastMoveMs >= 0L) {
-                Text(
-                    text = "Last response: ${lastMoveMs} ms",
-                    color = Color(0xFF24C5DE),
-                    fontSize = 10.5.sp,
-                    maxLines = 1
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = configLabel,
-                    color = Color(0xFF94A3B8),
-                    fontSize = 10.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Text(
-                    text = if (uiLanguageBn) { if (enabled) "বন্ধ করতে বট চাপুন" else "চালু করতে বট চাপুন" } else if (enabled) "Tap BOT ON to stop" else "Tap BOT OFF to start",
-                    color = if (enabled) accent else Color(0xFF64748B),
-                    fontSize = 10.5.sp,
-                    maxLines = 1,
-                    modifier = Modifier.padding(start = 8.dp)
-                )
-            }
-            if (enabled && progress in 0.001f..0.999f) {
-                LinearProgressIndicator(
-                    progress = { progress.coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
-                    color = Color(0xFF24C5DE),
-                    trackColor = Color(0xFF1E293B)
-                )
-            }
-        }
-    }
-}
-
-private fun formatPillClockMs(ms: Long): String {
-    if (ms <= 0L) return "--"
-    if (ms < 10000L) return String.format(java.util.Locale.US, "%.1f", ms / 1000.0)
-    val totalSec = (ms + 500L) / 1000L
-    return "${totalSec / 60}:${(totalSec % 60).toString().padStart(2, '0')}"
-}
-
 @Composable
 private fun PillVerticalDivider(heightDp: Int) {
     Box(
@@ -755,7 +538,7 @@ private fun CommandActionPill(
                 shape = shape
             )
             .clickable { onClick() }
-            .padding(horizontal = 1.dp, vertical = 6.dp),
+            .padding(horizontal = 2.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
     ) {
@@ -768,7 +551,7 @@ private fun CommandActionPill(
         Text(
             text = label,
             color = if (active) Color(0xFFF8FAFC) else Color(0xFF94A3B8),
-            fontSize = if (label.length >= 8) 9.2.sp else 10.sp,
+            fontSize = 10.sp,
             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
             softWrap = false

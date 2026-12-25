@@ -38,10 +38,6 @@ data class AnalysisResult(
     val maiaWdl: WdlProbs? = null,
     val maiaEvalWhiteCp: Int? = null,
     val maiaContinuationLine: String? = null,
-    // Maia Value-head win probability (for our side) after playing each candidate move.
-    val maiaMoveWinProbs: Map<Move, Float> = emptyMap(),
-    // True once Maia Stage-1 candidates are ready (bot Bullet fast-path can play without waiting for Stockfish).
-    val stageOneReady: Boolean = false,
     val timestampMs: Long = System.currentTimeMillis()
 ) {
     val evalWhiteCp: Int? get() = stockfish?.centipawns ?: maiaEvalWhiteCp

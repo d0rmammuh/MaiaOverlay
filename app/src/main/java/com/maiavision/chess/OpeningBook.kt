@@ -6,8 +6,6 @@ package com.maiavision.chess
  */
 object OpeningBook {
 
-    data class BookChoice(val move: Move, val displayName: String, val weight: Int)
-
     private data class Entry(val uciPrefix: String, val eco: String, val name: String)
 
     private val ENTRIES: List<Entry> = listOf(
@@ -68,84 +66,6 @@ object OpeningBook {
         Entry("b2b3", "A01", "Nimzo-Larsen Attack"),
         Entry("f2f4", "A02", "Bird's Opening")
     ).sortedByDescending { it.uciPrefix.length }
-
-    private data class WeightedBookTarget(val uci: String, val weight: Int, val name: String)
-
-    /** Precomputed prefix -> weighted legal next-move candidates. Lookup is O(1). */
-    private val weightedNextMoves: Map<String, List<WeightedBookTarget>> by lazy {
-        val buckets = HashMap<String, MutableList<Triple<String, String, Int>>>()
-        for (entry in ENTRIES) {
-            val tokens = entry.uciPrefix.split(' ')
-            val maxPrefix = minOf(tokens.size - 1, 11)
-            for (depth in 0..maxPrefix) {
-                val prefix = tokens.take(depth).joinToString(" ")
-                val list = buckets.getOrPut(prefix) { mutableListOf() }
-                val idx = list.indexOfFirst { it.first == tokens[depth] }
-                val addWeight = if (depth == 0) 3 else 2
-                if (idx >= 0) {
-                    val old = list[idx]
-                    list[idx] = Triple(old.first, old.second, old.third + addWeight)
-                } else {
-                    list.add(Triple(tokens[depth], entry.name, addWeight))
-                }
-            }
-        }
-        buckets.mapValues { (_, values) ->
-            values.map { (uci, name, weight) -> WeightedBookTarget(uci, weight, name) }
-        }
-    }
-
-    /** True when recorded UCI history really leads to the current board (prevents midgame root-book mistakes). */
-    fun historyMatchesBoard(uciMoves: List<String>, board: ChessBoard): Boolean {
-        return try {
-            var cursor = ChessBoard.startingPosition()
-            for (uci in uciMoves.take(12)) {
-                val move = Move.fromUci(uci) ?: return false
-                cursor = cursor.applyMove(move)
-            }
-            cursor.sideToMove == board.sideToMove && cursor.matchesPiecePlacement(board.copyPieces())
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    fun prewarm() {
-        // Force lazy weighted map construction before the first bullet turn.
-        weightedNextMoves.size
-    }
-
-    fun selectBookMove(
-        uciMoves: List<String>,
-        board: ChessBoard,
-        legalMoves: List<Move>,
-        humanVariation: Boolean,
-        random: kotlin.random.Random = kotlin.random.Random.Default,
-        maxPlies: Int = 12
-    ): BookChoice? {
-        if (uciMoves.size >= maxPlies) return null
-        if (!historyMatchesBoard(uciMoves, board)) return null
-        val prefix = uciMoves.joinToString(" ")
-        val options = weightedNextMoves[prefix] ?: return null
-        val legalByUci = legalMoves.associateBy { it.toUci() }
-        val pool = options.mapNotNull { option ->
-            legalByUci[option.uci]?.let { move -> Triple(move, option.weight, option.name) }
-        }
-        if (pool.isEmpty()) return null
-        val chosen = if (!humanVariation || pool.size == 1) {
-            pool.maxByOrNull { it.second }!!
-        } else {
-            val total = pool.sumOf { it.second }.coerceAtLeast(1)
-            var ticket = random.nextInt(total)
-            var picked = pool.last()
-            for (candidate in pool) {
-                ticket -= candidate.second
-                if (ticket < 0) { picked = candidate; break }
-            }
-            picked
-        }
-        val name = lookup(uciMoves + chosen.first.toUci()) ?: "${chosen.third}"
-        return BookChoice(chosen.first, name, chosen.second)
-    }
 
     fun lookup(uciMoves: List<String>): String? {
         if (uciMoves.isEmpty()) return null

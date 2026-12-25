@@ -130,12 +130,12 @@ class EngineCoordinator(
     private fun buildCacheKey(fen: String, prefs: OverlayPreferences): String {
         val boardPart = fen.split(' ').take(4).joinToString(" ")
         return "$boardPart|${activeModelSlot?.slotKey}|${prefs.maiaElo1}|${prefs.maiaElo2}|" +
-            "${prefs.stockfishDepth}|${prefs.stockfishMoveTimeMs}|${prefs.bulletBotFastPath}|${prefs.speedPreset.name}|${prefs.engineMode.name}|" +
+            "${prefs.stockfishDepth}|${prefs.speedPreset.name}|${prefs.engineMode.name}|" +
             "${prefs.showStockfish}|${prefs.blunderShieldEnabled}|${prefs.maiaHumanLookahead}|${prefs.maiaProOpponentLock}|${prefs.maiaLookaheadCandidates}|${prefs.maiaLookaheadPolicyPct}|${prefs.stockfishFullStrength}|${prefs.stockfishCustomElo}"
     }
 
     private fun isBulletFastPath(prefs: OverlayPreferences): Boolean {
-        return prefs.bulletTurboMode || prefs.bulletBotFastPath || prefs.speedPreset == SpeedPreset.BULLET ||
+        return prefs.speedPreset == SpeedPreset.BULLET ||
             (prefs.stockfishMoveTimeMs <= 160 && prefs.stockfishDepth <= 14)
     }
 
@@ -176,7 +176,6 @@ class EngineCoordinator(
         }
 
         val bulletFast = isBulletFastPath(prefs)
-        val bulletBotFast = prefs.bulletBotFastPath || (prefs.botActiveForEngine && isTimeScramble)
         val legalSet = MoveGenerator.generateLegalMoves(board).toSet()
 
         // If we have a partial Maia-only ponder hit, show it immediately (~1ms) while Stockfish runs!
@@ -184,8 +183,6 @@ class EngineCoordinator(
             _analysisResult.value = cached.copy(
                 fen = fen,
                 isAnalyzing = needStockfish,
-                maiaContinuationLine = if (bulletBotFast) null else cached.maiaContinuationLine,
-                stageOneReady = true,
                 timestampMs = System.currentTimeMillis()
             )
         } else {
@@ -241,20 +238,6 @@ class EngineCoordinator(
             val maiaWdl = maiaRes.maiaWdl
             val maiaEvalCp = maiaRes.maiaEvalWhiteCp
 
-            // v22.4 Human Enhance: Maia's own Value head scores top candidates (never Stockfish's robotic pick).
-            val maiaValueWinMap = if (maiaActive && prefs.botHumanEnhance && !isTimeScramble && !hasCachedMaia) {
-                maiaEngine.scoreCandidateWinProbs(
-                    board = board,
-                    history = history,
-                    candidates = refinedTop,
-                    selfElo = prefs.maiaElo1,
-                    oppoElo = effectiveOppoElo,
-                    maxCandidates = 4
-                )
-            } else {
-                emptyMap()
-            }
-
             if (!hasCachedMaia) {
                 _analysisResult.value = _analysisResult.value.copy(
                     fen = fen,
@@ -264,10 +247,7 @@ class EngineCoordinator(
                     dualEloAgreedOnTop = dualAgreed,
                     maiaWdl = maiaWdl,
                     maiaEvalWhiteCp = maiaEvalCp,
-                    maiaMoveWinProbs = maiaValueWinMap,
-                    maiaContinuationLine = null,
-                    stageOneReady = maiaActive,
-                    isAnalyzing = needStockfish || (prefs.maiaHumanLookahead && !bulletBotFast && !isTimeScramble),
+                    isAnalyzing = needStockfish || prefs.maiaHumanLookahead,
                     timestampMs = System.currentTimeMillis()
                 )
             }
@@ -281,8 +261,7 @@ class EngineCoordinator(
                     bulletFast = bulletFast,
                     allowCloudRace = !bulletFast,
                     legalSet = legalSet,
-                    multiPvOverride = if (maiaActive) 2 else 3,
-                    bulletCap = bulletBotFast || bulletFast || isTimeScramble
+                    multiPvOverride = if (maiaActive) 2 else 3
                 )
             }
 
@@ -294,7 +273,7 @@ class EngineCoordinator(
                 refinedTop
             }
             // v21.1 Bullet Time-Scramble (<20s): skip 2-ply lookahead for instant 0-ply Maia speed
-            if (!isTimeScramble && !bulletBotFast && prefs.maiaHumanLookahead && maiaEngine.isLoaded && lookaheadPool.size >= 2) {
+            if (!isTimeScramble && prefs.maiaHumanLookahead && maiaEngine.isLoaded && lookaheadPool.size >= 2) {
                 val lookaheadRes = maiaEngine.refineWithHumanLookahead(
                     board = board,
                     history = history,
@@ -314,7 +293,27 @@ class EngineCoordinator(
                 }
             }
 
-            // v22.4: Continuation line moved AFTER Stockfish emission so bot moves are never delayed by 2 extra ONNX passes.
+            // Stage 1.75 (v21.1 Net-SEE Blunder-Free Maia-Only Human Continuation Line: e4 → c5 (48%) → Nf3)
+            val initialContRoot = if (maiaActive && refinedTop.isNotEmpty()) {
+                refinedTop.firstOrNull { cand ->
+                    val after = try { board.applyMove(cand.move) } catch (_: Exception) { null }
+                    after == null || computeNetHangingLoss(board, after, cand.move) < 3
+                } ?: refinedTop.first()
+            } else {
+                refinedMaia1
+            }
+            var maiaContRootMove = initialContRoot?.move
+            var maiaContLine = if (maiaActive && maiaContRootMove != null) {
+                maiaEngine.predictMaiaContinuationLine(
+                    board = board,
+                    history = history,
+                    topMove = maiaContRootMove,
+                    selfElo = prefs.maiaElo1,
+                    oppoElo = effectiveOppoElo
+                )
+            } else {
+                null
+            }
             if (isActive && maiaActive) {
                 val stage1Base = _analysisResult.value.copy(
                     fen = fen,
@@ -323,15 +322,12 @@ class EngineCoordinator(
                     dualEloAgreedOnTop = dualAgreed,
                     maiaWdl = maiaWdl,
                     maiaEvalWhiteCp = maiaEvalCp,
-                    maiaMoveWinProbs = maiaValueWinMap,
-                    maiaContinuationLine = null,
-                    stageOneReady = true,
+                    maiaContinuationLine = maiaContLine,
                     isAnalyzing = needStockfish,
                     timestampMs = System.currentTimeMillis()
                 )
-                // v20.5: Instant Pure-Kotlin Blunder Check before Stockfish (skipped in Bullet bot fast-path to save CPU;
-                // BotMoveSelector applies its own SEE/Mate-in-1 safety guard immediately at move selection time).
-                _analysisResult.value = if (prefs.blunderShieldEnabled && !bulletBotFast) {
+                // v20.5: Run instant 0ms Pure-Kotlin Blunder Check (SEE hanging piece + Mate-in-1) BEFORE Stockfish finishes!
+                _analysisResult.value = if (prefs.blunderShieldEnabled) {
                     applyHybridBlunderShield(board, stage1Base)
                 } else {
                     stage1Base
@@ -350,8 +346,7 @@ class EngineCoordinator(
                 dualEloAgreedOnTop = dualAgreed,
                 maiaWdl = maiaWdl,
                 maiaEvalWhiteCp = maiaEvalCp,
-                maiaContinuationLine = null,
-                maiaMoveWinProbs = maiaValueWinMap,
+                maiaContinuationLine = maiaContLine,
                 stockfish = sfBundle.primary,
                 altStockfishMoves = sfBundle.alts,
                 threatMove = sfBundle.threat,
@@ -360,33 +355,31 @@ class EngineCoordinator(
                 isAnalyzing = false,
                 timestampMs = System.currentTimeMillis()
             )
-            val finalRes = if (prefs.blunderShieldEnabled) {
+            var finalRes = if (prefs.blunderShieldEnabled) {
                 applyHybridBlunderShield(board, rawRes)
             } else {
                 rawRes
             }
-            // Emit final Stockfish + shield result immediately (unblocks bot for Stockfish style & UI arrows).
-            _analysisResult.value = finalRes.copy(stageOneReady = true)
-
-            // Deferred Maia Continuation Line (non-blocking for bot moves; computed once from safest Maia root).
-            if (isActive && maiaActive && !bulletBotFast && !isTimeScramble) {
-                val safeRoot = finalRes.maiaTopMoves.firstOrNull { it.move !in finalRes.blunderMoves }?.move
-                    ?: finalRes.maia1?.move
-                    ?: refinedMaia1?.move
-                if (safeRoot != null) {
+            // v20.3: If the Stage 1.75 continuation root was flagged as a blunder, recompute from the #1 Safe Human move!
+            if (maiaActive && finalRes.blunderMoves.isNotEmpty() && maiaContRootMove != null && maiaContRootMove in finalRes.blunderMoves) {
+                val safeHumanRoot = finalRes.maiaTopMoves.firstOrNull { it.move !in finalRes.blunderMoves }
+                if (safeHumanRoot != null && safeHumanRoot.move != maiaContRootMove) {
                     val safeLine = maiaEngine.predictMaiaContinuationLine(
                         board = board,
                         history = history,
-                        topMove = safeRoot,
+                        topMove = safeHumanRoot.move,
                         selfElo = prefs.maiaElo1,
                         oppoElo = effectiveOppoElo
                     )
-                    if (isActive && !safeLine.isNullOrBlank() && _analysisResult.value.fen == fen) {
-                        _analysisResult.value = _analysisResult.value.copy(maiaContinuationLine = safeLine)
+                    if (!safeLine.isNullOrBlank()) {
+                        finalRes = finalRes.copy(maiaContinuationLine = safeLine)
                     }
+                } else if (safeHumanRoot == null) {
+                    finalRes = finalRes.copy(maiaContinuationLine = null)
                 }
             }
-            ponderCache.put(key, _analysisResult.value)
+            ponderCache.put(key, finalRes)
+            _analysisResult.value = finalRes
 
             // Stage 3: Maia-Only Merged Dual-ELO Ponder Cache (zero background Stockfish CPU/battery burn!)
             schedulePonderPreAnalysis(board, history, prefs, finalRes, opponentRating)
@@ -626,23 +619,13 @@ class EngineCoordinator(
         bulletFast: Boolean,
         allowCloudRace: Boolean,
         legalSet: Set<Move>,
-        multiPvOverride: Int = 3,
-        bulletCap: Boolean = false
+        multiPvOverride: Int = 3
     ): SfBundle {
         if (!prefs.showStockfish && !prefs.showEvalBar && !prefs.showThreatArrow) {
             return SfBundle()
         }
 
-        val canCloud = !bulletCap && allowCloudRace && prefs.engineMode != EngineMode.OFFLINE_ONLY && cloudStockfish.isNetworkAvailable()
-
-        // Auto-restart a crashed/exited local Stockfish process before using it on the next position.
-        if (!localStockfish.isRunning) {
-            val binary = modelManager.getStockfishBinaryFile()
-            if (binary != null) {
-                val restarted = localStockfish.start(binary)
-                if (!restarted) android.util.Log.w("EngineCoordinator", "Local Stockfish auto-restart failed; using fallback")
-            }
-        }
+        val canCloud = allowCloudRace && prefs.engineMode != EngineMode.OFFLINE_ONLY && cloudStockfish.isNetworkAvailable()
 
         // Local-First Stockfish (MultiPV=3 across Bullet, Blitz & Rapid!)
         // In Blitz/Rapid, race Lichess Cloud Eval (500ms budget) in parallel so we NEVER stall 3-5s on novel positions.
@@ -653,9 +636,7 @@ class EngineCoordinator(
                 null
             }
 
-            val sfMoveTime = if (bulletCap) {
-                prefs.stockfishMoveTimeMs.coerceIn(80, 140)
-            } else if (!prefs.useStockfishMoveTime) {
+            val sfMoveTime = if (!prefs.useStockfishMoveTime) {
                 (prefs.stockfishDepth * 120).coerceIn(300, 3500)
             } else if (bulletFast) {
                 prefs.stockfishMoveTimeMs.coerceIn(100, 160)
@@ -665,10 +646,10 @@ class EngineCoordinator(
             val localRes = localStockfish.analyze(
                 fen = fen,
                 sideToMove = board.sideToMove,
-                depth = if (bulletCap) prefs.stockfishDepth.coerceAtMost(14) else prefs.stockfishDepth,
+                depth = prefs.stockfishDepth,
                 moveTimeMs = sfMoveTime,
-                useMoveTime = bulletCap || prefs.useStockfishMoveTime,
-                multiPv = multiPvOverride.coerceIn(1, if (bulletCap) 2 else 3),
+                useMoveTime = prefs.useStockfishMoveTime,
+                multiPv = multiPvOverride.coerceIn(1, 3),
                 fullStrength = prefs.stockfishFullStrength,
                 customElo = prefs.stockfishCustomElo,
                 legalMoves = legalSet
@@ -731,7 +712,6 @@ class EngineCoordinator(
         currentResult: AnalysisResult,
         opponentRating: Int? = null
     ) {
-        if (prefs.bulletBotFastPath || prefs.bulletTurboMode) return
         if (!maiaEngine.isLoaded || (!prefs.showMaia1 && !prefs.showMaia2)) return
 
         val candidateMoves = LinkedHashSet<Move>(4)
