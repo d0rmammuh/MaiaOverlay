@@ -42,6 +42,28 @@ enum class BotEngineStyle(val label: String) {
     }
 }
 
+enum class KeepScreenOnMode(val label: String) {
+    OFF("Off"),
+    WHILE_BOT_ACTIVE("While Bot Active"),
+    ON_CHESS_PAGE("On Chess Page");
+
+    companion object {
+        fun fromString(value: String?): KeepScreenOnMode =
+            entries.firstOrNull { it.name == value } ?: WHILE_BOT_ACTIVE
+    }
+}
+
+enum class PremoveMode(val label: String) {
+    OFF("Off"),
+    SMART("Smart"),
+    MANUAL("Manual");
+
+    companion object {
+        fun fromString(value: String?): PremoveMode =
+            entries.firstOrNull { it.name == value } ?: OFF
+    }
+}
+
 enum class SpeedPreset(
     val shortLabel: String,
     val pollingMs: Int,
@@ -97,6 +119,11 @@ data class OverlayPreferences(
     val botInstantMoveAnim: Boolean = false,
     val botOpeningBookEnabled: Boolean = true,
     val botHumanTimeManagement: Boolean = true,
+    val premoveMode: PremoveMode = PremoveMode.OFF,
+    val premoveMaxPredictions: Int = 2,
+    val premoveMinConfidencePct: Int = 15,
+    val premoveResponseDelayMs: Int = 120,
+    val keepScreenOnMode: KeepScreenOnMode = KeepScreenOnMode.WHILE_BOT_ACTIVE,
     // Non-persisted runtime hints computed from live game/bot state
     val botActiveForEngine: Boolean = false,
     val bulletBotFastPath: Boolean = false
@@ -145,6 +172,11 @@ class PreferencesRepository(private val context: Context) {
         val BOT_INSTANT_MOVE_ANIM = booleanPreferencesKey("bot_instant_move_anim")
         val BOT_OPENING_BOOK = booleanPreferencesKey("bot_opening_book")
         val BOT_HUMAN_TIME_MANAGEMENT = booleanPreferencesKey("bot_human_time_management")
+        val PREMOVE_MODE = stringPreferencesKey("premove_mode")
+        val PREMOVE_MAX_PREDICTIONS = intPreferencesKey("premove_max_predictions")
+        val PREMOVE_MIN_CONFIDENCE_PCT = intPreferencesKey("premove_min_confidence_pct")
+        val PREMOVE_RESPONSE_DELAY_MS = intPreferencesKey("premove_response_delay_ms")
+        val KEEP_SCREEN_ON_MODE = stringPreferencesKey("keep_screen_on_mode")
     }
 
     val preferencesFlow: Flow<OverlayPreferences> = context.dataStore.data.map { prefs ->
@@ -186,7 +218,12 @@ class PreferencesRepository(private val context: Context) {
             botHumanEnhance = prefs[Keys.BOT_HUMAN_ENHANCE] ?: true,
             botInstantMoveAnim = prefs[Keys.BOT_INSTANT_MOVE_ANIM] ?: false,
             botOpeningBookEnabled = prefs[Keys.BOT_OPENING_BOOK] ?: true,
-            botHumanTimeManagement = prefs[Keys.BOT_HUMAN_TIME_MANAGEMENT] ?: true
+            botHumanTimeManagement = prefs[Keys.BOT_HUMAN_TIME_MANAGEMENT] ?: true,
+            premoveMode = PremoveMode.fromString(prefs[Keys.PREMOVE_MODE]),
+            premoveMaxPredictions = (prefs[Keys.PREMOVE_MAX_PREDICTIONS] ?: 2).coerceIn(1, 3),
+            premoveMinConfidencePct = (prefs[Keys.PREMOVE_MIN_CONFIDENCE_PCT] ?: 15).coerceIn(5, 50),
+            premoveResponseDelayMs = (prefs[Keys.PREMOVE_RESPONSE_DELAY_MS] ?: 120).coerceIn(0, 1000),
+            keepScreenOnMode = KeepScreenOnMode.fromString(prefs[Keys.KEEP_SCREEN_ON_MODE])
         )
     }
 
@@ -305,6 +342,24 @@ class PreferencesRepository(private val context: Context) {
             botOpeningBookEnabled = config.botOpeningBookEnabled,
             botHumanTimeManagement = config.botHumanTimeManagement
         )
+    }
+
+    suspend fun setPremoveConfig(
+        premoveMode: PremoveMode,
+        maxPredictions: Int,
+        minConfidencePct: Int,
+        responseDelayMs: Int
+    ) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.PREMOVE_MODE] = premoveMode.name
+            prefs[Keys.PREMOVE_MAX_PREDICTIONS] = maxPredictions.coerceIn(1, 3)
+            prefs[Keys.PREMOVE_MIN_CONFIDENCE_PCT] = minConfidencePct.coerceIn(5, 50)
+            prefs[Keys.PREMOVE_RESPONSE_DELAY_MS] = responseDelayMs.coerceIn(0, 1000)
+        }
+    }
+
+    suspend fun setKeepScreenOnMode(mode: KeepScreenOnMode) {
+        context.dataStore.edit { it[Keys.KEEP_SCREEN_ON_MODE] = mode.name }
     }
 
     suspend fun setDownloadUrls(maiaUrl: String, classifierUrl: String) {

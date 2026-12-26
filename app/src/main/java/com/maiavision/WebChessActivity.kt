@@ -31,6 +31,7 @@ import android.os.Vibrator
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
+import android.view.WindowManager
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
@@ -202,6 +203,8 @@ import com.maiavision.data.BotEngineStyle
 import com.maiavision.data.BotPlayMode
 import com.maiavision.data.OverlayPreferences
 import com.maiavision.data.PreferencesRepository
+import com.maiavision.data.KeepScreenOnMode
+import com.maiavision.data.PremoveMode
 import com.maiavision.data.SpeedPreset
 import com.maiavision.engine.AnalysisResult
 import com.maiavision.engine.EngineCoordinator
@@ -211,6 +214,7 @@ import com.maiavision.engine.MaiaDiagnosticsSnapshot
 import com.maiavision.engine.RootTurboManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
@@ -320,6 +324,14 @@ internal data class WebHudUiState(
     val botLastResponseMs: Long = -1L,
     val botRecentMoves: List<String> = emptyList(),
     val botSettingsRequestTick: Int = 0,
+    val premoveStatus: String = "Premove idle",
+    val premovePlanSummary: String = "",
+    val premoveArmed: Boolean = false,
+    val premovePreparing: Boolean = false,
+    val premoveSuggestions: List<PreMovePreviewItem> = emptyList(),
+    val onArmManualPremove: (String) -> Unit = {},
+    val onCancelPremove: () -> Unit = {},
+    val onPrepareSmartPremove: () -> Unit = {},
     val site: String = "Chess.com",
     val turnLabel: String = "W",
     val turnSource: String = "",
@@ -433,7 +445,13 @@ class WebChessActivity : ComponentActivity() {
     private lateinit var webView: WebView
     private lateinit var arrowCanvas: WebBoardArrowView
 
-    private var hudState by mutableStateOf(WebHudUiState())
+    private var hudState by mutableStateOf(
+        WebHudUiState(
+            onArmManualPremove = { input -> armManualPremoveFromInput(input) },
+            onCancelPremove = { cancelPremoveFromUi() },
+            onPrepareSmartPremove = { startSmartPremoveFromUi(userInitiated = true) }
+        )
+    )
 
     @Volatile
     private var currentPrefs: OverlayPreferences = OverlayPreferences()
@@ -488,6 +506,15 @@ class WebChessActivity : ComponentActivity() {
     private var botJob: Job? = null
     private var playNowJob: Job? = null
     private val botSession = BotGameSession()
+    private val premoveSession = PremoveSession()
+    private var smartPremoveJob: Job? = null
+    private var premoveDebounceJob: Job? = null
+    private var manualSuggestionJob: Job? = null
+    private var premoveWatchJob: Job? = null
+    private var lastSmartPreparedPositionKey: String? = null
+    private var lastSuggestionPositionKey: String? = null
+    private var lastPremovePlanSummary: String = ""
+    private var lastPremoveUiSignature: String = ""
     private val botClockFlow = MutableStateFlow(BotClockUiState())
     private val botDelayProgressFlow = MutableStateFlow(0f)
     private var rootContainerRef: FrameLayout? = null
@@ -812,6 +839,26 @@ class WebChessActivity : ComponentActivity() {
                             currentPrefs = updated
                             hudState = hudState.copy(prefs = updated)
                             persistVisibilityAndRedraw()
+                            val keepScreenChanged = before.keepScreenOnMode != updated.keepScreenOnMode
+                            val premoveChanged = before.premoveMode != updated.premoveMode ||
+                                before.premoveMaxPredictions != updated.premoveMaxPredictions ||
+                                before.premoveMinConfidencePct != updated.premoveMinConfidencePct ||
+                                before.premoveResponseDelayMs != updated.premoveResponseDelayMs
+                            if (keepScreenChanged) {
+                                lifecycleScope.launch { prefsRepo.setKeepScreenOnMode(updated.keepScreenOnMode) }
+                                applyKeepScreenOn()
+                            }
+                            if (premoveChanged) {
+                                lifecycleScope.launch {
+                                    prefsRepo.setPremoveConfig(
+                                        updated.premoveMode,
+                                        updated.premoveMaxPredictions,
+                                        updated.premoveMinConfidencePct,
+                                        updated.premoveResponseDelayMs
+                                    )
+                                }
+                                onPremovePreferencesChanged(before, updated)
+                            }
                             val engineChanged = before.maiaHumanLookahead != updated.maiaHumanLookahead ||
                                 before.maiaProOpponentLock != updated.maiaProOpponentLock ||
                                 before.maiaLookaheadCandidates != updated.maiaLookaheadCandidates ||
@@ -974,10 +1021,14 @@ class WebChessActivity : ComponentActivity() {
         rootContainer.addView(arrowCanvas)
         rootContainer.addView(composeHud)
         setContentView(rootContainer)
+        applyKeepScreenOn()
+        startPremoveWatchLoop()
 
         lifecycleScope.launch(Dispatchers.Default) { OpeningBook.prewarm() }
         lifecycleScope.launch {
             currentPrefs = prefsRepo.preferencesFlow.first()
+            hudState = hudState.copy(prefs = currentPrefs)
+            applyKeepScreenOn()
             val preSlots = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 modelManager.refreshStatus()
                 modelManager.getAllSlotStatuses()
@@ -1001,6 +1052,7 @@ class WebChessActivity : ComponentActivity() {
                     isSwitchingModel = false
                 )
                 updateHudFromAnalysis(lastAnalysis)
+                applyKeepScreenOn()
             }
         }
 
@@ -1021,6 +1073,7 @@ class WebChessActivity : ComponentActivity() {
                     updateHudFromAnalysis(res)
                 }
                 maybeAutoPlay(res)
+                if (!res.isAnalyzing) maybeScheduleAutoPremove()
             }
         }
 
@@ -1317,11 +1370,13 @@ class WebChessActivity : ComponentActivity() {
             hasMaiaInsight = hudState.maiaInsightNote != null,
             showOnBoardTelemetryHud = hudState.showOnBoardTelemetryHud,
             whiteKingSq = lastBoard?.findKing(com.maiavision.chess.Color.WHITE),
-            blackKingSq = lastBoard?.findKing(com.maiavision.chess.Color.BLACK)
+            blackKingSq = lastBoard?.findKing(com.maiavision.chess.Color.BLACK),
+            premoveArrow = premoveSession.blackArrowMove()
         )
     }
 
     private fun resetForNewGame() {
+        forceResetPremoveTracking()
         botJob?.cancel()
         botJob = null
         playNowJob?.cancel()
@@ -1360,10 +1415,12 @@ class WebChessActivity : ComponentActivity() {
             whiteWinPct = 50,
             reviewSummary = gameReview.summary()
         )
+        syncPremoveUi(force = true)
         pushCanvasState()
     }
 
     private fun resetStateAndLoad(url: String) {
+        forceResetPremoveTracking()
         val safeUrl = sanitizeChessUrl(url)
         if (hudState.botEnabled) pauseBot("Paused: Site changed")
         botSession.clearDispatchCooldown()
@@ -1400,6 +1457,7 @@ class WebChessActivity : ComponentActivity() {
             isReviewOpen = false,
             isChangelogOpen = false
         )
+        syncPremoveUi(force = true)
         arrowCanvas.resetEvalBar()
         lowClockAlerted = false
         lastMateAlertFen = ""
@@ -1736,6 +1794,13 @@ class WebChessActivity : ComponentActivity() {
      * running delay coroutine or stale cached analysis in control.
      */
     private fun restartBotTurnWithCurrentSettings(reanalyze: Boolean) {
+        if (reanalyze && (premoveSession.currentPhase() == PremovePhase.PREPARING || premoveSession.currentPhase() == PremovePhase.ARMED_SMART)) {
+            smartPremoveJob?.cancel()
+            premoveSession.forceReset()
+            lastSmartPreparedPositionKey = null
+            lastPremovePlanSummary = ""
+            syncPremoveUi(force = true)
+        }
         val shouldContinue = hudState.botEnabled && !hudState.botPaused
         playNowJob?.cancel()
         playNowJob = null
@@ -1783,6 +1848,9 @@ class WebChessActivity : ComponentActivity() {
         botJob = null
         val now = SystemClock.uptimeMillis()
         if (!enabled) {
+            premoveSession.forceReset()
+            smartPremoveJob?.cancel()
+            lastPremovePlanSummary = ""
             botSession.invalidateTurn(clearPendingMove = true)
             botDelayProgressFlow.value = 0f
             hudState = hudState.copy(
@@ -1791,6 +1859,8 @@ class WebChessActivity : ComponentActivity() {
                 botStatus = "OFF",
                 botStatusDetail = botUiText("Bot stopped", "বট বন্ধ আছে")
             )
+            applyKeepScreenOn()
+            syncPremoveUi(force = true)
             return
         }
         botSession.startTurn(now, analyzing = true)
@@ -1801,6 +1871,7 @@ class WebChessActivity : ComponentActivity() {
             botStatus = "ANALYZING",
             botStatusDetail = botUiText("Preparing board and engine...", "বোর্ড ও ইঞ্জিন প্রস্তুত হচ্ছে...")
         )
+        applyKeepScreenOn()
         reanalyzeCurrentPosition()
         maybeAutoPlay(lastAnalysis)
     }
@@ -1815,14 +1886,20 @@ class WebChessActivity : ComponentActivity() {
     private fun pauseBot(reason: String) {
         botJob?.cancel()
         botJob = null
+        smartPremoveJob?.cancel()
+        premoveSession.forceReset()
+        lastPremovePlanSummary = ""
         botSession.invalidateTurn(clearPendingMove = true)
         botDelayProgressFlow.value = 0f
-        if (!hudState.botEnabled) return
-        hudState = hudState.copy(
-            botPaused = true,
-            botStatus = "PAUSED",
-            botStatusDetail = reason
-        )
+        if (hudState.botEnabled) {
+            hudState = hudState.copy(
+                botPaused = true,
+                botStatus = "PAUSED",
+                botStatusDetail = reason
+            )
+        }
+        applyKeepScreenOn()
+        syncPremoveUi(force = true)
     }
 
     private fun toggleBotPause() {
@@ -1840,6 +1917,7 @@ class WebChessActivity : ComponentActivity() {
                 botStatus = "ANALYZING",
                 botStatusDetail = botUiText("Resuming...", "আবার শুরু হচ্ছে...")
             )
+            applyKeepScreenOn()
             reanalyzeCurrentPosition()
             maybeAutoPlay(lastAnalysis)
         } else {
@@ -1863,6 +1941,10 @@ class WebChessActivity : ComponentActivity() {
     }
 
     private fun playBestMoveNow() {
+        if (premoveSession.suppressesNormalAutoPlay()) {
+            Toast.makeText(this, botUiText("Site premove is still syncing — wait for turn update", "সাইটের প্রিমুভ সিঙ্ক হচ্ছে — অপেক্ষা করুন"), Toast.LENGTH_SHORT).show()
+            return
+        }
         val board = lastBoard ?: run {
             Toast.makeText(this, botUiText("Board is not ready yet", "বোর্ড এখনো প্রস্তুত নয়"), Toast.LENGTH_SHORT).show()
             return
@@ -1943,6 +2025,7 @@ class WebChessActivity : ComponentActivity() {
     }
 
     private fun maybeAutoPlay(res: AnalysisResult) {
+        if (premoveSession.suppressesNormalAutoPlay()) return
         if (!hudState.botEnabled || hudState.botPaused || botJob?.isActive == true) return
         if (hudState.manualTurnOverride != null || hudState.isReviewOpen || isFinishing) return
         val board = lastBoard ?: return
@@ -2156,36 +2239,37 @@ class WebChessActivity : ComponentActivity() {
 
     private fun onBotPositionChanged(transitionUci: String?, positionKey: String) {
         val active = hudState.botEnabled && !hudState.botPaused
-        val change = botSession.onPositionChanged(transitionUci, SystemClock.uptimeMillis(), active)
+        val now = SystemClock.uptimeMillis()
+        val change = botSession.onPositionChanged(transitionUci, now, active)
         botJob?.cancel()
         botJob = null
         botDelayProgressFlow.value = 0f
 
-        if (change.acceptedBotMove) {
+        val pEvent = lastBoard?.let { premoveSession.onPositionChanged(it, transitionUci, now, active) } ?: PremoveEvent.NONE
+        if (pEvent.type == PremoveEventType.NATIVE_CONFIRMED) {
+            pEvent.moveUci?.let { Move.fromUci(it)?.to }?.let { arrowCanvas.showBotMoveHighlight(it) }
+        } else if (change.acceptedBotMove) {
             val square = transitionUci?.let { Move.fromUci(it)?.to }
             if (square != null) arrowCanvas.showBotMoveHighlight(square)
         }
 
         val pending = change.previousPendingMoveUci
         val nextResponseMs = change.nextResponseMs ?: hudState.botLastResponseMs
-        val updatedRecent = if (change.acceptedBotMove && pending != null) {
+        val baseRecent = if (change.acceptedBotMove && pending != null) {
             (hudState.botRecentMoves + "✓ $pending (${nextResponseMs}ms)").takeLast(5)
         } else {
             hudState.botRecentMoves
         }
+        val updatedRecent = if (pEvent.type == PremoveEventType.NATIVE_CONFIRMED && pEvent.moveUci != null) {
+            (baseRecent + "✓ ${pEvent.moveUci} (premove)").takeLast(5)
+        } else baseRecent
 
-        if (!hudState.botEnabled) {
+        if (!hudState.botEnabled || hudState.botPaused) {
             hudState = hudState.copy(
                 botRecentMoves = updatedRecent,
                 botLastResponseMs = nextResponseMs
             )
-            return
-        }
-        if (hudState.botPaused) {
-            hudState = hudState.copy(
-                botRecentMoves = updatedRecent,
-                botLastResponseMs = nextResponseMs
-            )
+            syncPremoveUi(message = if (pEvent.type != PremoveEventType.NONE) pEvent.message.ifBlank { null } else null)
             return
         }
 
@@ -2194,14 +2278,35 @@ class WebChessActivity : ComponentActivity() {
         hudState = hudState.copy(
             botStatus = if (myTurn) "ANALYZING" else "WAITING",
             botStatusDetail = when {
-                board == null -> botUiText("Waiting for board sync...", "বোর্ড সিঙ্কের অপেক্ষা...")
+                board == null -> botUiText("Waiting for board sync...", "বোর্ড সিঙ্কের অপেক্ষা")
+                premoveSession.suppressesNormalAutoPlay() -> botUiText("Site premove pending — guarding turn sync", "সাইটের প্রিমুভ অপেক্ষায় — টার্ন সিঙ্ক হচ্ছে")
                 myTurn -> botUiText("Position updated — analyzing...", "পজিশন বদলেছে — বিশ্লেষণ হচ্ছে...")
                 else -> botUiText("Waiting for opponent's move", "প্রতিপক্ষের চালের অপেক্ষা")
             },
             botRecentMoves = updatedRecent,
             botLastResponseMs = nextResponseMs
         )
-        if (myTurn) maybeAutoPlay(lastAnalysis)
+
+        when (pEvent.type) {
+            PremoveEventType.FIRE_SMART -> handlePremoveEvent(pEvent)
+            PremoveEventType.NATIVE_CONFIRMED -> {
+                syncPremoveUi(message = pEvent.message)
+                hudState = hudState.copy(botStatusDetail = pEvent.message)
+                pushCanvasState()
+            }
+            PremoveEventType.NATIVE_EXPIRED_RESUME_BOT -> {
+                handlePremoveEvent(pEvent)
+            }
+            PremoveEventType.CANCELLED_SURPRISE -> {
+                syncPremoveUi(message = pEvent.message)
+                if (myTurn) maybeAutoPlay(lastAnalysis)
+            }
+            else -> {
+                syncPremoveUi()
+                if (myTurn && !premoveSession.suppressesNormalAutoPlay()) maybeAutoPlay(lastAnalysis)
+            }
+        }
+        if (pEvent.type == PremoveEventType.NONE) maybeScheduleAutoPremove()
     }
 
     private fun updateArrowCanvasVisibility() {
@@ -2212,7 +2317,392 @@ class WebChessActivity : ComponentActivity() {
             val wantColor = if (lastPlayerIsWhite) com.maiavision.chess.Color.WHITE else com.maiavision.chess.Color.BLACK
             board.sideToMove == wantColor
         }
-        arrowCanvas.visibility = if (hudState.arrowsEnabled && isMyTurn) View.VISIBLE else View.INVISIBLE
+        val hasBlackPremoveArrow = premoveSession.blackArrowUci() != null
+        // Premove is armed during the opponent's turn; keep the overlay visible for its black arrow.
+        arrowCanvas.visibility = if (hudState.arrowsEnabled && (isMyTurn || hasBlackPremoveArrow)) View.VISIBLE else View.INVISIBLE
+    }
+
+    private fun botColorForCurrentGame(): com.maiavision.chess.Color? = when (currentPrefs.botPlayMode) {
+        BotPlayMode.WHITE -> com.maiavision.chess.Color.WHITE
+        BotPlayMode.BLACK -> com.maiavision.chess.Color.BLACK
+        BotPlayMode.MY_SIDE -> if (lastActualPlayerIsWhite) com.maiavision.chess.Color.WHITE else com.maiavision.chess.Color.BLACK
+        BotPlayMode.BOTH -> null
+    }
+
+    private fun canArmPremoveNow(board: ChessBoard?): Boolean {
+        val b = board ?: return false
+        val ourColor = botColorForCurrentGame() ?: return false
+        return hudState.botEnabled && !hudState.botPaused &&
+            hudState.manualTurnOverride == null && !hudState.isReviewOpen && !isFinishing &&
+            b.sideToMove != ourColor && MoveGenerator.generateLegalMoves(b).isNotEmpty()
+    }
+
+    private fun applyKeepScreenOn() {
+        if (isDestroyed) return
+        val shouldKeep = when (currentPrefs.keepScreenOnMode) {
+            KeepScreenOnMode.OFF -> false
+            KeepScreenOnMode.WHILE_BOT_ACTIVE -> hudState.botEnabled && !hudState.botPaused
+            KeepScreenOnMode.ON_CHESS_PAGE -> !isFinishing
+        }
+        if (shouldKeep) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        rootContainerRef?.keepScreenOn = shouldKeep
+    }
+
+    private fun onPremovePreferencesChanged(before: OverlayPreferences, updated: OverlayPreferences) {
+        if (before.premoveMode != updated.premoveMode) {
+            smartPremoveJob?.cancel()
+            premoveDebounceJob?.cancel()
+            premoveSession.forceReset()
+            lastSmartPreparedPositionKey = null
+            lastSuggestionPositionKey = null
+            lastPremovePlanSummary = ""
+            syncPremoveUi(force = true)
+            when (updated.premoveMode) {
+                PremoveMode.SMART -> startSmartPremoveFromUi(userInitiated = false)
+                PremoveMode.MANUAL -> loadManualPremoveSuggestions(force = true)
+                PremoveMode.OFF -> hudState = hudState.copy(premoveStatus = "Premove off", premovePlanSummary = "", premoveSuggestions = emptyList())
+            }
+        } else if (before.premoveMaxPredictions != updated.premoveMaxPredictions ||
+            before.premoveMinConfidencePct != updated.premoveMinConfidencePct
+        ) {
+            if (updated.premoveMode == PremoveMode.SMART) {
+                smartPremoveJob?.cancel()
+                premoveSession.forceReset()
+                lastSmartPreparedPositionKey = null
+                startSmartPremoveFromUi(userInitiated = false)
+            }
+        }
+    }
+
+    private fun startPremoveWatchLoop() {
+        premoveWatchJob?.cancel()
+        premoveWatchJob = lifecycleScope.launch {
+            while (isActive) {
+                delay(120L)
+                val grace = if (isBotBulletFastMode()) 650L else 900L
+                val event = premoveSession.onTick(
+                    board = lastBoard,
+                    nowMs = SystemClock.uptimeMillis(),
+                    active = hudState.botEnabled && !hudState.botPaused,
+                    nativeGraceMs = grace
+                )
+                if (event.type != PremoveEventType.NONE) handlePremoveEvent(event) else syncPremoveUi()
+            }
+        }
+    }
+
+    private fun syncPremoveUi(message: String? = null, force: Boolean = false) {
+        val snap = premoveSession.snapshot()
+        if (snap.phase == PremovePhase.IDLE) lastPremovePlanSummary = ""
+        val status = message ?: premoveSession.statusText()
+        val signature = "${snap.phase}|${snap.blackArrowUci}|${snap.optionCount}|$status|$lastPremovePlanSummary|${hudState.premoveSuggestions.joinToString { it.uci }}"
+        if (!force && signature == lastPremoveUiSignature) return
+        lastPremoveUiSignature = signature
+        hudState = hudState.copy(
+            premoveStatus = status,
+            premovePlanSummary = lastPremovePlanSummary,
+            premoveArmed = snap.phase == PremovePhase.ARMED_SMART || (snap.phase == PremovePhase.SITE_QUEUED && snap.blackArrowUci != null),
+            premovePreparing = snap.phase == PremovePhase.PREPARING
+        )
+        updateArrowCanvasVisibility()
+        pushCanvasState()
+    }
+
+    private fun forceResetPremoveTracking() {
+        smartPremoveJob?.cancel()
+        premoveDebounceJob?.cancel()
+        manualSuggestionJob?.cancel()
+        premoveSession.forceReset()
+        lastSmartPreparedPositionKey = null
+        lastSuggestionPositionKey = null
+        lastPremovePlanSummary = ""
+        syncPremoveUi(force = true)
+    }
+
+    private fun maybeScheduleAutoPremove() {
+        val board = lastBoard ?: return
+        val positionKey = PremoveSession.positionKey(board.toFen())
+        if (!canArmPremoveNow(board)) {
+            if (currentPrefs.premoveMode == PremoveMode.MANUAL && !premoveSession.suppressesNormalAutoPlay() && !hudState.premoveSuggestions.isEmpty()) {
+                hudState = hudState.copy(premoveSuggestions = emptyList())
+            }
+            return
+        }
+        when (currentPrefs.premoveMode) {
+            PremoveMode.SMART -> {
+                if (premoveSession.currentPhase() == PremovePhase.IDLE && lastSmartPreparedPositionKey != positionKey) {
+                    premoveDebounceJob?.cancel()
+                    premoveDebounceJob = lifecycleScope.launch {
+                        delay(350L)
+                        if (!isDestroyed && currentPrefs.premoveMode == PremoveMode.SMART && premoveSession.currentPhase() == PremovePhase.IDLE) {
+                            startSmartPremoveInternal(userInitiated = false)
+                        }
+                    }
+                }
+            }
+            PremoveMode.MANUAL -> {
+                if (lastSuggestionPositionKey != positionKey) loadManualPremoveSuggestions(force = false)
+            }
+            PremoveMode.OFF -> Unit
+        }
+    }
+
+    private fun startSmartPremoveFromUi(userInitiated: Boolean) {
+        if (userInitiated) lastSmartPreparedPositionKey = null
+        startSmartPremoveInternal(userInitiated = userInitiated)
+    }
+
+    private fun startSmartPremoveInternal(userInitiated: Boolean) {
+        val board = lastBoard
+        if (board == null || !engineCoordinator.isMaiaLoaded) {
+            if (userInitiated) Toast.makeText(this, "Maia model is not loaded yet", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!canArmPremoveNow(board)) {
+            if (userInitiated) {
+                val msg = if (currentPrefs.botPlayMode == BotPlayMode.BOTH) {
+                    "Smart premove is for single-side bot modes, not Bot vs Bot"
+                } else if (!hudState.botEnabled || hudState.botPaused) {
+                    "Start and resume Bot first to use premove"
+                } else {
+                    "Smart premove is available during the opponent's turn"
+                }
+                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        if (!userInitiated && premoveSession.currentPhase() != PremovePhase.IDLE) return
+        val positionKey = PremoveSession.positionKey(board.toFen())
+        val token = premoveSession.beginSmartPreparation(board, SystemClock.uptimeMillis())
+        if (token < 0L) return
+        syncPremoveUi(message = botUiText("Maia is predicting opponent replies and preparing premove...", "Maia প্রতিপক্ষের চাল অনুমান করে প্রিমুভ তৈরি করছে..."), force = true)
+
+        smartPremoveJob = lifecycleScope.launch {
+            val options = try {
+                engineCoordinator.prepareSmartPremoveOptions(
+                    board = board,
+                    history = historyBuffer.toList(),
+                    prefs = currentPrefs,
+                    opponentRating = hudState.opponentRating,
+                    ourSideIsWhite = (botColorForCurrentGame() ?: board.sideToMove.opposite()) == com.maiavision.chess.Color.WHITE,
+                    maxPredictions = currentPrefs.premoveMaxPredictions,
+                    minConfidencePct = currentPrefs.premoveMinConfidencePct
+                )
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                emptyList()
+            }
+            if (isDestroyed) return@launch
+            val current = lastBoard
+            if (current == null || PremoveSession.positionKey(current.toFen()) != positionKey || !canArmPremoveNow(current)) {
+                premoveSession.forceReset()
+                syncPremoveUi(message = "Premove cancelled — position or bot state changed", force = true)
+                return@launch
+            }
+            val armed = premoveSession.armSmart(token, current, options, SystemClock.uptimeMillis())
+            if (armed) {
+                lastSmartPreparedPositionKey = positionKey
+                lastPremovePlanSummary = options.take(3).joinToString("  •  ") {
+                    "If ${it.opponentUci} → ${it.responseUci} (${(it.opponentProbability * 100f).toInt().coerceAtLeast(1)}%)"
+                }
+                syncPremoveUi(force = true)
+            } else {
+                // Avoid re-running failed preparation on every deferred UI analysis emission for the same FEN.
+                lastSmartPreparedPositionKey = positionKey
+                syncPremoveUi(message = "Smart premove could not arm — normal bot active", force = true)
+            }
+        }
+    }
+
+    private fun loadManualPremoveSuggestions(force: Boolean) {
+        val board = lastBoard ?: return
+        val positionKey = PremoveSession.positionKey(board.toFen())
+        if (!force && (lastSuggestionPositionKey == positionKey || manualSuggestionJob?.isActive == true)) return
+        if (!canArmPremoveNow(board)) {
+            hudState = hudState.copy(premoveSuggestions = emptyList())
+            return
+        }
+        manualSuggestionJob?.cancel()
+        lastSuggestionPositionKey = positionKey
+        val ourColor = botColorForCurrentGame() ?: return
+        manualSuggestionJob = lifecycleScope.launch {
+            val recs = try {
+                engineCoordinator.suggestOurPremoveMoves(
+                    board = board,
+                    history = historyBuffer.toList(),
+                    ourSideIsWhite = ourColor == com.maiavision.chess.Color.WHITE,
+                    prefs = currentPrefs,
+                    opponentRating = hudState.opponentRating,
+                    limit = 3
+                )
+            } catch (_: Exception) { emptyList() }
+            if (isDestroyed) return@launch
+            val current = lastBoard
+            if (current == null || PremoveSession.positionKey(current.toFen()) != positionKey || currentPrefs.premoveMode != PremoveMode.MANUAL) return@launch
+            val ourTurnBoard = if (current.sideToMove == ourColor) current else current.withSideToMove(ourColor)
+            val items = recs.map { rec ->
+                val san = BoardInsightsAnalyzer.moveToSan(ourTurnBoard, rec.move)
+                PreMovePreviewItem(
+                    uci = rec.move.toUci(),
+                    tier = MoveBadgeTier.GOOD,
+                    evalLabel = rec.tagText,
+                    accentHex = "#111111",
+                    ratingBadge = rec.elo?.toString() ?: currentPrefs.maiaElo1.toString(),
+                    sanMove = san,
+                    probFraction = (rec.probability ?: 0.2f).coerceIn(0.05f, 1f),
+                    isTopChoice = rec.move == recs.firstOrNull()?.move
+                )
+            }
+            hudState = hudState.copy(premoveSuggestions = items)
+            syncPremoveUi(force = true)
+        }
+    }
+
+    private fun armManualPremoveFromInput(input: String) {
+        val board = lastBoard ?: run {
+            Toast.makeText(this, "Board is not ready yet", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!engineCoordinator.isMaiaLoaded) {
+            Toast.makeText(this, "Load a Maia ONNX model before premoving", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val ourColor = botColorForCurrentGame()
+        if (ourColor == null || !canArmPremoveNow(board)) {
+            val msg = if (!hudState.botEnabled || hudState.botPaused) {
+                "Start and resume Bot to arm Manual premove"
+            } else {
+                "Manual premove can be armed only on the opponent's turn"
+            }
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+            return
+        }
+        val move = PremoveSession.resolveManualMove(board, ourColor, input)
+        if (move == null) {
+            Toast.makeText(this, "Invalid move for your side: ${input.ifBlank { "(empty)" }}", Toast.LENGTH_SHORT).show()
+            syncPremoveUi(message = "Manual premove invalid: enter legal UCI (e2e4) or SAN (Nf3)", force = true)
+            return
+        }
+
+        smartPremoveJob?.cancel()
+        botJob?.cancel()
+        botJob = null
+        botDelayProgressFlow.value = 0f
+
+        val promotionChar = move.promotion?.promoChar?.toString() ?: ""
+        // Bypass BotGameSession/current-side API checks and send native touch-drag so the site's own premove handles it.
+        val sent = performNativeBoardDrag(move, promotionChar)
+        if (!sent) {
+            Toast.makeText(this, "Board geometry is not ready for premove drag", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val ok = premoveSession.markManualSiteQueued(board, ourColor == com.maiavision.chess.Color.WHITE, move, SystemClock.uptimeMillis())
+        if (ok) {
+            val san = BoardInsightsAnalyzer.moveToSan(board.withSideToMove(ourColor), move)
+            syncPremoveUi(message = "Manual premove armed: $san (${move.toUci()}) · black arrow active", force = true)
+            hudState = hudState.copy(botStatusDetail = botUiText("Premove queued on site: $san", "সাইটে প্রিমুভ কিউ হয়েছে: $san"))
+            Toast.makeText(this, "Premove armed: $san (black arrow)", Toast.LENGTH_SHORT).show()
+        } else {
+            syncPremoveUi(message = "Manual premove was not queued (turn changed)", force = true)
+        }
+    }
+
+    private fun cancelPremoveFromUi() {
+        when (premoveSession.currentPhase()) {
+            PremovePhase.SITE_QUEUED -> {
+                webView.evaluateJavascript(
+                    """(function(){
+                      try {
+                        var b = document.querySelector('wc-chess-board, chess-board');
+                        var g = b && b.game;
+                        if (g && typeof g.cancelPremove === 'function') { g.cancelPremove(); return 'method'; }
+                        if (g && typeof g.clearPremove === 'function') { g.clearPremove(); return 'method'; }
+                      } catch (e) {}
+                      var btn = document.querySelector('[data-cy="cancel-premove"], .cancel-premove, .premove-cancel');
+                      if (btn) { btn.click(); return 'button'; }
+                      return 'none';
+                    })()""".trimIndent()
+                ) { result ->
+                    if (isDestroyed) return@evaluateJavascript
+                    val cleanResult = result?.trim('"') ?: "none"
+                    if (cleanResult == "method" || cleanResult == "button") {
+                        premoveSession.confirmSiteCancelCompleted()
+                        lastPremovePlanSummary = ""
+                        syncPremoveUi(message = "Manual premove cancelled on site", force = true)
+                        if (hudState.botEnabled && !hudState.botPaused && lastBoard != null &&
+                            BotMoveSelector.isBotTurn(lastBoard!!, currentPrefs.botPlayMode, lastActualPlayerIsWhite)
+                        ) restartBotTurnWithCurrentSettings(reanalyze = true)
+                    } else {
+                        premoveSession.requestSiteCancelGuard()
+                        syncPremoveUi(message = "Cancel requested — guarding until opponent move to avoid double move", force = true)
+                    }
+                }
+            }
+            else -> {
+                smartPremoveJob?.cancel()
+                premoveDebounceJob?.cancel()
+                premoveSession.forceReset()
+                lastSmartPreparedPositionKey = null
+                lastPremovePlanSummary = ""
+                syncPremoveUi(message = "Premove cancelled by user", force = true)
+            }
+        }
+    }
+
+    private fun handlePremoveEvent(event: PremoveEvent) {
+        when (event.type) {
+            PremoveEventType.FIRE_SMART -> {
+                val board = lastBoard
+                val moveUci = event.moveUci
+                val mv = moveUci?.let { Move.fromUci(it) }
+                if (board == null || mv == null || !hudState.botEnabled || hudState.botPaused ||
+                    !BotMoveSelector.isBotTurn(board, currentPrefs.botPlayMode, lastActualPlayerIsWhite)
+                ) {
+                    syncPremoveUi(message = "Smart premove cancelled before dispatch", force = true)
+                    return
+                }
+                val legal = MoveGenerator.generateLegalMoves(board).firstOrNull { it.toUci() == moveUci }
+                    ?: MoveGenerator.generateLegalMoves(board).firstOrNull { it.from == mv.from && it.to == mv.to }
+                if (legal == null) {
+                    syncPremoveUi(message = "Smart premove skipped — response no longer legal", force = true)
+                    if (hudState.botEnabled && !hudState.botPaused) restartBotTurnWithCurrentSettings(reanalyze = true)
+                    return
+                }
+                lastPremovePlanSummary = ""
+                syncPremoveUi(message = "Smart premove triggered: ${legal.toUci()}", force = true)
+                startBotMoveJob(
+                    board = board,
+                    positionKey = board.toFen(),
+                    move = legal,
+                    delayMs = currentPrefs.premoveResponseDelayMs.coerceIn(0, 1000).toLong(),
+                    sourceLabel = "Smart Premove",
+                    extraDetail = event.message,
+                    analysisForLabel = lastAnalysis
+                )
+            }
+            PremoveEventType.NATIVE_CONFIRMED -> {
+                syncPremoveUi(message = event.message, force = true)
+                hudState = hudState.copy(botStatusDetail = event.message)
+            }
+            PremoveEventType.NATIVE_EXPIRED_RESUME_BOT -> {
+                lastPremovePlanSummary = ""
+                syncPremoveUi(message = event.message, force = true)
+                if (hudState.botEnabled && !hudState.botPaused) {
+                    val board = lastBoard
+                    if (board != null && BotMoveSelector.isBotTurn(board, currentPrefs.botPlayMode, lastActualPlayerIsWhite)) {
+                        restartBotTurnWithCurrentSettings(reanalyze = true)
+                    }
+                }
+            }
+            else -> {
+                syncPremoveUi(message = event.message.ifBlank { null }, force = true)
+            }
+        }
     }
 
     private fun analysisPrefsForCurrentMode(): OverlayPreferences {
@@ -2459,6 +2949,11 @@ class WebChessActivity : ComponentActivity() {
             maiaLookaheadPolicyPct = d.maiaLookaheadPolicyPct,
             maiaValueScoring = d.maiaValueScoring,
             blunderShieldEnabled = d.blunderShieldEnabled,
+            premoveMode = d.premoveMode,
+            premoveMaxPredictions = d.premoveMaxPredictions,
+            premoveMinConfidencePct = d.premoveMinConfidencePct,
+            premoveResponseDelayMs = d.premoveResponseDelayMs,
+            keepScreenOnMode = d.keepScreenOnMode,
             speedPreset = SpeedPreset.AUTO
         )
         currentPrefs = reset
@@ -2468,8 +2963,12 @@ class WebChessActivity : ComponentActivity() {
             activeBotPresetId = "",
             botStatusDetail = botUiText("Bot settings reset to defaults", "বট সেটিংস ডিফল্টে ফিরেছে")
         )
+        forceResetPremoveTracking()
+        applyKeepScreenOn()
         lifecycleScope.launch {
             prefsRepo.applyFullBotConfig(reset)
+            prefsRepo.setPremoveConfig(reset.premoveMode, reset.premoveMaxPredictions, reset.premoveMinConfidencePct, reset.premoveResponseDelayMs)
+            prefsRepo.setKeepScreenOnMode(reset.keepScreenOnMode)
             prefsRepo.setArrowVisibility(
                 blunderShieldEnabled = reset.blunderShieldEnabled,
                 maiaHumanLookahead = reset.maiaHumanLookahead,
@@ -3239,6 +3738,7 @@ class WebChessActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        applyKeepScreenOn()
         if (rootRefresh144 && hudState.rootAvailable == true) {
             lifecycleScope.launch(Dispatchers.IO) {
                 RootTurboManager.applyRefreshRate144Lock(true)
@@ -3249,6 +3749,8 @@ class WebChessActivity : ComponentActivity() {
     override fun onPause() {
         if (hudState.botEnabled && !hudState.botPaused) {
             pauseBot("Paused: App went to background")
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
         if (rootRefresh144) {
             kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
@@ -3258,7 +3760,18 @@ class WebChessActivity : ComponentActivity() {
         super.onPause()
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) applyKeepScreenOn()
+    }
+
     override fun onDestroy() {
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        premoveWatchJob?.cancel()
+        smartPremoveJob?.cancel()
+        premoveDebounceJob?.cancel()
+        manualSuggestionJob?.cancel()
+        premoveSession.forceReset()
         isDestroyed = true
         botJob?.cancel()
         botJob = null
@@ -4376,6 +4889,13 @@ private class WebBoardArrowView(context: Context) : View(context) {
     private var boardRect = Rect()
     private var isFlipped = false
     private var analysis = AnalysisResult()
+    private var premoveArrowMove: Move? = null
+    private val premoveWhiteOutlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+        color = Color.argb(235, 255, 255, 255)
+    }
     private var prefs = OverlayPreferences()
     private var showMultiPv = true
     var isTimeScramble = false
@@ -4750,8 +5270,10 @@ private class WebBoardArrowView(context: Context) : View(context) {
         hasMaiaInsight: Boolean = false,
         showOnBoardTelemetryHud: Boolean = true,
         whiteKingSq: Square? = null,
-        blackKingSq: Square? = null
+        blackKingSq: Square? = null,
+        premoveArrow: Move? = null
     ) {
+        this.premoveArrowMove = premoveArrow
         this.palette = palette
         analysis = res
         prefs = p
@@ -4970,6 +5492,8 @@ private class WebBoardArrowView(context: Context) : View(context) {
                 }
             }
         }
+
+        premoveArrowMove?.let { drawPremoveBlackArrow(canvas, it, sqSize) }
 
         // Tactical Fork / Pin micro-badges
         for (motif in tacticalMotifs) {
@@ -5736,6 +6260,35 @@ private class WebBoardArrowView(context: Context) : View(context) {
         return (boardRect.left + (col + 0.5f) * sqW) to (boardRect.top + (row + 0.5f) * sqH)
     }
 
+    private fun drawPremoveBlackArrow(canvas: Canvas, move: Move, sqSize: Float) {
+        val (tx, ty) = squareCenter(move.to)
+        // Pure solid black arrow (#000000), crisp white outer edge so it also reads on dark squares.
+        drawCustomArrow(
+            canvas, move, Color.BLACK, 0f, sqSize, 1.0f, 1.08f,
+            dashed = false, solidBlack = true, opaque = true, registerForTap = false
+        )
+
+        val text = "PREMOVE ${move.toUci()}"
+        badgeTextPaint.textSize = (sqSize * 0.21f).coerceIn(15f, 26f)
+        val tw = badgeTextPaint.measureText(text)
+        val padH = sqSize * 0.12f
+        val padV = sqSize * 0.08f
+        val pillW = tw + padH * 2f
+        val pillH = badgeTextPaint.textSize + padV * 2f
+        val rect = resolveNonOverlappingTagRect(tx, ty, sqSize, pillW, pillH)
+        val prevBg = badgeBgPaint.color
+        val prevStroke = badgeBorderPaint.strokeWidth
+        badgeBgPaint.color = Color.BLACK
+        canvas.drawRoundRect(rect, pillH / 2f, pillH / 2f, badgeBgPaint)
+        badgeBgPaint.color = prevBg
+        badgeBorderPaint.color = Color.WHITE
+        badgeBorderPaint.strokeWidth = (resources.displayMetrics.density * 1.3f).coerceIn(1.2f, 3f)
+        canvas.drawRoundRect(rect, pillH / 2f, pillH / 2f, badgeBorderPaint)
+        badgeBorderPaint.strokeWidth = prevStroke
+        badgeTextPaint.color = Color.WHITE
+        canvas.drawText(text, rect.left + padH, rect.centerY() + badgeTextPaint.textSize * 0.34f, badgeTextPaint)
+    }
+
     private fun drawCustomArrow(
         canvas: Canvas,
         move: Move,
@@ -5744,7 +6297,10 @@ private class WebBoardArrowView(context: Context) : View(context) {
         sqSize: Float,
         alphaScale: Float,
         widthScale: Float,
-        dashed: Boolean = false
+        dashed: Boolean = false,
+        solidBlack: Boolean = false,
+        opaque: Boolean = false,
+        registerForTap: Boolean = true
     ) {
         val (fx, fy) = squareCenter(move.from)
         val (tx, ty) = squareCenter(move.to)
@@ -5754,7 +6310,7 @@ private class WebBoardArrowView(context: Context) : View(context) {
         val perpX = -dy / dist * lateralOffset
         val perpY = dx / dist * lateralOffset
 
-        val alpha = (prefs.arrowOpacity.coerceIn(0.45f, 1f) * 244 * alphaScale).toInt().coerceIn(110, 255)
+        val alpha = if (opaque) 255 else (prefs.arrowOpacity.coerceIn(0.45f, 1f) * 244 * alphaScale).toInt().coerceIn(110, 255)
         val r = Color.red(baseColor)
         val g = Color.green(baseColor)
         val b = Color.blue(baseColor)
@@ -5878,36 +6434,49 @@ private class WebBoardArrowView(context: Context) : View(context) {
         unifiedArrowRimPaint.color = Color.argb((alpha * 0.46f).toInt(), 8, 12, 20)
         unifiedArrowRimPaint.strokeWidth = (sqSize * 0.036f).coerceIn(2.0f, 3.8f)
         canvas.drawPath(arrowPath, unifiedArrowRimPaint)
+        if (solidBlack) {
+            premoveWhiteOutlinePaint.strokeWidth = (sqSize * 0.048f).coerceIn(3f, 5.5f)
+            canvas.drawPath(arrowPath, premoveWhiteOutlinePaint)
+        }
 
         // 3. Vivid solid LinearGradient fill (rich saturated tail -> luminous glowing head)
-        val tailColor = Color.argb((alpha * 0.94f).toInt(), (r * 0.94f).toInt(), (g * 0.94f).toInt(), (b * 0.94f).toInt())
-        val tipR = (r + (255 - r) * 0.16f).toInt().coerceAtMost(255)
-        val tipG = (g + (255 - g) * 0.16f).toInt().coerceAtMost(255)
-        val tipB = (b + (255 - b) * 0.16f).toInt().coerceAtMost(255)
-        val tipColor = Color.argb(alpha, tipR, tipG, tipB)
-        // v21.1 CRITICAL FIX: Always reset Paint.alpha = 255 before shader so LinearGradient colors render at true full opacity!
-        unifiedArrowFillPaint.alpha = 255
-        unifiedArrowFillPaint.shader = LinearGradient(
-            gradStartX, gradStartY, gradEndX, gradEndY,
-            tailColor, tipColor, Shader.TileMode.CLAMP
-        )
-        canvas.drawPath(arrowPath, unifiedArrowFillPaint)
-        unifiedArrowFillPaint.shader = null
+        if (solidBlack) {
+            unifiedArrowFillPaint.shader = null
+            unifiedArrowFillPaint.alpha = 255
+            unifiedArrowFillPaint.color = Color.BLACK
+            canvas.drawPath(arrowPath, unifiedArrowFillPaint)
+        } else {
+            val tailColor = Color.argb((alpha * 0.94f).toInt(), (r * 0.94f).toInt(), (g * 0.94f).toInt(), (b * 0.94f).toInt())
+            val tipR = (r + (255 - r) * 0.16f).toInt().coerceAtMost(255)
+            val tipG = (g + (255 - g) * 0.16f).toInt().coerceAtMost(255)
+            val tipB = (b + (255 - b) * 0.16f).toInt().coerceAtMost(255)
+            val tipColor = Color.argb(alpha, tipR, tipG, tipB)
+            // Always reset Paint.alpha = 255 before shader so LinearGradient colors render at true full opacity.
+            unifiedArrowFillPaint.alpha = 255
+            unifiedArrowFillPaint.shader = LinearGradient(
+                gradStartX, gradStartY, gradEndX, gradEndY,
+                tailColor, tipColor, Shader.TileMode.CLAMP
+            )
+            canvas.drawPath(arrowPath, unifiedArrowFillPaint)
+            unifiedArrowFillPaint.shader = null
+        }
 
         // 4. Crisp subtle specular rim highlight
         unifiedArrowRimPaint.color = Color.argb((alpha * 0.44f).toInt(), 255, 255, 255)
         unifiedArrowRimPaint.strokeWidth = 1.5f
         canvas.drawPath(arrowPath, unifiedArrowRimPaint)
 
-        // Register solid arrows only; dashed "Don't Play" arrows never trigger a move.
-        val poolIndex = renderedArrows.size
-        val savedPath = if (poolIndex < savedArrowPaths.size) {
-            savedArrowPaths[poolIndex]
-        } else {
-            Path().also { savedArrowPaths.add(it) }
+        // Register solid arrows only; premove indicator arrows never dispatch a move on tap.
+        if (registerForTap) {
+            val poolIndex = renderedArrows.size
+            val savedPath = if (poolIndex < savedArrowPaths.size) {
+                savedArrowPaths[poolIndex]
+            } else {
+                Path().also { savedArrowPaths.add(it) }
+            }
+            savedPath.set(arrowPath)
+            renderedArrows.add(RenderedArrow(move, savedPath))
         }
-        savedPath.set(arrowPath)
-        renderedArrows.add(RenderedArrow(move, savedPath))
     }
 
     /**

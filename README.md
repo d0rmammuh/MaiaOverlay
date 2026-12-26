@@ -2,10 +2,16 @@
 
 **Maia Vision** (`com.maiavision`) is a native Android (Kotlin + Jetpack Compose) Chess AI Studio for **Chess.com** and **Lichess.org** powered exclusively by **Maia-3 ONNX** inside a Liquid Glass interface.
 
-> **Latest Release:** `v23.1.0` • **Author:** `@Dormammuh`
+> **Latest Release:** `v23.5` • **Author:** `@Dormammuh`
 
 ## Key Features
 
+- **Keep Screen On & Premove (`v23.5`)**
+  - **Keep Screen On:** three persistent modes — Off, **While Bot Active** (default) and On Chess Page. Uses Android `FLAG_KEEP_SCREEN_ON` so screen timeout no longer turns the display off mid-game (and no `WAKE_LOCK` permission is needed). Leaving the app still pauses the bot safely.
+  - **Smart Premove:** during the opponent's turn Maia predicts the top opponent replies (configurable 1–3 predictions and confidence threshold), precomputes our response with Maia Policy + Value, and arms only verified legal plans. The move fires after the response delay only if the opponent's move and exact resulting position key match; a surprise move cancels immediately.
+  - **Manual Premove:** choose one of Maia's next-turn suggestions or enter UCI/SAN (including exact underpromotion). Armed on the opponent's turn, it sends a native touch-drag premove to the site's own premove queue. A separate `PremoveSession` suppresses normal auto-play until our premove is confirmed or a grace timeout resumes normal play, preventing double moves.
+  - **Black Premove Arrow:** armed premoves draw a solid `#000000` arrow with a crisp white outer outline and `PREMOVE` tag. The arrow overlay stays visible on opponent turns even when `My Turn Only` is on. Cancel from the Bot tab; native site cancellation falls back to a turn-sync guard when needed.
+  - Settings: `Premove` card in Bot tab (Off / Smart / Manual, Prepare Now, Arm/Cancel, sliders) and `Keep Screen On` selector directly in Quick Controls.
 - **Maia-Only Neural Engine (`v23.1.0`)**
   - A single local ONNX engine handles every engine task: candidate policy, Value-head candidate scoring, 2-ply opponent-reply lookahead, evaluation bar/WDL, predicted continuation line, threat fallback and move review evaluations.
   - No external chess binary, background engine process or cloud evaluation service is bundled or started.

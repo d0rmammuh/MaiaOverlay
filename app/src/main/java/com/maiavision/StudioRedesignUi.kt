@@ -128,6 +128,8 @@ import com.maiavision.assets.MaiaSlotStatus
 import com.maiavision.data.BotEngineStyle
 import com.maiavision.data.BotPlayMode
 import com.maiavision.data.OverlayPreferences
+import com.maiavision.data.PremoveMode
+import com.maiavision.data.KeepScreenOnMode
 import com.maiavision.data.SpeedPreset
 import com.maiavision.engine.MaiaDiagnosticsSnapshot
 import kotlin.math.roundToInt
@@ -532,7 +534,8 @@ internal fun ProSettingsDrawer(
                                                 onDeleteCustomBotPreset = onDeleteCustomBotPreset,
                                                 onResetBotSettings = onResetBotSettings,
                                                 onElo1Change = onElo1Change,
-                                                onEloCommit = onEloCommit
+                                                onEloCommit = onEloCommit,
+                                                onTogglePref = onTogglePref
                                             )
 
                                             else -> ProDisplayTab(
@@ -1670,7 +1673,8 @@ private fun ProBotTab(
     onDeleteCustomBotPreset: (String) -> Unit,
     onResetBotSettings: () -> Unit,
     onElo1Change: (Int) -> Unit,
-    onEloCommit: () -> Unit
+    onEloCommit: () -> Unit,
+    onTogglePref: ((OverlayPreferences) -> OverlayPreferences) -> Unit
 ) {
     val clockState by clockFlow.collectAsState()
     val botProgress by delayProgressFlow.collectAsState()
@@ -1847,6 +1851,220 @@ private fun ProBotTab(
             onValueChange = onBotDelayChange,
             onFinished = onBotDelayCommit
         )
+
+        HorizontalDivider(color = MvColors.Divider, thickness = 1.dp)
+        ProMiniLabel(if (bn) "স্ক্রিন অন রাখুন (Keep Screen On)" else "Keep Screen On")
+        ProSegmentedControl(
+            options = listOf("Off", "Bot Active", "On Page"),
+            selectedIndex = KeepScreenOnMode.entries.indexOf(state.prefs.keepScreenOnMode).coerceAtLeast(0),
+            onSelect = { idx ->
+                KeepScreenOnMode.entries.getOrNull(idx)?.let { mode ->
+                    onTogglePref { it.copy(keepScreenOnMode = mode) }
+                }
+            }
+        )
+        Text(
+            text = if (bn) "Bot Active: বট চললে স্ক্রিন অফ হবে না। অ্যাপ ছেড়ে গেলে বট আগের নিয়মে pause থাকে।"
+                else "Bot Active keeps the display awake during bot play. Leaving the app still pauses the bot for safety.",
+            color = MvColors.TextSecondary,
+            fontSize = 10.5.sp,
+            lineHeight = 14.sp
+        )
+    }
+
+    // Premove card: Smart Auto (Maia prediction) and Manual (native site premove via touch drag).
+    ProSectionCard(heading = if (bn) "প্রিমুভ — কালো অ্যারো (Premove)" else "Premove — Black Arrow") {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(15.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(ComposeColor(0xFF000000))
+                    .border(1.5.dp, ComposeColor.White, RoundedCornerShape(3.dp))
+            )
+            Text(
+                text = if (bn) "অ্যারো রঙ: কালো (Black)" else "Premove arrow color: Solid Black",
+                color = MvColors.TextPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        ProSegmentedControl(
+            options = listOf("Off", "Smart", "Manual"),
+            selectedIndex = PremoveMode.entries.indexOf(state.prefs.premoveMode).coerceAtLeast(0),
+            onSelect = { idx ->
+                PremoveMode.entries.getOrNull(idx)?.let { mode ->
+                    onTogglePref { it.copy(premoveMode = mode) }
+                }
+            }
+        )
+        Text(
+            text = state.premoveStatus,
+            color = if (state.premoveArmed || state.premovePreparing) MvColors.SuccessGreen else MvColors.TextSecondary,
+            fontSize = 11.5.sp,
+            lineHeight = 16.sp
+        )
+        if (state.premovePlanSummary.isNotBlank()) {
+            Text(
+                text = state.premovePlanSummary,
+                color = MvColors.PrimaryCyan,
+                fontSize = 11.sp,
+                lineHeight = 15.sp
+            )
+        }
+        if (!state.arrowsEnabled && (state.premoveArmed || state.premovePreparing)) {
+            Text(
+                text = if (bn) "Board arrows বন্ধ থাকায় কালো প্রিমুভ অ্যারো লুকানো আছে।" else "Board arrows are OFF — enable arrows to see the black premove arrow.",
+                color = MvColors.WarningYellow,
+                fontSize = 11.sp
+            )
+        }
+
+        when (state.prefs.premoveMode) {
+            PremoveMode.OFF -> Text(
+                text = if (bn) "প্রিমুভ বন্ধ। Smart চাইলে Maia প্রতিপক্ষের সম্ভাব্য চালের উত্তর আগে তৈরি করবে; Manual চাইলে আপনি নিজে চাল কিউ করবেন।"
+                    else "Premove is off. Smart pre-computes Maia replies to likely opponent moves; Manual queues a move you choose.",
+                color = MvColors.TextMuted,
+                fontSize = 11.sp,
+                lineHeight = 15.sp
+            )
+
+            PremoveMode.SMART -> {
+                Text(
+                    text = if (bn) "প্রতিপক্ষের পালায় চালু হলে Maia সম্ভাব্য চাল অনুমান করে আমাদের জবাব আগে সাজায়। অনুমান মিললেই চাল বসে; অন্য চাল হলে অবিলম্বে বাতিল হয়ে নতুন analysis হয়।"
+                        else "Arms on opponent turns: Maia predicts opponent replies and prepares our response. It fires only on an exact matching position; a surprise move cancels it.",
+                    color = MvColors.TextSecondary,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp
+                )
+                ProCompactSlider(
+                    label = "Max Opponent Predictions",
+                    value = state.prefs.premoveMaxPredictions,
+                    minValue = 1,
+                    maxValue = 3,
+                    step = 1,
+                    onValueChange = { v -> onTogglePref { it.copy(premoveMaxPredictions = v) } },
+                    onFinished = {}
+                )
+                ProCompactSlider(
+                    label = "Min Trigger Confidence",
+                    value = state.prefs.premoveMinConfidencePct,
+                    minValue = 5,
+                    maxValue = 50,
+                    step = 5,
+                    valueSuffix = "%",
+                    accent = MvColors.SecondaryPurple,
+                    infoNote = "At least the top predicted reply is prepared; this threshold allows extra backup triggers.",
+                    onValueChange = { v -> onTogglePref { it.copy(premoveMinConfidencePct = v) } },
+                    onFinished = {}
+                )
+                ProCompactSlider(
+                    label = "Premove Response Delay",
+                    value = state.prefs.premoveResponseDelayMs,
+                    minValue = 0,
+                    maxValue = 800,
+                    step = 20,
+                    valueSuffix = " ms",
+                    onValueChange = { v -> onTogglePref { it.copy(premoveResponseDelayMs = v) } },
+                    onFinished = {}
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ProButton(
+                        label = if (bn) "এখন প্রস্তুত করুন" else "Prepare Now",
+                        modifier = Modifier.weight(1f),
+                        icon = Icons.Rounded.Bolt,
+                        accent = MvColors.PrimaryCyan,
+                        solid = true,
+                        onClick = state.onPrepareSmartPremove
+                    )
+                    ProButton(
+                        label = if (bn) "বাতিল" else "Cancel Premove",
+                        modifier = Modifier.weight(1f),
+                        accent = MvColors.DangerRed,
+                        enabled = state.premoveArmed || state.premovePreparing,
+                        onClick = state.onCancelPremove
+                    )
+                }
+            }
+
+            PremoveMode.MANUAL -> {
+                var manualInput by remember { mutableStateOf("") }
+                LaunchedEffect(state.premoveSuggestions.firstOrNull()?.uci) {
+                    if (manualInput.isBlank()) manualInput = state.premoveSuggestions.firstOrNull()?.uci ?: ""
+                }
+                Text(
+                    text = if (bn) "আপনার চাল লিখুন বা Maia suggestion বেছে নিন। প্রতিপক্ষের পালায় Arm করলে সাইটের নিজস্ব premove কিউতে touch-drag পাঠায়।"
+                        else "Pick a Maia suggestion or type UCI/SAN. Arming on the opponent's turn sends a native premove drag to the site.",
+                    color = MvColors.TextSecondary,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp
+                )
+                if (state.premoveSuggestions.isNotEmpty()) {
+                    Text(if (bn) "Maia আমার পরবর্তী চালের পরামর্শ:" else "Maia suggestions for our next move:", color = MvColors.TextMuted, fontSize = 11.sp)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        state.premoveSuggestions.take(3).forEach { item ->
+                            ProButton(
+                                label = "${item.sanMove} (${item.evalLabel})",
+                                modifier = Modifier.weight(1f),
+                                accent = if (manualInput == item.uci) MvColors.SuccessGreen else MvColors.PrimaryCyan,
+                                onClick = { manualInput = item.uci }
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = if (bn) "প্রতিপক্ষের পালায় এলে Maia suggestion এখানে দেখাবে।" else "Maia suggestions appear here during the opponent's turn.",
+                        color = MvColors.TextMuted,
+                        fontSize = 11.sp
+                    )
+                }
+                BasicTextField(
+                    value = manualInput,
+                    onValueChange = { manualInput = it.take(16) },
+                    singleLine = true,
+                    textStyle = TextStyle(color = MvColors.TextPrimary, fontSize = 13.sp),
+                    cursorBrush = SolidColor(MvColors.PrimaryCyan),
+                    modifier = Modifier.fillMaxWidth().height(MvDimens.ControlHeight),
+                    decorationBox = { inner ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(MvDimens.ControlRadius))
+                                .background(MvColors.Background)
+                                .border(1.dp, MvColors.SubtleBorder, RoundedCornerShape(MvDimens.ControlRadius))
+                                .padding(horizontal = 12.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (manualInput.isEmpty()) {
+                                Text("Move (e.g. g1f3 / Nf3)", color = MvColors.TextMuted, fontSize = 12.sp)
+                            }
+                            inner()
+                        }
+                    }
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ProButton(
+                        label = if (bn) "প্রিমুভ আর্ম করুন" else "Arm Premove",
+                        modifier = Modifier.weight(1.25f),
+                        icon = Icons.Rounded.PlayArrow,
+                        accent = MvColors.PrimaryCyan,
+                        solid = true,
+                        onClick = { state.onArmManualPremove(manualInput) }
+                    )
+                    ProButton(
+                        label = if (bn) "বাতিল" else "Cancel",
+                        modifier = Modifier.weight(1f),
+                        accent = MvColors.DangerRed,
+                        enabled = state.premoveArmed || state.premoveStatus.contains("cancel", ignoreCase = true) || state.prefs.premoveMode == PremoveMode.MANUAL,
+                        onClick = state.onCancelPremove
+                    )
+                }
+            }
+        }
     }
 
     // Profiles are visible immediately: one-tap built-in presets and user-saved presets.

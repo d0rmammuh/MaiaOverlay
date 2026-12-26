@@ -2,6 +2,8 @@ package com.maiavision.engine
 
 import android.content.Context
 import android.util.LruCache
+import com.maiavision.BotMoveSelector
+import com.maiavision.SmartPremoveOption
 import com.maiavision.assets.MaiaModelSlot
 import com.maiavision.assets.ModelManager
 import com.maiavision.chess.ChessBoard
@@ -21,10 +23,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.math.ln
 import kotlin.math.roundToInt
+import kotlin.random.Random
 
 /**
  * Maia-only analysis coordinator.
@@ -174,7 +178,8 @@ class EngineCoordinator(
         history: List<ChessBoard>,
         prefs: OverlayPreferences,
         opponentRating: Int?,
-        isTimeScramble: Boolean
+        isTimeScramble: Boolean,
+        includeContinuation: Boolean = true
     ): AnalysisResult {
         val fen = board.toFen()
         val legalMoves = MoveGenerator.generateLegalMoves(board)
@@ -297,7 +302,7 @@ class EngineCoordinator(
         }
         result = result.copy(threatMove = predictedThreat)
 
-        if (!prefs.bulletBotFastPath && !isTimeScramble) {
+        if (includeContinuation && !prefs.bulletBotFastPath && !isTimeScramble) {
             val safeRoot = result.maiaTopMoves.firstOrNull { it.move !in result.blunderMoves }?.move
                 ?: result.maia1?.move
             if (safeRoot != null) {
@@ -478,6 +483,100 @@ class EngineCoordinator(
             used.add(rec.move)
         }
         return out to dualAgreed
+    }
+
+    /** Builds Maia-only Smart premove options without overwriting the visible analysis stream. */
+    internal suspend fun prepareSmartPremoveOptions(
+        board: ChessBoard,
+        history: List<ChessBoard>,
+        prefs: OverlayPreferences,
+        opponentRating: Int?,
+        ourSideIsWhite: Boolean,
+        maxPredictions: Int,
+        minConfidencePct: Int
+    ): List<SmartPremoveOption> = withContext(Dispatchers.Default) {
+        val ourColor = if (ourSideIsWhite) Color.WHITE else Color.BLACK
+        if (!maiaEngine.isLoaded || board.sideToMove == ourColor) return@withContext emptyList()
+
+        val ourElo = prefs.maiaElo1.coerceIn(600, 2600)
+        val opponentElo = (opponentRating ?: prefs.maiaElo2).coerceIn(600, 2600)
+        val limit = maxPredictions.coerceIn(1, 3)
+        val predicted = maiaEngine.predictTopMovesForBoard(
+            board = board,
+            history = history,
+            sideElo = opponentElo,
+            opponentElo = ourElo,
+            limit = limit
+        )
+        if (predicted.isEmpty()) return@withContext emptyList()
+
+        val threshold = minConfidencePct.coerceIn(5, 50) / 100f
+        val aboveThreshold = predicted.filter { (it.probability ?: 0f) >= threshold }
+        val selectedTriggers = (if (aboveThreshold.isNotEmpty()) aboveThreshold else predicted.take(1)).take(limit)
+
+        val premovePrefs = prefs.copy(
+            botActiveForEngine = true,
+            bulletBotFastPath = false,
+            maiaValueScoring = true
+        )
+        selectedTriggers.mapNotNull { oppRec ->
+            val afterOpp = runCatching { board.applyMove(oppRec.move) }.getOrNull() ?: return@mapNotNull null
+            val childHistory = (history + afterOpp).takeLast(16)
+            val childAnalysis = computeMaiaAnalysis(
+                board = afterOpp,
+                history = childHistory,
+                prefs = premovePrefs,
+                opponentRating = opponentRating,
+                isTimeScramble = false,
+                includeContinuation = false
+            )
+            val response = BotMoveSelector.selectMove(
+                board = afterOpp,
+                analysis = childAnalysis,
+                style = prefs.botEngineStyle,
+                blunderGuard = prefs.botBlunderGuard,
+                humanVariation = prefs.botHumanVariation,
+                random = Random(oppRec.move.toUci().hashCode() * 31 + prefs.maiaElo1),
+                humanEnhance = prefs.botHumanEnhance
+            ) ?: return@mapNotNull null
+            val afterResponse = runCatching { afterOpp.applyMove(response) }.getOrNull() ?: return@mapNotNull null
+            SmartPremoveOption(
+                opponentUci = oppRec.move.toUci(),
+                responseUci = response.toUci(),
+                resultingFen = afterOpp.toFen(),
+                expectedAfterResponseFen = afterResponse.toFen(),
+                opponentProbability = (oppRec.probability ?: 0f).coerceIn(0f, 1f)
+            )
+        }
+    }
+
+    /** Top Maia candidates for OUR next turn, used as Manual premove suggestions during opponent's turn. */
+    internal suspend fun suggestOurPremoveMoves(
+        board: ChessBoard,
+        history: List<ChessBoard>,
+        ourSideIsWhite: Boolean,
+        prefs: OverlayPreferences,
+        opponentRating: Int?,
+        limit: Int = 3
+    ): List<EngineMoveRecommendation> = withContext(Dispatchers.Default) {
+        if (!maiaEngine.isLoaded) return@withContext emptyList()
+        val ourColor = if (ourSideIsWhite) Color.WHITE else Color.BLACK
+        val ourTurnBoard = if (board.sideToMove == ourColor) board else board.withSideToMove(ourColor)
+        val opponentElo = (opponentRating ?: prefs.maiaElo2).coerceIn(600, 2600)
+        val dual = maiaEngine.analyzeDualEloWithTopMoves(
+            board = ourTurnBoard,
+            history = history,
+            elo1 = prefs.maiaElo1,
+            elo2 = prefs.maiaElo2,
+            oppoElo = opponentElo
+        )
+        val (merged, _) = mergeDualEloTop3(
+            elo1Moves = dual.maia1Top3,
+            elo2Moves = dual.maia2Top3,
+            elo1 = prefs.maiaElo1,
+            elo2 = prefs.maiaElo2
+        )
+        merged.take(limit.coerceIn(1, 5))
     }
 
     /**

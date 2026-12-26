@@ -417,6 +417,45 @@ class Maia3Engine : AutoCloseable {
         return r.maia1 to r.maia2
     }
 
+    /**
+     * Maia policy-only top legal moves for a chosen side/self ELO. Used by Smart premove to
+     * predict the opponent's most likely replies without running two full dual analyses.
+     */
+    suspend fun predictTopMovesForBoard(
+        board: ChessBoard,
+        history: List<ChessBoard>,
+        sideElo: Int,
+        opponentElo: Int,
+        limit: Int = 3
+    ): List<EngineMoveRecommendation> = mutex.withLock {
+        val activeSession = session ?: return@withLock emptyList()
+        val env = ortEnv ?: return@withLock emptyList()
+        val legalMoves = MoveGenerator.generateLegalMoves(board)
+        if (legalMoves.isEmpty()) return@withLock emptyList()
+
+        val mirrorForBlack = board.sideToMove == Color.BLACK
+        val tokenData = encodeTokens(board, history, tokenChannels, mirrorForBlack)
+        val cSideElo = sideElo.coerceIn(600, 2600)
+        val cOppoElo = opponentElo.coerceIn(600, 2600)
+        return@withLock OnnxTensor.createTensor(
+            env,
+            FloatBuffer.wrap(tokenData),
+            longArrayOf(1L, 64L, tokenChannels.toLong())
+        ).use { tokenTensor ->
+            runSingleEloTopK(
+                env = env,
+                session = activeSession,
+                tokenTensor = tokenTensor,
+                legalMoves = legalMoves,
+                mirrorForBlack = mirrorForBlack,
+                elo = cSideElo,
+                oppoElo = cOppoElo,
+                source = EngineSource.MAIA_ELO_1,
+                k = limit.coerceIn(1, 8)
+            )
+        }
+    }
+
     private fun runSingleEloTopKWithValue(
         env: OrtEnvironment,
         session: OrtSession,
